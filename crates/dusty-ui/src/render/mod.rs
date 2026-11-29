@@ -1026,6 +1026,8 @@ pub struct PickerUiState {
     pub selected: Option<usize>,
     pub scroll: usize,
     pub loading: bool,
+    /// The first search results have taken long enough to show a hint.
+    pub loading_hint: bool,
     pub preview: Option<PickerPreview>,
 }
 

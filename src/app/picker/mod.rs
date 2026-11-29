@@ -17,6 +17,9 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
+
+const PICKER_LOADING_DELAY: std::time::Duration = std::time::Duration::from_millis(300);
 #[derive(Clone, Debug)]
 pub(in crate::app) enum PickerPayload {
     Selection(String),
@@ -142,6 +145,7 @@ pub(in crate::app) struct PickerInteraction {
     origin: PickerOrigin,
     source: (WorkspaceVersion, u64),
     epoch: PickerEpoch,
+    waiting_since: Option<Instant>,
 }
 #[derive(Default)]
 pub(in crate::app) struct Picker {
@@ -462,7 +466,6 @@ impl Search {
         );
         let mut epoch = PickerEpoch(Arc::new(()));
         let mut query = content.query;
-        let mut selected = None;
         if let Some(previous) = &previous {
             let previous_query = previous.state.query();
             epoch = previous.epoch.clone();
@@ -477,9 +480,6 @@ impl Search {
             ) {
                 query = previous_query.to_owned();
             }
-            if query == previous_query {
-                selected = previous.state.selected_item().map(|item| item.id.clone());
-            }
         }
         if matches!(
             content.origin,
@@ -493,8 +493,10 @@ impl Search {
         } else {
             state.set_unfiltered_query(query);
         }
-        if let Some(selected) = selected {
-            state.select_id(&selected);
+        if let Some(previous) = &previous
+            && state.query() == previous.state.query()
+        {
+            state.restore_stream_selection(&previous.state);
         }
         if !help_install && !matches!(content.origin, PickerOrigin::Files) {
             self.cancel_files();
@@ -507,6 +509,7 @@ impl Search {
         let interaction = if let Some(mut previous) = previous {
             previous.state = state;
             previous.payloads = payloads;
+            previous.waiting_since = None;
             previous
         } else {
             PickerInteraction {
@@ -520,6 +523,7 @@ impl Search {
                 origin: content.origin,
                 source: (scope, configuration),
                 epoch: epoch.clone(),
+                waiting_since: None,
             }
         };
         if refresh_suspended {
@@ -528,6 +532,9 @@ impl Search {
             self.picker.interaction = Some(interaction);
         }
         self.picker.stream_id = stream_id;
+        if matches!(content.origin, PickerOrigin::Grep) {
+            self.previous_matches.clear();
+        }
         Ok(epoch)
     }
     pub(in crate::app) fn theme_picker_key(&self) -> Option<&crate::app::configuration::ThemeKey> {
@@ -557,6 +564,9 @@ impl Search {
     }
     pub(in crate::app) fn selected_picker_payload(&self) -> Option<&PickerPayload> {
         let picker = self.picker.interaction.as_ref()?;
+        if self.grep_picker_waiting() {
+            return None;
+        }
         picker.payloads.get(&picker.state.selected_item()?.id)
     }
     pub(in crate::app) fn take_picker_payload(&mut self) -> Option<PickerPayload> {
@@ -588,6 +598,26 @@ impl Search {
             picker.state.select_id(id);
         }
     }
+    pub(in crate::app) fn begin_picker_loading(&mut self, now: Instant) {
+        if let Some(picker) = &mut self.picker.interaction {
+            picker.waiting_since = Some(now);
+        }
+    }
+
+    pub(in crate::app) fn grep_picker_waiting(&self) -> bool {
+        self.picker.interaction.as_ref().is_some_and(|picker| {
+            matches!(picker.origin, PickerOrigin::Grep) && picker.waiting_since.is_some()
+        })
+    }
+
+    fn picker_loading_hint(&self, now: Instant) -> bool {
+        self.picker
+            .interaction
+            .as_ref()
+            .and_then(|picker| picker.waiting_since)
+            .is_some_and(|since| now.saturating_duration_since(since) >= PICKER_LOADING_DELAY)
+    }
+
     pub(in crate::app) fn picker(&self) -> Option<&PickerState> {
         self.picker.interaction.as_ref().map(|picker| &picker.state)
     }
@@ -810,7 +840,11 @@ impl Search {
             // Both sides move together; nothing scrolls one side of a diff alone yet.
             preview_side_scroll: (preview_scroll, preview_scroll),
             title: presentation.title,
-            query: presentation.query,
+            query: if self.grep_picker_waiting() {
+                self.query.clone()
+            } else {
+                presentation.query
+            },
             total: presentation.total,
             rows: presentation
                 .rows
@@ -846,7 +880,8 @@ impl Search {
                 .collect(),
             selected: presentation.selected,
             scroll: presentation.scroll,
-            loading: presentation.loading,
+            loading: presentation.loading || self.grep_picker_waiting(),
+            loading_hint: false,
             preview: self.preview.clone(),
         })
     }
@@ -863,7 +898,12 @@ impl Search {
             .take(GREP_ROWS_ON_SCREEN)
             .map(|row| row.id.0.as_str())
             .collect();
-        self.matches
+        let matches = if self.grep_picker_waiting() {
+            &self.previous_matches
+        } else {
+            &self.matches
+        };
+        matches
             .iter()
             .filter(|found| shown.contains(found.id.as_str()))
             .map(|found| (found.id.as_str(), found))
@@ -888,6 +928,7 @@ use crate::ui::render::editor::STATUS_DIRTY_MARKER;
 use crate::ui::render::picker::PICKER_MAXIMUM_PREVIEW_BYTES;
 use crate::workspace::PickerAction;
 
+use crate::app::documents::NavigationOrigin;
 use crate::app::documents::RECOVERY_PREVIEW_LINES;
 
 impl App {
@@ -973,7 +1014,10 @@ impl App {
             PickerOrigin::PluginProvider(request) => Some(request),
             _ => None,
         });
-        if !previous_epoch.is_some_and(|epoch| self.search.owns_picker_epoch(&epoch)) {
+        let same_interaction =
+            previous_epoch.is_some_and(|epoch| self.search.owns_picker_epoch(&epoch));
+        if !same_interaction {
+            self.cancel_picker_open();
             self.input.begin_picker();
         }
         // A refused replacement must not destroy the still-valid old preview.
@@ -983,7 +1027,9 @@ impl App {
         self.language
             .retain_actions(self.search.picker_code_actions(&epoch));
         self.input.cancel_prompt_completions();
-        self.clear_picker_preview();
+        if !same_interaction {
+            self.clear_picker_preview();
+        }
         self.sync_picker_ui();
         self.request_select_replacement();
     }
@@ -1702,10 +1748,11 @@ impl App {
                 format!("{mode} · {hints}")
             };
         }
-        if !self.search.help_is_open() {
+        if !self.search.help_is_open() && !self.search.grep_picker_waiting() {
             self.sync_picker_preview();
         }
         self.project_picker_preview(shown);
+        self.update_picker_loading_hint();
         self.refresh_window_content();
     }
 }
@@ -1740,17 +1787,29 @@ impl App {
             self.project_picker_preview(shown);
         }
     }
+
+    pub(in crate::app) fn update_picker_loading_hint(&mut self) {
+        let visible = self.search.picker_loading_hint(self.clock.monotonic());
+        if let Some(picker) = &mut self.ui.picker
+            && picker.loading_hint != visible
+        {
+            picker.loading_hint = visible;
+            self.ui.revision = self.ui.revision.wrapping_add(1);
+        }
+    }
 }
 
 impl App {
     pub(in crate::app) fn picker_insert(&mut self, text: &str) {
         self.close_stale_picker();
-        let query = self.search.picker_insert(text);
-        self.sync_picker_ui();
-        if self.search.live()
-            && let Some(query) = query
-        {
+        self.cancel_picker_open();
+        if self.search.live() {
+            let mut query = self.search.query().to_owned();
+            query.push_str(text);
             self.restart_live_workspace_search(query);
+        } else {
+            self.search.picker_insert(text);
+            self.sync_picker_ui();
         }
     }
 }
@@ -1758,12 +1817,17 @@ impl App {
 impl App {
     pub(in crate::app) fn picker_backspace(&mut self) {
         self.close_stale_picker();
-        let query = self.search.picker_backspace();
-        self.sync_picker_ui();
-        if self.search.live()
-            && let Some(query) = query
-        {
-            self.restart_live_workspace_search(query);
+        self.cancel_picker_open();
+        if self.search.live() {
+            use unicode_segmentation::UnicodeSegmentation;
+            let mut query = self.search.query().to_owned();
+            if let Some((last, _)) = query.grapheme_indices(true).next_back() {
+                query.truncate(last);
+                self.restart_live_workspace_search(query);
+            }
+        } else {
+            self.search.picker_backspace();
+            self.sync_picker_ui();
         }
     }
 }
@@ -1771,8 +1835,11 @@ impl App {
 impl App {
     pub(in crate::app) fn picker_move(&mut self, direction: i8) {
         self.close_stale_picker();
-        self.search.picker_move(direction, true);
-        self.sync_picker_ui();
+        self.cancel_picker_open();
+        if !self.search.grep_picker_waiting() {
+            self.search.picker_move(direction, true);
+            self.sync_picker_ui();
+        }
     }
 }
 
@@ -1979,7 +2046,26 @@ impl App {
 }
 
 impl App {
+    pub(in crate::app) fn take_picker_open(&mut self, id: crate::files::RequestId) -> bool {
+        if self.picker_open != Some(id) {
+            return false;
+        }
+        self.picker_open = None;
+        true
+    }
+
+    pub(super) fn cancel_picker_open(&mut self) {
+        if let Some(id) = self.picker_open.take() {
+            self.navigation_reads.remove(&id);
+            self.search.forget_document_request(id);
+            self.language.forget_document_request(id);
+            self.persistence.forget_document_request(id);
+            self.documents.cancel_request(id);
+        }
+    }
+
     pub(in crate::app) fn close_picker(&mut self) {
+        self.cancel_picker_open();
         self.finish_item_select(None);
         self.cancel_select_replacement();
         if self.search.help_is_open() {
@@ -2022,6 +2108,9 @@ impl App {
             return;
         }
         self.close_stale_picker();
+        if self.search.grep_picker_waiting() {
+            return;
+        }
         if let Some(name) = self.search.new_worktree_name() {
             self.close_picker();
             self.create_git_worktree(name, None);
@@ -2037,6 +2126,7 @@ impl App {
             }
             return;
         }
+        self.cancel_picker_open();
         if let Some(PickerPayload::RegistrySummary(summary)) =
             self.selected_picker_payload().cloned()
         {
@@ -2061,7 +2151,27 @@ impl App {
             self.remove_picked_breakpoint(&path, identity);
             return;
         }
-        let mut payload = self.search.take_picker_payload();
+        let file_navigation = matches!(
+            self.search.selected_picker_payload(),
+            Some(
+                PickerPayload::WorkspaceSearch(_)
+                    | PickerPayload::LspLocation(..)
+                    | PickerPayload::Diagnostic(..)
+                    | PickerPayload::GitHunk { .. }
+                    | PickerPayload::TaskTest(_)
+                    | PickerPayload::MatcherSource(_)
+                    | PickerPayload::PersistedLocation(_)
+            )
+        );
+        let mut payload = if file_navigation
+            || matches!(
+                self.search.selected_picker_payload(),
+                Some(PickerPayload::Debug(_))
+            ) {
+            self.search.selected_picker_payload().cloned()
+        } else {
+            self.search.take_picker_payload()
+        };
         if let (Some(line), Some(PickerPayload::MatcherSource(source))) =
             (review_line, &mut payload)
         {
@@ -2127,19 +2237,35 @@ impl App {
             ),
             _ => None,
         };
-        self.close_picker();
+        let file_navigation = file_navigation
+            || debug_selection.as_ref().is_some_and(|selection| {
+                selection
+                    .as_ref()
+                    .is_ok_and(|selection| selection.opens_file())
+            });
+        let origin = if file_navigation {
+            self.reconcile_editor_windows();
+            NavigationOrigin::Picker
+        } else {
+            self.close_picker();
+            NavigationOrigin::Editor
+        };
         match payload {
             Some(PickerPayload::Theme(_)) => {}
             Some(PickerPayload::Plugin(choice)) => self.accept_plugin_choice(choice),
             Some(PickerPayload::WorkspaceSearch(_)) => {
                 if let Some(found) = search_match {
-                    self.navigate_workspace_search_match(found);
+                    self.navigate_workspace_search_match(found, origin);
+                } else {
+                    self.close_picker();
                 }
             }
             Some(PickerPayload::LspLocation(location, encoding)) => {
-                self.navigate_lsp_location_encoded(&location, encoding)
+                self.navigate_location_encoded(&location, encoding, origin)
             }
-            Some(PickerPayload::Diagnostic(key, _)) => self.jump_to_problem_diagnostic(&key),
+            Some(PickerPayload::Diagnostic(key, _)) => {
+                self.jump_to_problem_diagnostic(&key, origin)
+            }
             Some(PickerPayload::CodeAction(_)) => {
                 let offered = match code_action.expect("selected code action") {
                     Ok(offered) => offered,
@@ -2259,9 +2385,9 @@ impl App {
                 match debug_selection
                     .and_then(|selection| self.debugger_session.activate(selection, target))
                 {
-                    Ok(Some(location)) => self.navigate_debug_location(location),
+                    Ok(Some(location)) => self.navigate_debug_location_from(location, origin),
                     Ok(None) => {}
-                    Err(error) => self.show_error(error),
+                    Err(error) => self.fail_navigation(origin, error),
                 }
             }
             Some(PickerPayload::GitHunk {
@@ -2278,21 +2404,26 @@ impl App {
                     &path,
                     hunk,
                 ) {
-                    self.navigate_matcher_source(MatcherSource {
-                        path,
-                        line: new_line,
-                        column: 0,
-                        encoding: PositionEncoding::Utf8,
-                    })
+                    self.navigate_matcher_source(
+                        MatcherSource {
+                            path,
+                            line: new_line,
+                            column: 0,
+                            encoding: PositionEncoding::Utf8,
+                        },
+                        origin,
+                    )
                 } else {
-                    self.show_error("Git hunk is stale")
+                    self.fail_navigation(origin, "Git hunk is stale")
                 }
             }
             Some(PickerPayload::TaskOutput(name)) => self.show_output_picker(&name),
-            Some(PickerPayload::TaskTest(key)) => self.jump_to_problem_test(&key),
-            Some(PickerPayload::MatcherSource(source)) => self.navigate_matcher_source(source),
+            Some(PickerPayload::TaskTest(key)) => self.jump_to_problem_test(&key, origin),
+            Some(PickerPayload::MatcherSource(source)) => {
+                self.navigate_matcher_source(source, origin)
+            }
             Some(PickerPayload::PersistedLocation(location)) => {
-                self.navigate_persisted_location(location)
+                self.navigate_persisted_location(location, origin)
             }
             Some(PickerPayload::RegistryMetadata(metadata)) => {
                 self.request_registry(RegistryRequest::Fetch { metadata }, true)

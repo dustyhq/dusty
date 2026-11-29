@@ -930,6 +930,7 @@ impl Documents {
 pub(in crate::app) mod recovery;
 
 mod navigation;
+pub(in crate::app) use navigation::NavigationOrigin;
 
 pub(in crate::app) mod commands;
 
@@ -1084,6 +1085,9 @@ impl App {
                     error,
                     task_reads,
                 })) => {
+                    if self.picker_open.is_some_and(|id| requests.contains(&id)) {
+                        self.close_picker();
+                    }
                     for id in requests {
                         self.input.forget_document_request(id);
                         self.search.forget_document_request(id);
@@ -1245,6 +1249,7 @@ impl App {
                                 .take_read(id, self.workspace.version())
                                 .map(NavigationRead::Recovered)
                         });
+                    let picker_open = self.take_picker_open(id);
                     if let Some((navigation, capture)) = self.navigation_reads.remove(&id)
                         && (!self.window_session.navigation_current(
                             &navigation,
@@ -1253,6 +1258,9 @@ impl App {
                         ) || !self.input.capture_current(&capture))
                     {
                         continue;
+                    }
+                    if picker_open {
+                        self.close_picker();
                     }
                     if let Some(NavigationRead::Recovered(recovery::RecoveryRead {
                         journal,
@@ -1420,60 +1428,20 @@ impl App {
                                             continue;
                                         }
                                     };
-                                let length = self.state.buffers[buffer].text.len_bytes();
-                                let clamp = |offset: usize| {
-                                    let mut offset = offset.min(length);
-                                    while !self.state.buffers[buffer]
-                                        .text
-                                        .is_char_boundary(ByteOffset(offset))
-                                    {
-                                        offset -= 1;
-                                    }
-                                    ByteOffset(offset)
-                                };
-                                let cursor = clamp(location.byte);
-                                let anchor = clamp(location.anchor);
-                                let selection =
-                                    (anchor != cursor).then_some(crate::editor::Selection {
-                                        anchor,
-                                        head: cursor,
-                                        kind: crate::editor::SelectionKind::Character,
-                                    });
-                                let transaction = EditorTransaction::new(self.transaction_id())
-                                    .with_operation(EditorOperation::SetCursor {
-                                        view,
-                                        position: cursor,
-                                    })
-                                    .with_operation(EditorOperation::SetSelection {
-                                        view,
-                                        selection,
-                                    })
-                                    .with_undo_policy(UndoPolicy::Ignore);
-                                if let Err(error) = self.state.apply_transaction(&transaction) {
-                                    self.show_error(error);
-                                    continue;
-                                }
-                                self.state.views[view].scroll_line = location.scroll_line.min(
-                                    self.state.buffers[buffer]
-                                        .text
-                                        .len_lines()
-                                        .saturating_sub(1),
-                                );
-                                self.state.views[view].scroll_wrap_row = 0;
-                                self.state.views[view].scroll_column = location.scroll_column;
                                 self.record_recent_file(path);
-                                self.set_dashboard_visibility(false);
-                                self.ensure_cursor_visible();
+                                self.finish_persisted_navigation(buffer, view, &location);
                             }
                             Some(NavigationRead::Lsp(range, encoding, navigation, workspace)) => {
                                 if workspace != self.workspace.version() {
                                     continue;
                                 }
-                                if !self.window_session.navigation_current(
-                                    &navigation,
-                                    &self.state.window_version(),
-                                    self.state.active_view(),
-                                ) {
+                                if !picker_open
+                                    && !self.window_session.navigation_current(
+                                        &navigation,
+                                        &self.state.window_version(),
+                                        self.state.active_view(),
+                                    )
+                                {
                                     let mut draft = self.state.draft();
                                     let buffer = match draft.load_document(text, path.clone()) {
                                         Ok(buffer) => buffer,

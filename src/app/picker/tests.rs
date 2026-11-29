@@ -74,6 +74,55 @@ fn recovery_picker_discards_only_after_explicit_confirmation() {
 }
 
 #[test]
+fn accepting_a_file_keeps_the_picker_open_until_the_target_is_ready() {
+    let (_dirs, mut app) = app();
+    let (previous, _) = app
+        .state
+        .open_text(TextBuffer::from_text("previous"), None)
+        .unwrap();
+    app.set_dashboard_visibility(false);
+    app.window_session.observe_size((80, 24));
+    let path = app.state.workspace_root.join("target.txt");
+    fs::write(&path, "first\nsecond\n").unwrap();
+    use crate::workspace::{PickerAction, PickerItem, PickerItemId, PickerItemKind};
+    app.install_picker(
+        "Files".into(),
+        vec![(
+            PickerItem {
+                id: PickerItemId("target".into()),
+                label: "target.txt".into(),
+                detail: String::new(),
+                source: String::new(),
+                badge: String::new(),
+                action: PickerAction::None,
+                kind: PickerItemKind::Entry,
+            },
+            PickerPayload::MatcherSource(MatcherSource {
+                path: path.clone(),
+                line: 1,
+                column: 0,
+                encoding: crate::editor::text::PositionEncoding::Utf8,
+            }),
+        )],
+    );
+
+    app.accept_picker();
+    app.reconcile_editor_windows();
+    assert!(app.ui.picker.is_some());
+    assert_eq!(app.state.active_buffer_id(), Some(previous));
+
+    wait_vfs(&mut app);
+    assert!(app.ui.picker.is_none());
+    let buffer = app.state.active_buffer_id().unwrap();
+    assert_eq!(app.state.buffers[buffer].path.as_ref(), Some(&path));
+    let view = app.state.active_view().unwrap();
+    assert_eq!(
+        app.state.views[view].cursor,
+        crate::editor::text::ByteOffset(6)
+    );
+}
+
+#[test]
 fn replacement_select_uses_native_row_actions_and_rejects_old_answers() {
     let (_dirs, mut app) = app();
     let (sender, requests) = std::sync::mpsc::sync_channel(8);
@@ -435,6 +484,7 @@ fn dashboard_and_picker_are_stable_graph_overlays_with_projected_geometry() {
         scroll: 0,
         total: 0,
         loading: false,
+        loading_hint: false,
         preview: None,
     });
     app.reconcile_editor_windows();

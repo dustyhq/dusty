@@ -17,12 +17,25 @@ use crate::language::lsp::path_from_file_uri;
 use crate::persistence::PersistedLocation;
 use std::path::Path;
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(in crate::app) enum NavigationOrigin {
+    Editor,
+    Picker,
+    Debugger,
+}
+
 impl App {
-    pub(in crate::app) fn navigate_byte_location(&mut self, uri: &str, range: ByteRange) {
+    pub(in crate::app) fn navigate_byte_location(
+        &mut self,
+        uri: &str,
+        range: ByteRange,
+        origin: NavigationOrigin,
+    ) {
         let Some((buffer, _)) = self.state.buffers.iter().find(|(id, buffer)| {
             crate::app::diagnostics::document_uri(*id, buffer.path.as_deref()) == uri
         }) else {
             let Some(path) = path_from_file_uri(uri) else {
+                self.finish_navigation(origin);
                 return;
             };
             let roots = self
@@ -33,13 +46,14 @@ impl App {
                 .collect();
             match self.documents.read_scoped(path, roots) {
                 Ok(id) => {
-                    self.remember_navigation_read(id);
+                    self.track_navigation(origin, id);
                     self.search.register_byte_navigation(id, range, None);
                 }
-                Err(error) => self.show_error(error),
+                Err(error) => self.fail_navigation(origin, error),
             }
             return;
         };
+        self.finish_navigation(origin);
         let transaction = self.transaction_id();
         match self
             .state
@@ -58,7 +72,7 @@ impl App {
         location: &crate::language::lsp::LspLocation,
         encoding: PositionEncoding,
     ) {
-        self.navigate_location_encoded(location, encoding, false);
+        self.navigate_location_encoded(location, encoding, NavigationOrigin::Editor);
     }
 }
 
@@ -67,10 +81,13 @@ impl App {
         &mut self,
         location: &crate::language::lsp::LspLocation,
         encoding: PositionEncoding,
-        cancel_on_capture_change: bool,
+        origin: NavigationOrigin,
     ) {
         let Some(path) = path_from_file_uri(&location.uri) else {
-            self.show_error(self.message("lsp_invalid_uri", &[("uri", location.uri.clone())]));
+            self.fail_navigation(
+                origin,
+                self.message("lsp_invalid_uri", &[("uri", location.uri.clone())]),
+            );
             return;
         };
         self.record_jump();
@@ -97,8 +114,8 @@ impl App {
             }
             match self.documents.read_scoped(path, roots) {
                 Ok(id) => {
-                    if cancel_on_capture_change {
-                        self.remember_navigation_read(id);
+                    if origin != NavigationOrigin::Editor {
+                        self.track_navigation(origin, id);
                     }
                     self.language.register_navigation_read(
                         id,
@@ -111,7 +128,7 @@ impl App {
                         self.workspace.version(),
                     );
                 }
-                Err(error) => self.show_error(error),
+                Err(error) => self.fail_navigation(origin, error),
             }
             return;
         };
@@ -120,9 +137,10 @@ impl App {
             location.range.start.character,
             encoding,
         ) else {
-            self.show_error(self.message("lsp_invalid_position", &[]));
+            self.fail_navigation(origin, self.message("lsp_invalid_position", &[]));
             return;
         };
+        self.finish_navigation(origin);
         if let Ok(view) = self.state.show_buffer(buffer_id) {
             let transaction = EditorTransaction::new(self.transaction_id())
                 .with_precondition(Precondition::ViewDisplays {
@@ -172,7 +190,7 @@ impl App {
         let current = self.current_persisted_location();
         let maximum = JUMP_LIMIT;
         if let Some(location) = self.persistence.walk_jumps(current, back, maximum) {
-            self.go_to_persisted_location(location);
+            self.go_to_persisted_location(location, NavigationOrigin::Editor);
         }
     }
 }
@@ -187,6 +205,35 @@ impl App {
 }
 
 impl App {
+    pub(in crate::app) fn finish_navigation(&mut self, origin: NavigationOrigin) {
+        if origin == NavigationOrigin::Picker {
+            self.close_picker();
+        }
+    }
+
+    pub(in crate::app) fn fail_navigation(
+        &mut self,
+        origin: NavigationOrigin,
+        error: impl std::fmt::Display,
+    ) {
+        self.finish_navigation(origin);
+        self.show_error(error);
+    }
+
+    pub(in crate::app) fn track_navigation(
+        &mut self,
+        origin: NavigationOrigin,
+        id: crate::files::RequestId,
+    ) {
+        self.remember_navigation_read(id);
+        if origin == NavigationOrigin::Picker {
+            self.picker_open = Some(id);
+            if self.ui.picker.is_none() {
+                self.sync_picker_ui();
+            }
+        }
+    }
+
     pub(in crate::app) fn remember_navigation_read(&mut self, id: crate::files::RequestId) {
         self.navigation_reads.insert(
             id,
@@ -200,9 +247,13 @@ impl App {
 }
 
 impl App {
-    pub(in crate::app) fn navigate_matcher_source(&mut self, mut source: MatcherSource) {
+    pub(in crate::app) fn navigate_matcher_source(
+        &mut self,
+        mut source: MatcherSource,
+        origin: NavigationOrigin,
+    ) {
         if !source.path.is_absolute() {
-            self.show_error(self.message("navigation_outside_workspace", &[]));
+            self.fail_navigation(origin, self.message("navigation_outside_workspace", &[]));
             return;
         }
         if let Some((buffer, document)) = self
@@ -214,6 +265,7 @@ impl App {
             let position = PositionCodec::new(&document.text)
                 .lsp_to_byte(source.line, source.column, source.encoding)
                 .unwrap_or(ByteOffset(0));
+            self.finish_navigation(origin);
             let transaction = self.transaction_id();
             match self
                 .state
@@ -243,16 +295,20 @@ impl App {
         }
         match self.documents.read_scoped(source.path.clone(), roots) {
             Ok(id) => {
-                self.remember_navigation_read(id);
+                self.track_navigation(origin, id);
                 self.search.register_matcher_navigation(id, source);
             }
-            Err(error) => self.show_error(error),
+            Err(error) => self.fail_navigation(origin, error),
         }
     }
 }
 
 impl App {
-    pub(in crate::app) fn navigate_persisted_location(&mut self, location: PersistedLocation) {
+    pub(in crate::app) fn navigate_persisted_location(
+        &mut self,
+        location: PersistedLocation,
+        origin: NavigationOrigin,
+    ) {
         if !location.path.is_absolute()
             || !self
                 .workspace
@@ -260,16 +316,16 @@ impl App {
                 .iter()
                 .any(|root| location.path.starts_with(&root.identity.canonical_path))
         {
-            self.show_error(self.message("navigation_outside_workspace", &[]));
+            self.fail_navigation(origin, self.message("navigation_outside_workspace", &[]));
             return;
         }
         self.record_jump();
-        self.go_to_persisted_location(location);
+        self.go_to_persisted_location(location, origin);
     }
 }
 
 impl App {
-    fn go_to_persisted_location(&mut self, location: PersistedLocation) {
+    fn go_to_persisted_location(&mut self, location: PersistedLocation, origin: NavigationOrigin) {
         let mut roots: Vec<_> = self
             .workspace
             .roots()
@@ -277,21 +333,79 @@ impl App {
             .map(|root| root.identity.canonical_path.clone())
             .collect();
         // An open file was let in already, even when it is outside the project.
-        if self
+        let existing = self
             .state
             .buffers
-            .values()
-            .any(|buffer| buffer.path.as_ref() == Some(&location.path))
-        {
+            .iter()
+            .find(|(_, buffer)| buffer.path.as_ref() == Some(&location.path))
+            .map(|(id, _)| id);
+        if let Some(buffer) = existing {
+            if origin == NavigationOrigin::Picker {
+                self.finish_navigation(origin);
+                match self.state.show_buffer(buffer) {
+                    Ok(view) => self.finish_persisted_navigation(buffer, view, &location),
+                    Err(error) => self.show_error(error),
+                }
+                return;
+            }
             roots.extend(location.path.parent().map(Path::to_path_buf));
         }
         match self.documents.read_scoped(location.path.clone(), roots) {
             Ok(id) => {
-                self.remember_navigation_read(id);
+                self.track_navigation(origin, id);
                 self.persistence.register_navigation_read(id, location);
             }
-            Err(error) => self.show_error(error),
+            Err(error) => self.fail_navigation(origin, error),
         }
+    }
+}
+
+impl App {
+    pub(super) fn finish_persisted_navigation(
+        &mut self,
+        buffer: crate::editor::BufferId,
+        view: crate::editor::ViewId,
+        location: &PersistedLocation,
+    ) {
+        let length = self.state.buffers[buffer].text.len_bytes();
+        let clamp = |offset: usize| {
+            let mut offset = offset.min(length);
+            while !self.state.buffers[buffer]
+                .text
+                .is_char_boundary(ByteOffset(offset))
+            {
+                offset -= 1;
+            }
+            ByteOffset(offset)
+        };
+        let cursor = clamp(location.byte);
+        let anchor = clamp(location.anchor);
+        let selection = (anchor != cursor).then_some(crate::editor::Selection {
+            anchor,
+            head: cursor,
+            kind: crate::editor::SelectionKind::Character,
+        });
+        let transaction = EditorTransaction::new(self.transaction_id())
+            .with_operation(EditorOperation::SetCursor {
+                view,
+                position: cursor,
+            })
+            .with_operation(EditorOperation::SetSelection { view, selection })
+            .with_undo_policy(UndoPolicy::Ignore);
+        if let Err(error) = self.state.apply_transaction(&transaction) {
+            self.show_error(error);
+            return;
+        }
+        self.state.views[view].scroll_line = location.scroll_line.min(
+            self.state.buffers[buffer]
+                .text
+                .len_lines()
+                .saturating_sub(1),
+        );
+        self.state.views[view].scroll_wrap_row = 0;
+        self.state.views[view].scroll_column = location.scroll_column;
+        self.set_dashboard_visibility(false);
+        self.ensure_cursor_visible();
     }
 }
 

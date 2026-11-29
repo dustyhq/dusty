@@ -611,8 +611,24 @@ pub(super) fn render_picker(
         .iter()
         .filter(|row| row.kind == PickerRowKind::Entry)
         .count();
+    let search = matches!(
+        picker.surface,
+        PickerSurfaceKind::Files | PickerSurfaceKind::Grep
+    );
     let count = format!("{shown}/{}", picker.total.max(shown));
-    let status = if picker.loading {
+    let status = if search {
+        if picker.loading_hint {
+            config
+                .messages
+                .get("picker_loading")
+                .cloned()
+                .unwrap_or_default()
+        } else if shown == 0 && picker.loading {
+            String::new()
+        } else {
+            count
+        }
+    } else if picker.loading {
         format!("loading…  {count}")
     } else {
         count
@@ -620,7 +636,10 @@ pub(super) fn render_picker(
     let status_width =
         u16::try_from(text_width(&status, config.editor.ambiguous_width)).unwrap_or(0);
     let status_x = list_right.saturating_sub(status_width).saturating_sub(1);
-    let query_right = if status_x > content_left {
+    // Reserve enough room for the maximum search count even before there are results.
+    let query_right = if search {
+        list_right.saturating_sub(15).max(content_left)
+    } else if status_x > content_left {
         status_x.saturating_sub(1)
     } else {
         list_right
@@ -655,7 +674,7 @@ pub(super) fn render_picker(
     }
     let first_row = geometry.list.y;
     let visible_rows = usize::from(geometry.list.height);
-    if picker.rows.is_empty() && visible_rows > 0 {
+    if picker.rows.is_empty() && visible_rows > 0 && !(search && picker.loading) {
         let key = if picker.loading {
             "picker_loading"
         } else if !picker.query.is_empty() {
@@ -1199,7 +1218,7 @@ pub fn picker_window_geometry(picker: &PickerUiState, bounds: WindowRect) -> Opt
     Some(rect)
 }
 
-/// The preview decision uses the same bounded content sample as painting.
+/// Lay out the results and preview within the picker rectangle.
 #[must_use]
 pub fn picker_content_geometry(
     picker: &PickerUiState,
@@ -1219,62 +1238,40 @@ pub fn picker_content_geometry(
         .preview
         .as_ref()
         .filter(|_| width >= 40 && height >= 12);
-    let list_width = picker
-        .rows
-        .iter()
-        .take(64)
-        .map(|row| {
-            text_width(&row.label, config.editor.ambiguous_width)
-                .saturating_add(text_width(&row.detail, config.editor.ambiguous_width))
-                .saturating_add(text_width(&row.source, config.editor.ambiguous_width))
-                .saturating_add(if picker.surface == PickerSurfaceKind::Problems {
-                    usize::from(problem_prefix_width(row, config))
-                } else {
-                    0
-                })
-                .saturating_add(8)
-        })
-        .max()
-        .unwrap_or(28)
-        .clamp(28, 72);
-    let preview_width = preview.map_or(0, |preview| {
-        // Measurement reads the same rows the painter draws, so the two cannot disagree
-        // about how wide a preview is.
-        let (rows, numbers) = match &preview.body {
-            crate::PickerPreviewBody::Text(text) => (
-                text.lines().to_vec(),
-                text.first_line
-                    .saturating_add(text.lines().len())
-                    .max(1)
-                    .to_string()
-                    .len(),
-            ),
-            crate::PickerPreviewBody::Diff(diff) => {
-                // The measured rows already include both line-number columns.
-                let width = diff.content_width(config.editor.ambiguous_width);
-                (vec![], width.saturating_add(4))
-            }
-        };
-        if rows.is_empty() {
-            return numbers.clamp(32, 88);
+    let divider = match preview.map(|preview| &preview.body) {
+        // The file may still be loading: use the same split for short and long lines.
+        Some(PickerPreviewBody::Text(_)) if width >= 80 => {
+            Some(left.saturating_add((width / 5 * 2).clamp(28, 72)))
         }
-        rows.iter()
-            .take(64)
-            .map(|line| text_width(line, config.editor.ambiguous_width))
-            .max()
-            .unwrap_or(28)
-            .saturating_add(numbers)
-            .saturating_add(4)
-            .clamp(32, 88)
-    });
-    let side_by_side = preview.is_some()
-        && usize::from(width) >= list_width.saturating_add(preview_width).saturating_add(3);
-    let divider = side_by_side.then(|| {
-        left.saturating_add(u16::try_from(list_width).unwrap_or(width - 1))
-            .saturating_add(1)
-            .min(left.saturating_add(width - 2))
-    });
-    let stacked_divider = (preview.is_some() && !side_by_side).then(|| {
+        Some(PickerPreviewBody::Diff(diff)) => {
+            let list_width = picker
+                .rows
+                .iter()
+                .take(64)
+                .map(|row| {
+                    text_width(&row.label, config.editor.ambiguous_width)
+                        .saturating_add(text_width(&row.detail, config.editor.ambiguous_width))
+                        .saturating_add(text_width(&row.source, config.editor.ambiguous_width))
+                        .saturating_add(if picker.surface == PickerSurfaceKind::Problems {
+                            usize::from(problem_prefix_width(row, config))
+                        } else {
+                            0
+                        })
+                        .saturating_add(8)
+                })
+                .max()
+                .unwrap_or(28)
+                .clamp(28, 72);
+            let preview_width = diff
+                .content_width(config.editor.ambiguous_width)
+                .saturating_add(4)
+                .clamp(32, 88);
+            (usize::from(width) >= list_width.saturating_add(preview_width).saturating_add(3))
+                .then(|| left.saturating_add(u16::try_from(list_width + 1).unwrap_or(width - 2)))
+        }
+        _ => None,
+    };
+    let stacked_divider = (preview.is_some() && divider.is_none()).then(|| {
         // A short list of changes leaves its spare rows to the diff.
         let list_rows = if picker.surface == PickerSurfaceKind::Changes {
             u16::try_from(picker.rows.len())

@@ -240,6 +240,7 @@ fn accepting_a_disk_diagnostic_opens_its_file_and_validates_the_range() {
     app.navigate_byte_location(
         &crate::language::lsp::file_uri(&invalid),
         ByteRange::new(ByteOffset(6), ByteOffset(11)).unwrap(),
+        crate::app::documents::NavigationOrigin::Editor,
     );
     wait_vfs(&mut app);
     assert_eq!(app.state.active_buffer_id(), Some(before));
@@ -2147,12 +2148,15 @@ fn deferred_navigation_does_not_replace_a_newer_buffer_choice() {
     let (_app_dirs, mut app) = app();
     let path = app.state.workspace_root.join("late.txt");
     fs::write(&path, "destination").unwrap();
-    app.navigate_matcher_source(crate::app::picker::MatcherSource {
-        path,
-        line: 0,
-        column: 0,
-        encoding: crate::editor::text::PositionEncoding::Utf8,
-    });
+    app.navigate_matcher_source(
+        crate::app::picker::MatcherSource {
+            path,
+            line: 0,
+            column: 0,
+            encoding: crate::editor::text::PositionEncoding::Utf8,
+        },
+        crate::app::documents::NavigationOrigin::Editor,
+    );
     let (newer, _) = app
         .state
         .open_text(TextBuffer::from_text("newer choice"), None)

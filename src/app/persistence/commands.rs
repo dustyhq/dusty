@@ -118,7 +118,10 @@ impl App {
                     .find(|mark| mark.name == name)
                     .map(|mark| mark.location.clone());
                 match location {
-                    Some(location) => self.navigate_persisted_location(location),
+                    Some(location) => self.navigate_persisted_location(
+                        location,
+                        crate::app::documents::NavigationOrigin::Editor,
+                    ),
                     None => self.show_error(self.message("mark_unset", &[("name", name)])),
                 }
             }

@@ -576,7 +576,7 @@ fn workspace_search_accepts_normalized_open_buffers() {
                 .open_text(TextBuffer::from_bytes(bytes).unwrap(), Some(path.clone()))
                 .unwrap();
         }
-        app.navigate_workspace_search_match(found);
+        app.navigate_workspace_search_match(found, crate::app::documents::NavigationOrigin::Editor);
         wait_vfs(&mut app);
         let view = &app.state.views[app.state.active_view().unwrap()];
         assert_eq!(app.state.buffers[view.buffer].path.as_ref(), Some(&path));
@@ -609,7 +609,7 @@ fn workspace_search_rejects_stale_open_and_closed_file_offsets() {
                 .unwrap()
         };
         let buffer = app.state.views[view].buffer;
-        app.navigate_workspace_search_match(found);
+        app.navigate_workspace_search_match(found, crate::app::documents::NavigationOrigin::Editor);
         wait_vfs(&mut app);
         assert_eq!(app.state.active_buffer_id(), Some(buffer));
         assert_eq!(app.state.views[view].cursor, ByteOffset(0));

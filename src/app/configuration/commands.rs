@@ -293,16 +293,18 @@ impl App {
                 }
                 self.ensure_cursor_visible();
             }
-            AppEffect::SelectTheme | AppEffect::SetTheme(_) => {
+            AppEffect::SelectTheme => {
                 self.close_picker();
-                match self.configuration.begin_theme_picker() {
+                match self.configuration.begin_theme_picker(None) {
                     Ok(rows) => self.present_theme_picker(rows),
                     Err(error) => self.show_error(error),
                 }
-                self.configuration.want_theme(match effect {
-                    AppEffect::SetTheme(name) => Some(name),
-                    _ => None,
-                });
+            }
+            AppEffect::SetTheme(name) => {
+                self.close_picker();
+                if let Err(error) = self.configuration.begin_theme_picker(Some(name)) {
+                    self.show_error(error);
+                }
             }
             AppEffect::ViewToggle(toggle) => {
                 let enabled = self.configuration.toggle_view(toggle);

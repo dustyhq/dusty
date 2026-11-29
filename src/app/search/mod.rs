@@ -61,6 +61,7 @@ pub(in crate::app) struct Search {
     workflow: Option<SearchWorkflowBroker>,
     sequence: u64,
     pub(in crate::app) matches: Vec<WorkspaceSearchMatch>,
+    pub(in crate::app) previous_matches: Vec<WorkspaceSearchMatch>,
     intent: Option<Intent>,
     pub(in crate::app) live: bool,
     pub(in crate::app) query: String,
@@ -166,6 +167,7 @@ impl Search {
         self.sequence = 0;
         self.matches.clear();
         self.resume_selection = None;
+        self.previous_matches.clear();
         self.intent = None;
     }
     pub(in crate::app) fn cancel_files(&mut self) {
@@ -311,7 +313,11 @@ impl Search {
         self.scope = Some((scope, configuration));
         self.workflow = Some(workflow);
         self.sequence = 0;
-        self.matches.clear();
+        if self.live && !self.grep_picker_waiting() {
+            self.previous_matches = std::mem::take(&mut self.matches);
+        } else {
+            self.matches.clear();
+        }
         self.intent = Some(replacement.map_or(Intent::Find, Intent::Replace));
         Ok(())
     }
@@ -541,8 +547,8 @@ impl App {
 
 impl App {
     pub(in crate::app) fn restart_live_workspace_search(&mut self, query: String) {
-        self.search.set_query(query.clone());
         if query.is_empty() {
+            self.search.set_query(String::new());
             self.install_surface_picker_state(
                 PickerSurfaceKind::Grep,
                 self.message("workspace_search_title", &[]),
@@ -582,14 +588,17 @@ impl App {
             self.workspace.version(),
             self.configuration.binding_revision(),
         ) {
-            Ok(()) => self.install_surface_picker_state(
-                PickerSurfaceKind::Files,
-                "Files".into(),
-                Vec::new(),
-                String::new(),
-                false,
-                PickerOrigin::Files,
-            ),
+            Ok(()) => {
+                self.install_surface_picker_state(
+                    PickerSurfaceKind::Files,
+                    "Files".into(),
+                    Vec::new(),
+                    String::new(),
+                    false,
+                    PickerOrigin::Files,
+                );
+                self.search.begin_picker_loading(self.clock.monotonic());
+            }
             Err(error) => self.show_error(error),
         }
     }
@@ -714,14 +723,8 @@ impl App {
         ) {
             Ok(()) => {
                 if self.search.live() {
-                    self.install_surface_picker_state(
-                        PickerSurfaceKind::Grep,
-                        self.message("workspace_search_title", &[]),
-                        Vec::new(),
-                        self.search.query().into(),
-                        false,
-                        PickerOrigin::Grep,
-                    );
+                    self.search.begin_picker_loading(self.clock.monotonic());
+                    self.sync_picker_ui();
                     self.clear_notice();
                 } else {
                     self.close_picker();
@@ -746,7 +749,7 @@ impl App {
         ) {
             match update {
                 SearchUpdate::Batch => {
-                    if self.search.live() {
+                    if self.search.live() && !self.search.matches().is_empty() {
                         self.open_workspace_search_picker();
                     }
                 }
@@ -1187,7 +1190,11 @@ impl App {
 }
 
 impl App {
-    pub(in crate::app) fn navigate_workspace_search_match(&mut self, found: WorkspaceSearchMatch) {
+    pub(in crate::app) fn navigate_workspace_search_match(
+        &mut self,
+        found: WorkspaceSearchMatch,
+        origin: crate::app::documents::NavigationOrigin,
+    ) {
         if let Some(buffer) = self
             .state
             .buffers
@@ -1195,12 +1202,12 @@ impl App {
             .find(|buffer| buffer.path.as_ref() == Some(&found.canonical_path))
             && !buffer.text.matches_encoded_text(&found.snapshot)
         {
-            self.show_error(self.message("workspace_search_stale_result", &[]));
+            self.fail_navigation(origin, self.message("workspace_search_stale_result", &[]));
             return;
         }
         let Ok(range) = ByteRange::new(ByteOffset(found.range.start), ByteOffset(found.range.end))
         else {
-            self.show_error(self.message("workspace_search_stale_result", &[]));
+            self.fail_navigation(origin, self.message("workspace_search_stale_result", &[]));
             return;
         };
         self.record_jump();
@@ -1210,7 +1217,7 @@ impl App {
             .values()
             .any(|buffer| buffer.path.as_ref() == Some(&found.canonical_path))
         {
-            self.navigate_byte_location(&file_uri(&found.canonical_path), range);
+            self.navigate_byte_location(&file_uri(&found.canonical_path), range, origin);
             return;
         }
         let roots = self
@@ -1221,11 +1228,11 @@ impl App {
             .collect();
         match self.documents.read_scoped(found.canonical_path, roots) {
             Ok(id) => {
-                self.remember_navigation_read(id);
+                self.track_navigation(origin, id);
                 self.search
                     .register_byte_navigation(id, range, Some(found.snapshot));
             }
-            Err(error) => self.show_error(error),
+            Err(error) => self.fail_navigation(origin, error),
         }
     }
 }

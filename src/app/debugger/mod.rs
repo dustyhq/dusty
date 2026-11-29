@@ -70,6 +70,7 @@ pub(in crate::app) struct DebugRow {
     pub detail: String,
     pub key: DebugKey,
 }
+#[derive(Clone)]
 enum Choice {
     Control(DapControl),
     Frame(DapStackFrame),
@@ -82,6 +83,11 @@ pub(in crate::app) struct DebugSelection {
     choice: Choice,
 }
 impl DebugSelection {
+    pub(in crate::app) fn opens_file(&self) -> bool {
+        matches!(&self.choice, Choice::Frame(frame)
+            if frame.path.is_some() && !frame.source_reference.is_some_and(|r| r > 0))
+    }
+
     pub(in crate::app) fn value(&self) -> Option<&str> {
         match &self.choice {
             Choice::Value(value) => Some(value),
@@ -2248,8 +2254,8 @@ impl Debugger {
         if key.index >= choices.values.len() {
             return Err(DapError::StaleContext);
         }
-        let mut choices = self.choices.take().expect("checked choices");
-        let choice = choices.values.swap_remove(key.index);
+        let source = choices.source.clone();
+        let choice = choices.values[key.index].clone();
         // Selecting a frame BINDS the console to it: a submission then knows which frame produced
         // it, and the console is the one for that frame rather than for no frame at all.
         if let Choice::Frame(frame) = &choice {
@@ -2262,7 +2268,7 @@ impl Debugger {
         }
         Ok(DebugSelection {
             expansion: self.expansion.clone(),
-            source: choices.source,
+            source,
             choice,
         })
     }
@@ -2756,6 +2762,17 @@ impl App {
         &mut self,
         location: crate::app::debugger::DebugLocation,
     ) {
+        self.navigate_debug_location_from(
+            location,
+            crate::app::documents::NavigationOrigin::Debugger,
+        );
+    }
+
+    pub(in crate::app) fn navigate_debug_location_from(
+        &mut self,
+        location: crate::app::debugger::DebugLocation,
+        origin: crate::app::documents::NavigationOrigin,
+    ) {
         let position = crate::language::lsp::LspPosition {
             line: usize::try_from(location.line.saturating_sub(1)).unwrap_or(usize::MAX),
             character: usize::try_from(location.column.saturating_sub(1)).unwrap_or(usize::MAX),
@@ -2769,7 +2786,7 @@ impl App {
                 },
             },
             PositionEncoding::Utf16,
-            true,
+            origin,
         );
     }
 }

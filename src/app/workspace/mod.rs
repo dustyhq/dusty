@@ -1109,7 +1109,10 @@ impl App {
         if let Some(file) = self.take_dashboard_file_after_switch(&path) {
             self.open_dashboard_file(file);
         } else if let Some(location) = reopen {
-            self.navigate_persisted_location(location);
+            self.navigate_persisted_location(
+                location,
+                crate::app::documents::NavigationOrigin::Editor,
+            );
         }
         let name = path.file_name().map_or_else(
             || path.display().to_string(),

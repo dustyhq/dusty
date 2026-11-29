@@ -846,12 +846,15 @@ fn matcher_navigation_uses_the_open_buffer_after_its_file_is_deleted() {
     app.state
         .open_text(TextBuffer::from_text("other"), None)
         .unwrap();
-    app.navigate_matcher_source(crate::app::picker::MatcherSource {
-        path,
-        line: 1,
-        column: 2,
-        encoding: crate::editor::text::PositionEncoding::Utf8,
-    });
+    app.navigate_matcher_source(
+        crate::app::picker::MatcherSource {
+            path,
+            line: 1,
+            column: 2,
+            encoding: crate::editor::text::PositionEncoding::Utf8,
+        },
+        crate::app::documents::NavigationOrigin::Editor,
+    );
     assert_eq!(app.state.active_buffer_id(), Some(buffer));
     assert_eq!(
         app.state.views[app.state.active_view().unwrap()].cursor,

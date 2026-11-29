@@ -42,7 +42,7 @@ impl App {
             .find(|(_, name, _)| plain(name) == plain(wanted))
             .map(|(key, _, _)| key);
         let applied = key.map(|key| self.configuration.apply_theme(key));
-        self.close_picker();
+        self.configuration.cancel_theme_picker();
         match applied {
             Some(Ok(name)) => self.finish_theme_choice(&name),
             Some(Err(error)) => self.show_error(error),

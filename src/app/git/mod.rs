@@ -3095,12 +3095,15 @@ impl App {
             return;
         }
         match self.git.navigate(direction, self.cursor_line_number()) {
-            Ok((path, line)) => self.navigate_matcher_source(MatcherSource {
-                path,
-                line,
-                column: 0,
-                encoding: PositionEncoding::Utf8,
-            }),
+            Ok((path, line)) => self.navigate_matcher_source(
+                MatcherSource {
+                    path,
+                    line,
+                    column: 0,
+                    encoding: PositionEncoding::Utf8,
+                },
+                crate::app::documents::NavigationOrigin::Editor,
+            ),
             Err(error) => self.show_error(error),
         }
     }

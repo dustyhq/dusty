@@ -47,6 +47,7 @@ fn editor_popups_are_suppressed_while_a_modal_owns_input() {
                     scroll: 0,
                     total: 0,
                     loading: false,
+                    loading_hint: false,
                     preview: None,
                 })
             }

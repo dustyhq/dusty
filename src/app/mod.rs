@@ -176,6 +176,7 @@ struct App {
         crate::files::RequestId,
         (crate::app::windows::NavigationStamp, std::sync::Arc<()>),
     >,
+    picker_open: Option<crate::files::RequestId>,
     /// The last request someone asked for, until their next key.
     lsp_asked: Option<crate::language::lsp::LspFeature>,
     lsp_asked_request_id: Option<u64>,
@@ -431,6 +432,7 @@ pub fn run_interactive(
         application.update_key_hint_ui();
         application.update_notification_timer();
         application.reveal_picker_loading();
+        application.update_picker_loading_hint();
         application.update_yank_highlight();
         application.update_live_crash_snapshot();
         application.reconcile_editor_windows();

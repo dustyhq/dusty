@@ -4580,13 +4580,16 @@ fn persisted_navigation_clamps_multibyte_offsets() {
     let (_app_dirs, mut app) = app();
     let path = app.state.workspace_root.join("mark.txt");
     fs::write(&path, "éx").unwrap();
-    app.navigate_persisted_location(crate::persistence::PersistedLocation {
-        path,
-        byte: 1,
-        anchor: 2,
-        scroll_line: 0,
-        scroll_column: 0,
-    });
+    app.navigate_persisted_location(
+        crate::persistence::PersistedLocation {
+            path,
+            byte: 1,
+            anchor: 2,
+            scroll_line: 0,
+            scroll_column: 0,
+        },
+        crate::app::documents::NavigationOrigin::Editor,
+    );
     wait_vfs(&mut app);
     let view = &app.state.views[app.state.active_view().unwrap()];
     assert_eq!(view.cursor.get(), 0);

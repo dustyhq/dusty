@@ -2,6 +2,7 @@
 
 use crate::app::App;
 use crate::app::diagnostics::DiagnosticKey;
+use crate::app::documents::NavigationOrigin;
 use crate::app::tasks::TestKey;
 use crate::editor::text::{PositionCodec, PositionEncoding};
 use crate::language::lsp::path_from_file_uri;
@@ -63,16 +64,20 @@ impl App {
             )
     }
 
-    pub(in crate::app) fn jump_to_problem_diagnostic(&mut self, key: &DiagnosticKey) {
+    pub(in crate::app) fn jump_to_problem_diagnostic(
+        &mut self,
+        key: &DiagnosticKey,
+        origin: NavigationOrigin,
+    ) {
         if let Some(row) = self.diagnostics.resolve(key, &self.state) {
             let (uri, range) = (row.uri.clone(), row.range);
-            self.navigate_byte_location(&uri, range);
+            self.navigate_byte_location(&uri, range, origin);
         } else {
-            self.show_error("That problem is no longer available");
+            self.fail_navigation(origin, "That problem is no longer available");
         }
     }
 
-    pub(in crate::app) fn jump_to_problem_test(&mut self, key: &TestKey) {
+    pub(in crate::app) fn jump_to_problem_test(&mut self, key: &TestKey, origin: NavigationOrigin) {
         if let Some(mut source) = self.tasks.resolve_test(key) {
             let root = &self.state.workspace_root;
             let path = problem_path(root, &source.path);
@@ -84,9 +89,9 @@ impl App {
                 .find(|open| problem_path(root, open) == path)
                 .cloned()
                 .unwrap_or(path);
-            self.navigate_matcher_source(source);
+            self.navigate_matcher_source(source, origin);
         } else {
-            self.show_error("That problem is no longer available");
+            self.fail_navigation(origin, "That problem is no longer available");
         }
     }
 

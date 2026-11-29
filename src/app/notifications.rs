@@ -180,13 +180,14 @@ const NOTICE_TIMEOUT: Duration = Duration::from_secs(4);
 impl App {
     fn update_file_progress(&mut self) {
         let (opening, reloading) = self.documents.reading();
-        let work = if opening || self.language.navigation_read_pending() {
-            Some((ProgressNotice::OpenFile, "opening_file"))
-        } else if reloading {
-            Some((ProgressNotice::ReloadFile, "reloading"))
-        } else {
-            None
-        };
+        let work =
+            if opening || self.picker_open.is_some() || self.language.navigation_read_pending() {
+                Some((ProgressNotice::OpenFile, "opening_file"))
+            } else if reloading {
+                Some((ProgressNotice::ReloadFile, "reloading"))
+            } else {
+                None
+            };
         let kind = work.map(|(kind, _)| kind);
         if self.notices.file_progress != kind {
             if let Some(previous) = self.notices.file_progress {

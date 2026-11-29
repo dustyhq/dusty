@@ -26,6 +26,7 @@ fn theme_geometry_is_compact_and_bounded_without_resizing_other_pickers() {
         scroll: 0,
         total: 0,
         loading: false,
+        loading_hint: false,
         preview: None,
     };
     for count in [0, 1, 7, 14, 46] {
@@ -95,6 +96,7 @@ fn picker_sources_share_a_right_column_and_do_not_overwrite_labels_or_borders() 
                 scroll: 0,
                 total: 0,
                 loading: false,
+                loading_hint: false,
                 preview: None,
             };
             let mut frame = Frame {
@@ -144,6 +146,7 @@ fn generic_picker_is_centered_filtered_presentation_with_configured_markers() {
             scroll: 0,
             total: 0,
             loading: false,
+            loading_hint: false,
             preview: Some(crate::render::PickerPreview::text(
                 "health.rs",
                 crate::render::PickerTextPreview::new(
@@ -237,6 +240,7 @@ fn picker_stacks_preview_when_two_readable_columns_do_not_fit() {
             scroll: 0,
             total: 0,
             loading: false,
+            loading_hint: false,
             preview: Some(crate::render::PickerPreview::text(
                 "src/long.rs",
                 crate::render::PickerTextPreview::new(
@@ -252,7 +256,7 @@ fn picker_stacks_preview_when_two_readable_columns_do_not_fit() {
         ..UiState::default()
     };
     let loaded = crate::config::load_bundled_config();
-    let frame = render(&state, &ui, &loaded.config, &loaded.dashboard, 100, 30);
+    let frame = render(&state, &ui, &loaded.config, &loaded.dashboard, 80, 30);
     let result_y = (0..30)
         .find(|row| frame.grid.row_text(*row).contains("src/long.rs:309:5"))
         .expect("result row");
@@ -293,6 +297,7 @@ fn grep_keeps_code_and_location_readable_and_centres_the_preview() {
         scroll: 0,
         total: 1,
         loading: false,
+        loading_hint: false,
         preview: Some(PickerPreview::text(
             path,
             PickerTextPreview::new(
@@ -484,11 +489,14 @@ fn empty_pickers_explain_loading_search_and_no_results() {
         .unwrap();
     picker.rows.clear();
     picker.preview = None;
-    for (surface, query, loading, expected) in [
-        (crate::PickerSurfaceKind::Files, "", true, "Loading…"),
+    for (surface, query, loading, loading_hint, expected) in [
+        (crate::PickerSurfaceKind::Files, "", true, false, ""),
+        (crate::PickerSurfaceKind::Files, "", true, true, ""),
+        (crate::PickerSurfaceKind::Grep, "needle", true, false, ""),
         (
             crate::PickerSurfaceKind::Files,
             "",
+            false,
             false,
             "No items available",
         ),
@@ -496,11 +504,13 @@ fn empty_pickers_explain_loading_search_and_no_results() {
             crate::PickerSurfaceKind::Grep,
             "",
             false,
+            false,
             "Type to search the workspace",
         ),
         (
             crate::PickerSurfaceKind::Grep,
             "missing",
+            false,
             false,
             "No matches · Try another query",
         ),
@@ -508,12 +518,14 @@ fn empty_pickers_explain_loading_search_and_no_results() {
             crate::PickerSurfaceKind::Theme,
             "missing",
             false,
+            false,
             "No matches · Try another query",
         ),
     ] {
         picker.surface = surface;
         picker.query = query.into();
         picker.loading = loading;
+        picker.loading_hint = loading_hint;
         let mut frame = crate::Frame {
             grid: crate::CellGrid::new(80, 24),
             cursor: None,
@@ -530,8 +542,15 @@ fn empty_pickers_explain_loading_search_and_no_results() {
             },
             None,
         );
-        assert!(frame.grid.row_text(5).contains(expected));
-        assert!(frame.grid.row_text(3).contains("0/0"));
+        let header = frame.grid.row_text(3);
+        let body = frame.grid.row_text(5);
+        if expected.is_empty() {
+            assert!(body.trim_matches(['│', ' ']).is_empty(), "{body}");
+        } else {
+            assert!(body.contains(expected), "{body}");
+        }
+        assert_eq!(header.contains("Loading…"), loading_hint, "{header}");
+        assert_eq!(header.contains("0/0"), !loading, "{header}");
     }
 }
 
@@ -606,6 +625,7 @@ fn a_debug_view_survives_a_narrow_width_in_the_shared_picker() {
         scroll: 0,
         total: 0,
         loading: false,
+        loading_hint: false,
         preview: None,
     });
 
@@ -675,6 +695,7 @@ fn a_row_with_cells_draws_each_column_at_its_own_width_and_style() {
             scroll: 0,
             total: 0,
             loading: false,
+            loading_hint: false,
             preview: None,
         }),
         ..UiState::default()
@@ -832,6 +853,7 @@ fn a_structured_diff_preview_draws_provenance_hunks_and_classified_lines() {
             scroll: 0,
             total: 0,
             loading: false,
+            loading_hint: false,
             preview: Some(super::PickerPreview {
                 title: "src/main.rs".into(),
                 body: PickerPreviewBody::Diff(diff),
@@ -923,6 +945,7 @@ pub(super) fn diff_picker(diff: super::DiffPreview) -> UiState {
             scroll: 0,
             total: 0,
             loading: false,
+            loading_hint: false,
             preview: Some(super::PickerPreview {
                 title: "f.txt".into(),
                 body: super::PickerPreviewBody::Diff(diff),
@@ -1309,6 +1332,7 @@ fn picker_diff_geometry_does_not_count_line_numbers_twice() {
         scroll: 0,
         total: 0,
         loading: false,
+        loading_hint: false,
     };
     let rect = WindowRect {
         x: 0,

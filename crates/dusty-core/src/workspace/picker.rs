@@ -250,6 +250,20 @@ impl PickerState {
         }
     }
 
+    /// Keep the selected entry at the same screen row when rebuilding a stream.
+    pub fn restore_stream_selection(&mut self, previous: &Self) {
+        if let Some(item) = previous.selected_item() {
+            self.select_id(&item.id);
+            if self
+                .selected_item()
+                .is_some_and(|selected| selected.id == item.id)
+                && let (Some(old), Some(new)) = (previous.selected, self.selected)
+            {
+                self.scroll = new.saturating_sub(old.saturating_sub(previous.scroll));
+            }
+        }
+    }
+
     pub fn ensure_selected_visible(&mut self, visible_rows: usize) {
         let visible_rows = visible_rows.max(1);
         let Some(selected) = self.selected else {

@@ -23,8 +23,6 @@ pub(super) struct Themes {
     interaction: Option<ThemeInteraction>,
     restore_source: Option<Arc<()>>,
     restore: Option<ThemeRestore>,
-    /// The theme `:colorscheme name` asked for, applied once the list has loaded.
-    wanted: Option<String>,
 }
 impl Themes {
     /// Keep a selection only if it differs from the freshly loaded configured theme.
@@ -55,6 +53,7 @@ struct ThemeInteraction {
     choices: Vec<Arc<ThemeChoice>>,
     selected: Option<usize>,
     pending: Option<Receiver<ThemeCatalog>>,
+    wanted: Option<String>,
     cancelled: Arc<AtomicBool>,
 }
 impl Drop for ThemeInteraction {
@@ -191,7 +190,11 @@ impl Configuration {
             })
             .transpose()
     }
-    pub(in crate::app) fn begin_theme_picker(&mut self) -> Result<ThemeRows, String> {
+    pub(in crate::app) fn begin_theme_picker(
+        &mut self,
+        wanted: Option<String>,
+    ) -> Result<ThemeRows, String> {
+        self.themes.interaction = None;
         let (reply, receiver) = mpsc::sync_channel(1);
         let cancelled = Arc::new(AtomicBool::new(false));
         let directory = Some(themes_directory(
@@ -219,6 +222,7 @@ impl Configuration {
             choices: vec![current],
             selected: None,
             pending: Some(receiver),
+            wanted,
             cancelled,
         };
         let rows = interaction.rows(Vec::new());
@@ -236,8 +240,11 @@ impl Configuration {
         &mut self,
         key: Option<&ThemeKey>,
     ) -> Option<ThemeRows> {
-        if !key.is_some_and(|key| self.theme_key_current(key)) {
-            self.cancel_theme_picker();
+        let named = self.themes.interaction.as_ref().is_some_and(|interaction| {
+            interaction.wanted.is_some() && interaction.revision == self.binding_revision
+        });
+        if !named && !key.is_some_and(|key| self.theme_key_current(key)) {
+            self.themes.interaction = None;
             return None;
         }
         let interaction = self.themes.interaction.as_mut()?;
@@ -281,14 +288,18 @@ impl Configuration {
         self.cancel_theme_picker();
         Ok(name)
     }
-    pub(in crate::app) fn want_theme(&mut self, name: Option<String>) {
-        self.themes.wanted = name;
-    }
     pub(in crate::app) fn take_wanted_theme(&mut self) -> Option<String> {
-        self.themes.wanted.take()
+        self.themes.interaction.as_mut()?.wanted.take()
     }
     pub(in crate::app) fn cancel_theme_picker(&mut self) {
-        self.themes.interaction = None;
+        if self
+            .themes
+            .interaction
+            .as_ref()
+            .is_some_and(|interaction| interaction.wanted.is_none())
+        {
+            self.themes.interaction = None;
+        }
     }
     pub(in crate::app) fn effective_theme(&self) -> &ThemeConfig {
         self.theme_override()

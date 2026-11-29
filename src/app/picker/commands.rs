@@ -185,6 +185,9 @@ impl App {
             AppEffect::PickerCancel => self.close_picker(),
             AppEffect::PickerNormal if self.palette_is_open() => self.close_picker(),
             AppEffect::PickerNormal | AppEffect::PickerInsertMode => {
+                if matches!(effect, AppEffect::PickerNormal) {
+                    self.cancel_picker_open();
+                }
                 if self.search.picker().is_some() && self.search.workspace_picker().is_none() {
                     self.input
                         .set_picker_normal(matches!(effect, AppEffect::PickerNormal));

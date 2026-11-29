@@ -337,13 +337,16 @@ impl App {
     }
 
     pub(in crate::app) fn open_dashboard_file(&mut self, path: PathBuf) {
-        self.navigate_persisted_location(PersistedLocation {
-            path,
-            byte: 0,
-            anchor: 0,
-            scroll_line: 0,
-            scroll_column: 0,
-        });
+        self.navigate_persisted_location(
+            PersistedLocation {
+                path,
+                byte: 0,
+                anchor: 0,
+                scroll_line: 0,
+                scroll_column: 0,
+            },
+            crate::app::documents::NavigationOrigin::Editor,
+        );
     }
 
     /// The recent file waiting for a switch to `root` to finish, if there is one.

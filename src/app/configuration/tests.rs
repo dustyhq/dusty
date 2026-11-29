@@ -2061,9 +2061,12 @@ pub(in crate::app) fn colorscheme_with_a_name_applies_that_theme_and_refuses_an_
     let set = |name: &str, app: &mut App| {
         app.process_effect(AppEffect::SetTheme(name.into()));
         let deadline = Instant::now() + Duration::from_secs(20);
-        while app.ui.picker.is_some() {
-            assert!(Instant::now() < deadline, "theme list did not load");
+        assert!(app.ui.picker.is_none());
+        let previous = app.configuration.theme().name.clone();
+        while app.configuration.theme().name == previous && !app.ui.notification_error {
+            assert!(Instant::now() < deadline, "theme lookup did not finish");
             app.process_theme_results();
+            assert!(app.ui.picker.is_none());
             thread::sleep(Duration::from_millis(2));
         }
     };
