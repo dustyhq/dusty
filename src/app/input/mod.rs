@@ -1237,16 +1237,15 @@ impl InputState {
         &mut self,
         id: crate::editor::ViewId,
         view: &crate::editor::View,
-    ) -> crate::editor::text::ByteOffset {
-        self.search_origin
-            .get_or_insert((
-                id,
-                view.cursor,
-                view.scroll_line,
-                view.scroll_wrap_row,
-                view.scroll_column,
-            ))
-            .1
+    ) -> Option<crate::editor::text::ByteOffset> {
+        let origin = self.search_origin.get_or_insert((
+            id,
+            view.cursor,
+            view.scroll_line,
+            view.scroll_wrap_row,
+            view.scroll_column,
+        ));
+        (origin.0 == id).then_some(origin.1)
     }
     pub(in crate::app) fn take_search_origin(
         &mut self,
@@ -2071,6 +2070,58 @@ impl App {
 impl App {
     /// A click on a terminal shown beside the active one, such as a docked agent, gives it the
     /// keys; other mouse input over it goes nowhere.
+    fn handle_terminal_wheel(&mut self, key: &KeyEvent, column: u16, row: u16) -> bool {
+        use crate::editor::input::TerminalMouseInput;
+        let (event, lines) = match key.terminal_mouse() {
+            Some(event @ TerminalMouseInput::ScrollUp) => (event, 3),
+            Some(event @ TerminalMouseInput::ScrollDown) => (event, -3),
+            _ => return false,
+        };
+        let Some((id, rect)) = self.compositor_projection().and_then(|projection| {
+            let window = projection.hit_test(column, row)?;
+            let NativeSurfaceTarget::Terminal(id) =
+                self.window_session.native_ids().target_for_window(window)?
+            else {
+                return None;
+            };
+            let geometry = crate::ui::terminal_window_geometry(projection.window(window)?)?;
+            Some((
+                PtyId(id),
+                WindowRect {
+                    x: geometry.x,
+                    y: geometry.body_top,
+                    width: geometry.width,
+                    height: geometry.body_height,
+                },
+            ))
+        }) else {
+            return false;
+        };
+        if !rect_contains_point(rect, column, row) {
+            return false;
+        }
+        if self.terminal_session.mode(id) == Some(TerminalPanelMode::Input)
+            && !self.terminal_session.ended(id)
+        {
+            match self.terminal_session.send(
+                id,
+                TerminalInput::Mouse(event, key.modifiers, column, row, rect),
+                &self.workspace,
+            ) {
+                Ok(true) => return true,
+                Ok(false) => {}
+                Err(error) => {
+                    self.show_error(error);
+                    return true;
+                }
+            }
+        }
+        if self.terminal_session.scroll_terminal(id, lines) {
+            self.sync_terminal_panel();
+        }
+        true
+    }
+
     fn handle_other_terminal_mouse(&mut self, key: &KeyEvent, column: u16, row: u16) -> bool {
         if self.ui.picker.is_some() || self.input.prompt().is_some() {
             return false;
@@ -2608,6 +2659,7 @@ impl App {
                         || self.handle_content_tab_mouse(&key, column, row)
                         || self.handle_dock_drag(&key, column, row)
                         || self.handle_border_drag(&key, column, row)))
+                    || self.handle_terminal_wheel(&key, column, row)
                     || self.handle_other_terminal_mouse(&key, column, row)
                 {
                     return;

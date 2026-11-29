@@ -816,6 +816,61 @@ struct Request {
     source: String,
     policy: SyntaxPolicy,
 }
+/// A single incremental search against an immutable editor snapshot.
+pub struct SearchPreview {
+    pub text: crate::editor::text::TextBuffer,
+    pub query: String,
+    pub origin: crate::editor::text::ByteOffset,
+    pub smart_case: bool,
+    pub forward: bool,
+    pub wrap: bool,
+    pub cancelled: Arc<std::sync::atomic::AtomicBool>,
+}
+
+type SearchText = (crate::editor::text::TextVersion, String);
+
+impl SearchPreview {
+    fn run(&self, cache: &mut Option<SearchText>) -> Option<crate::editor::text::ByteOffset> {
+        use std::sync::atomic::Ordering;
+        if self.cancelled.load(Ordering::Relaxed) {
+            return None;
+        }
+        let version = self.text.source_version();
+        if cache.as_ref().is_none_or(|(cached, _)| *cached != version) {
+            *cache = Some((version, self.text.to_string()));
+        }
+        let (_, source) = cache.as_ref()?;
+        if self.cancelled.load(Ordering::Relaxed) {
+            return None;
+        }
+        let offset = if self.forward {
+            crate::editor::text::next_grapheme_boundary(&self.text, self.origin)
+        } else {
+            self.origin
+        };
+        crate::editor::input::search_match(
+            source,
+            &self.query,
+            self.smart_case,
+            false,
+            offset.get(),
+            self.forward,
+            self.wrap,
+        )
+        .ok()
+        .flatten()
+        .map(|found| crate::editor::text::ByteOffset(found.start))
+    }
+}
+
+enum Work {
+    Parse(Request),
+    Search(
+        Box<SearchPreview>,
+        SyncSender<Option<crate::editor::text::ByteOffset>>,
+    ),
+}
+
 #[derive(Debug, Error)]
 pub enum SyntaxError {
     #[error("syntax worker queue is full")]
@@ -824,7 +879,7 @@ pub enum SyntaxError {
     Stopped,
 }
 pub struct SyntaxWorker {
-    sender: SyncSender<Request>,
+    sender: SyncSender<Work>,
     receiver: Receiver<SyntaxEvent>,
     slots: Receiver<()>,
     release_slot: SyncSender<()>,
@@ -832,7 +887,7 @@ pub struct SyntaxWorker {
 }
 impl SyntaxWorker {
     pub fn start(capacity: usize) -> Self {
-        let (tx, rx) = mpsc::sync_channel::<Request>(capacity.max(1));
+        let (tx, rx) = mpsc::sync_channel::<Work>(capacity.max(1));
         let (etx, erx) = mpsc::sync_channel(capacity.max(1));
         let (release_slot, slots) = mpsc::sync_channel(capacity.max(1));
         for _ in 0..capacity.max(1) {
@@ -844,8 +899,16 @@ impl SyntaxWorker {
         thread::Builder::new()
             .name("dusty-syntax".into())
             .spawn(move || {
-                while let Ok(request) = rx.recv() {
+                let mut search_text = None;
+                while let Ok(work) = rx.recv() {
                     let _ = worker_slot.try_send(());
+                    let request = match work {
+                        Work::Parse(request) => request,
+                        Work::Search(search, reply) => {
+                            let _ = reply.try_send(search.run(&mut search_text));
+                            continue;
+                        }
+                    };
                     if worker
                         .lock()
                         .ok()
@@ -900,7 +963,7 @@ impl SyntaxWorker {
             policy,
         };
         let mut latest = self.latest.lock().map_err(|_| SyntaxError::Stopped)?;
-        match self.sender.try_send(request) {
+        match self.sender.try_send(Work::Parse(request)) {
             Ok(()) => {
                 latest.insert(document, request_id);
                 Ok(())
@@ -914,6 +977,29 @@ impl SyntaxWorker {
             }
         }
     }
+    /// Try to queue a search without taking a slot away from an already queued parse.
+    pub fn submit_search_preview(
+        &self,
+        search: impl FnOnce() -> SearchPreview,
+    ) -> Result<Receiver<Option<crate::editor::text::ByteOffset>>, SyntaxError> {
+        self.slots.try_recv().map_err(|error| match error {
+            TryRecvError::Empty => SyntaxError::QueueFull,
+            TryRecvError::Disconnected => SyntaxError::Stopped,
+        })?;
+        let (reply, result) = mpsc::sync_channel(1);
+        if let Err(error) = self
+            .sender
+            .try_send(Work::Search(Box::new(search()), reply))
+        {
+            let _ = self.release_slot.try_send(());
+            return Err(match error {
+                TrySendError::Full(_) => SyntaxError::QueueFull,
+                TrySendError::Disconnected(_) => SyntaxError::Stopped,
+            });
+        }
+        Ok(result)
+    }
+
     pub fn cancel(&self, document: SyntaxDocumentId) {
         if let Ok(mut latest) = self.latest.lock() {
             latest.remove(&document);

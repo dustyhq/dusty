@@ -564,6 +564,7 @@ impl App {
             disk_observation: None,
             replace_query: None,
             substitute_confirm: None,
+            substitute_preview_key: None,
             session_load_requested: false,
             session_restore_notice: false,
             window_session: Windows::new(dashboard_visible, terminal_panel_height),

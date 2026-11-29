@@ -150,13 +150,35 @@ fn view_substitution(
     text: &TextBuffer,
     (range, pattern, replacement, flags): (&str, &str, &str, &str),
 ) -> Result<(Vec<TextEdit>, usize), String> {
+    let lines = view_substitution_lines(view, text, range)?;
+    substitution_edits(text, lines, pattern, replacement, flags)
+}
+
+fn view_substitution_lines(
+    view: &crate::editor::View,
+    text: &TextBuffer,
+    range: &str,
+) -> Result<(usize, usize), String> {
     let line_of = |offset| text.byte_to_line(offset).unwrap_or(0);
     let selection = view
         .selection
         .map(|selection| (line_of(selection.anchor), line_of(selection.head)));
     let last = text.visible_lines().saturating_sub(1);
-    let lines = range_lines(range, line_of(view.cursor), selection, last)?;
-    substitution_edits(text, lines, pattern, replacement, flags)
+    range_lines(range, line_of(view.cursor), selection, last)
+}
+
+#[derive(PartialEq)]
+pub(in crate::app) struct SubstitutePreviewKey {
+    view: crate::editor::ViewId,
+    source: crate::editor::text::TextVersion,
+    command: String,
+    previous_search: Option<String>,
+    settings: u64,
+    cursor: ByteOffset,
+    selection: Option<crate::editor::Selection>,
+    start: crate::ui::VisualRowAnchor,
+    column: usize,
+    size: (u16, u16),
 }
 
 /// The zero-based lines of `range` that match `pattern`, or with `invert` that don't.
@@ -186,50 +208,112 @@ fn global_lines(
 }
 
 impl App {
-    /// Shows what a `:s` being typed puts in place of each match, as with Vim's inccommand.
+    /// Shows replacement hints only for the rows the active pane can paint.
     pub(in crate::app) fn preview_substitute(&mut self) {
-        let preview = self.typed_substitute_hints().unwrap_or_default();
-        self.ui.set(preview, |ui| &mut ui.substitute_preview);
+        let key = self.substitute_preview_key();
+        if key == self.substitute_preview_key {
+            return;
+        }
+        // Old substitute labels affect wrapping. Measure the new command against the pane
+        // without them, but publish only the finished set of labels.
+        let previous = std::mem::take(&mut self.ui.value.substitute_preview);
+        let hints = key
+            .as_ref()
+            .and_then(|key| self.typed_substitute_hints(key))
+            .unwrap_or_default();
+        self.ui.value.substitute_preview = previous;
+        self.substitute_preview_key = key;
+        self.ui.set(hints, |ui| &mut ui.substitute_preview);
     }
 
-    fn typed_substitute_hints(&self) -> Option<Vec<crate::ui::UiInlayHint>> {
+    fn substitute_preview_key(&self) -> Option<SubstitutePreviewKey> {
         let prompt = self
-            .input
-            .prompt()
+            .ui
+            .prompt
+            .as_ref()
             .filter(|prompt| prompt.kind == PromptKind::Command)?;
-        let (range, pattern, replacement, flags) =
-            crate::editor::input::typed_substitution(&prompt.input)?;
-        let view = self.state.views.get(self.state.active_view()?)?;
+        let pane = crate::ui::active_editor_pane_viewport(&self.state, &self.ui)?;
+        let view = self.state.views.get(pane.view)?;
         if self.ui.large_file_buffers.contains(&view.buffer) {
             return None;
         }
+        Some(SubstitutePreviewKey {
+            view: pane.view,
+            source: self.state.buffers[view.buffer].text.source_version(),
+            command: prompt.input.clone(),
+            previous_search: self.ui.search_query.clone(),
+            settings: self.configuration.binding_revision(),
+            cursor: view.cursor,
+            selection: view.selection,
+            start: crate::ui::VisualRowAnchor {
+                line: view.scroll_line,
+                wrap_row: view.scroll_wrap_row,
+            },
+            column: view.scroll_column,
+            size: (pane.width, pane.height),
+        })
+    }
+
+    fn typed_substitute_hints(
+        &self,
+        key: &SubstitutePreviewKey,
+    ) -> Option<Vec<crate::ui::UiInlayHint>> {
+        let (range, pattern, replacement, flags) =
+            crate::editor::input::typed_substitution(&key.command)?;
+        if flags.contains('n') {
+            return None;
+        }
+        let view = &self.state.views[key.view];
         let text = &self.state.buffers[view.buffer].text;
         let pattern = if pattern.is_empty() {
-            self.ui.search_query.as_deref()?
+            key.previous_search
+                .as_deref()
+                .filter(|pattern| !pattern.is_empty())?
         } else {
             &pattern
         };
-        if flags.contains('n') {
-            return Some(Vec::new());
-        }
-        let parts = (
-            range.as_str(),
-            pattern,
-            replacement.as_str(),
-            flags.as_str(),
+        let (start, end) = view_substitution_lines(view, text, &range).ok()?;
+        let regex = crate::editor::input::substitution_regex(pattern, &flags).ok()?;
+        let template = replacement_template(&replacement);
+        let every = flags.contains('g');
+        let config = self.configuration.settings();
+        let model = crate::ui::VisualRowModel::new_for_state(
+            &self.state,
+            text,
+            key.view,
+            &self.ui,
+            config,
+            key.size.0,
+            config.editor.wrap,
         );
-        let (edits, _) = view_substitution(view, text, parts).ok()?;
-        Some(
-            edits
-                .iter()
-                .map(|edit| crate::ui::UiInlayHint {
+        let mut hints = Vec::new();
+        let mut previous_line = None;
+        for row in 0..usize::from(key.size.1) {
+            let Some(anchor) = model.painted_row(key.start, row) else {
+                break;
+            };
+            let number = anchor.line;
+            if !(start..=end).contains(&number) || previous_line == Some(number) {
+                continue;
+            }
+            previous_line = Some(number);
+            let line = text.line(number).ok()?;
+            let line_start = text.line_to_byte(number).ok()?.get();
+            let body = line.trim_end_matches(['\n', '\r']);
+            // The row model draws at most 32 inlay hints on a logical line.
+            for captures in regex.captures_iter(body).take(if every { 32 } else { 1 }) {
+                let end = captures.get(0)?.end();
+                let mut replacement = String::new();
+                captures.expand(&template, &mut replacement);
+                hints.push(crate::ui::UiInlayHint {
                     buffer: view.buffer,
                     revision: text.revision(),
-                    position: edit.range().end,
-                    label: format!("→{}", edit.replacement().replace('\n', "⏎")),
-                })
-                .collect(),
-        )
+                    position: ByteOffset(line_start + end),
+                    label: format!("→{}", replacement.replace('\n', "⏎")),
+                });
+            }
+        }
+        Some(hints)
     }
 
     pub(in crate::app) fn run_substitute(

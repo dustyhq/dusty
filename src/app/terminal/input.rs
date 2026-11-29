@@ -84,6 +84,27 @@ impl Terminals {
         reservation.submit(bytes).map_err(|e| e.to_string())?;
         Ok(true)
     }
+    pub(in crate::app) fn scroll_terminal(&mut self, id: PtyId, lines: i32) -> bool {
+        let Some(tab) = self.tabs.get_mut(&id) else {
+            return false;
+        };
+        let bottom = tab.screen.scrollback_len();
+        let old = tab.viewport_start();
+        let target = old.saturating_add_signed(-(lines as isize)).min(bottom);
+        if target == old {
+            return false;
+        }
+        if !tab.wheel_scrollback {
+            // Start from the modal viewport, which need not be at the live screen.
+            let offset = bottom.saturating_sub(old);
+            tab.screen
+                .scroll_display(i32::try_from(offset).unwrap_or(i32::MAX));
+            tab.wheel_scrollback = true;
+        }
+        tab.screen.scroll_display(lines);
+        true
+    }
+
     pub(in crate::app) fn enter_terminal_normal_mode(&mut self, id: PtyId) {
         let Some(terminal) = self.tabs.get_mut(&id) else {
             return;
@@ -114,6 +135,8 @@ impl Terminals {
         terminal.normal_cursor = None;
         terminal.visual_anchor = None;
         terminal.visual_linewise = false;
+        terminal.wheel_scrollback = false;
+        terminal.screen.follow_output();
         terminal.scroll_offset = 0;
     }
 
@@ -177,6 +200,11 @@ impl Terminals {
         }
         cursor = clamp_terminal_cursor(&terminal.screen, cursor);
         terminal.normal_cursor = Some(cursor);
+        if terminal.wheel_scrollback {
+            terminal.scroll_offset = terminal.viewport_start();
+            terminal.wheel_scrollback = false;
+            terminal.screen.follow_output();
+        }
         keep_terminal_cursor_visible(terminal);
         Ok(())
     }
@@ -252,7 +280,9 @@ impl Terminals {
                 .saturating_add(cursor_row.min(rows.saturating_sub(1))),
         );
         let cursor = match terminal.mode {
-            TerminalPanelMode::Input => terminal.screen.cursor_visible().then_some(input_cursor),
+            TerminalPanelMode::Input => (terminal.screen.display_offset() == 0
+                && terminal.screen.cursor_visible())
+            .then_some(input_cursor),
             TerminalPanelMode::Normal | TerminalPanelMode::Visual => {
                 terminal.normal_cursor.map(|(row, column)| (column, row))
             }
@@ -270,16 +300,8 @@ impl Terminals {
                 terminal.visual_linewise,
             )
         });
-        let history_rows = terminal.screen.history_len();
-        let visible_rows = rows.max(1);
-        let cells_start = if terminal.mode == TerminalPanelMode::Input {
-            history_rows.saturating_sub(visible_rows)
-        } else {
-            terminal
-                .scroll_offset
-                .min(history_rows.saturating_sub(visible_rows))
-        };
-        let cells = terminal.screen.history_window(cells_start, visible_rows);
+        let cells_start = terminal.viewport_start();
+        let cells = terminal.screen.history_window(cells_start, rows.max(1));
         // A side terminal's window shows only itself and a float shows no tabs; the panel
         // shows the other tabs.
         let mut tabs = self
@@ -328,13 +350,24 @@ impl Terminals {
             cursor,
             selection,
             scrollback_lines: terminal.screen.scrollback_len(),
-            scroll_offset: terminal.scroll_offset,
+            scroll_offset: cells_start,
             requested_height,
         })
     }
 }
 
 impl TerminalRuntime {
+    fn viewport_start(&self) -> usize {
+        let bottom = self.screen.scrollback_len();
+        if self.wheel_scrollback {
+            bottom.saturating_sub(self.screen.display_offset())
+        } else if self.mode == TerminalPanelMode::Input {
+            bottom
+        } else {
+            self.scroll_offset.min(bottom)
+        }
+    }
+
     fn title(&self) -> String {
         if self.agent {
             return self.profile.clone();
@@ -441,6 +474,9 @@ fn terminal_yank_text(
 }
 
 pub(super) fn keep_terminal_cursor_visible(terminal: &mut TerminalRuntime) {
+    if terminal.wheel_scrollback {
+        return;
+    }
     let total = terminal.screen.scrollback_len() + terminal.screen.dimensions().1;
     let visible = terminal.screen.dimensions().1.max(1);
     let Some((row, _)) = terminal.normal_cursor else {

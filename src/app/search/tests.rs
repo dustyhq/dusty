@@ -13,6 +13,36 @@ use std::time::Duration;
 use std::time::Instant;
 
 #[test]
+fn incremental_search_keeps_the_previous_target_until_the_new_query_finishes() {
+    let (_dirs, mut app) = app();
+    let (_, view) = app
+        .state
+        .open_text(
+            crate::editor::text::TextBuffer::from_text("zero ax ab"),
+            None,
+        )
+        .unwrap();
+    app.set_dashboard_visibility(false);
+    app.open_prompt(PromptKind::SearchForward, "a".into());
+
+    let pump_until = |app: &mut App, target| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.state.views[view].cursor != ByteOffset(target) {
+            app.process_search_preview();
+            assert!(Instant::now() < deadline, "search did not reach {target}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    pump_until(&mut app, 5);
+    app.prompt_insert("b");
+    assert_eq!(app.ui.prompt.as_ref().unwrap().input, "ab");
+    assert_eq!(app.state.views[view].cursor, ByteOffset(5));
+    pump_until(&mut app, 8);
+    app.close_prompt();
+    assert_eq!(app.state.views[view].cursor, ByteOffset(0));
+}
+
+#[test]
 fn search_moves_forward_wraps_and_repeats() {
     let (_app_dirs, mut app) = app();
     let (_, view) = app

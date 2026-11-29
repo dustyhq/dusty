@@ -357,7 +357,6 @@ impl App {
     pub(in crate::app) fn prompt_insert(&mut self, text: &str) {
         self.input.prompt_insert(text);
         self.refresh_completions();
-        self.preview_search();
     }
 }
 
@@ -374,7 +373,6 @@ impl App {
     ) {
         delete(&mut self.input);
         self.refresh_completions();
-        self.preview_search();
     }
 }
 
@@ -389,7 +387,6 @@ impl App {
     pub(in crate::app) fn prompt_history(&mut self, direction: i8) {
         self.input.prompt_history(direction);
         self.refresh_completions();
-        self.preview_search();
     }
 }
 
@@ -739,11 +736,21 @@ impl App {
 
 impl App {
     pub(in crate::app) fn project_input_prompt(&mut self) {
+        self.queue_search_preview();
         let prompt = if self.input_replacement_pending() || self.search.help_is_open() {
             None
         } else {
             self.input.prompt().cloned().map(|mut prompt| {
                 self.mask_text_input(&mut prompt);
+                if self.search_preview_pending_hint()
+                    && matches!(
+                        prompt.kind,
+                        PromptKind::SearchForward | PromptKind::SearchBackward
+                    )
+                    && prompt.help.is_none()
+                {
+                    prompt.help = Some("Searching…".to_owned());
+                }
                 prompt
             })
         };

@@ -28,6 +28,75 @@ use std::time::Instant;
 use tempfile::tempdir;
 
 #[test]
+fn wheel_scrolls_history_without_taking_focus_or_following_new_output() {
+    use crate::editor::input::KeyCode;
+
+    let (_dirs, mut app) = app();
+    app.state
+        .open_text(TextBuffer::from_text("editor"), None)
+        .unwrap();
+    app.set_dashboard_visibility(false);
+    let mut screen = PtyScreen::new(80, 8, 100);
+    for number in 0..30 {
+        screen.feed_bytes(format!("{number}\r\n").as_bytes());
+    }
+    let id = PtyId(1);
+    app.terminal_session.fixture(
+        id,
+        crate::app::terminal::TerminalFixture {
+            profile: "shell".into(),
+            screen,
+            running: true,
+            exit_code: None,
+            truncated: false,
+        },
+        app.workspace.version(),
+    );
+    app.terminal_session.select(id);
+    app.set_terminal_focus(true);
+    app.set_terminal_focus(false);
+    app.sync_terminal_panel();
+
+    let window = app
+        .window_session
+        .native_ids()
+        .terminal(id.0)
+        .unwrap()
+        .window;
+    let geometry = crate::ui::terminal_window_geometry(
+        app.compositor_projection().unwrap().window(window).unwrap(),
+    )
+    .unwrap();
+    let wheel = |app: &mut App, code| {
+        app.handle_event(UiEvent::Mouse {
+            key: KeyEvent::mouse(code, Default::default()),
+            column: geometry.x,
+            row: geometry.body_top,
+        })
+    };
+
+    let bottom = app.ui.terminal_panel.as_ref().unwrap().cells_start;
+    wheel(&mut app, KeyCode::MouseScrollUp);
+    let panel = app.ui.terminal_panel.as_ref().unwrap();
+    assert!(panel.cells_start < bottom);
+    assert!(panel.cursor.is_none());
+    assert!(!app.window_session.terminal_focused());
+    let top = panel.cells[0].clone();
+    app.terminal_session
+        .tabs
+        .get_mut(&id)
+        .unwrap()
+        .feed_bytes(b"new\r\n");
+    app.sync_terminal_panel();
+    assert_eq!(app.ui.terminal_panel.as_ref().unwrap().cells[0], top);
+    wheel(&mut app, KeyCode::MouseScrollDown);
+    wheel(&mut app, KeyCode::MouseScrollDown);
+    let panel = app.ui.terminal_panel.as_ref().unwrap();
+    assert_eq!(panel.cells_start, panel.scrollback_lines);
+    assert!(panel.cursor.is_some());
+}
+
+#[test]
 fn terminal_title_and_first_focus_hint_follow_the_live_session() {
     let (_dirs, mut app) = app();
     app.terminal_session.fixture(
@@ -1919,10 +1988,10 @@ fn real_pty_geometry_ack_focus_placement_and_cross_tab_keep_one_process() {
     assert_ne!(identity, initial_identity);
     let current_source = driver.terminal_geometry_source().unwrap();
     assert_ne!(current_source, previous_source);
-    assert_eq!(driver.terminal_pending_resizes(), Some(2));
+    assert_eq!(driver.terminal_pending_resizes(), Some(1));
     assert!(
         driver.terminal_pending_resize_matches(&current_source),
-        "same-size rehost keeps the earlier physical resize ahead of the current one"
+        "same-size rehost keeps the desired geometry without issuing another resize"
     );
     assert_eq!(driver.terminal_screen_dimensions(), Some(before_rehost));
     assert_eq!(driver.terminal_started_markers(), "x");

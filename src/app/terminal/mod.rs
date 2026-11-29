@@ -564,6 +564,7 @@ impl Terminals {
                 normal_cursor: None,
                 visual_anchor: None,
                 visual_linewise: false,
+                wheel_scrollback: false,
                 scroll_offset: 0,
             },
         );
@@ -843,23 +844,20 @@ impl Terminals {
             return Err("Couldn't resize this terminal to that size. Try a different size.".into());
         }
         let columns = columns.max(2);
-        let same_size = tab.requested_size == (columns, rows);
-        let same_source = tab.geometry_source.as_ref() == Some(&source);
         let acknowledged = tab.screen.dimensions() == (usize::from(columns), usize::from(rows));
-        if same_size && same_source && (acknowledged || !tab.pending_resizes.is_empty()) {
+        // After the one outstanding reply, read the live window size again rather than
+        // sending intermediate drag positions to the PTY.
+        if acknowledged || !tab.pending_resizes.is_empty() {
+            if tab.geometry_source.as_ref() != Some(&source) {
+                tab.geometry_source = Some(source);
+            }
+            tab.requested_size = (columns, rows);
             return Ok(());
         }
-        if same_size && !same_source && acknowledged && tab.pending_resizes.is_empty() {
-            tab.geometry_source = Some(source);
+        if tab.exited || tab.io_complete {
             return Ok(());
         }
         if let Some(pty) = tab.pty {
-            if tab.pending_resizes.len() >= 256 {
-                return Err(
-                    "Too many terminal size changes are waiting. Try resizing again in a moment."
-                        .into(),
-                );
-            }
             let sequence = tab
                 .next_resize
                 .ok_or("terminal resize identity exhausted")?;
@@ -994,7 +992,8 @@ impl Terminals {
                         rows,
                     };
                     let current = current_geometry(id);
-                    if !acknowledge_resize(
+                    let queued = tab.pending_resizes.len();
+                    let current_reply = acknowledge_resize(
                         &mut tab.pending_resizes,
                         &mut tab.screen,
                         reply,
@@ -1002,11 +1001,15 @@ impl Terminals {
                         &mut tab.normal_cursor,
                         &mut tab.visual_anchor,
                         &mut tab.scroll_offset,
-                    ) {
-                        continue;
+                    );
+                    if current_reply {
+                        keep_terminal_cursor_visible(tab);
                     }
-                    keep_terminal_cursor_visible(tab);
-                    updates.push(TerminalUpdate::Changed);
+                    if tab.pending_resizes.len() < queued {
+                        // Even an old window's real resize changes the parser geometry.
+                        // Drain it in order, then ask for the latest visible geometry.
+                        updates.push(TerminalUpdate::Changed);
+                    }
                 }
                 PtyEvent::Exited { code, .. } => {
                     if tab.exited
@@ -1212,6 +1215,7 @@ struct TerminalRuntime {
     normal_cursor: Option<(usize, usize)>,
     visual_anchor: Option<(usize, usize)>,
     visual_linewise: bool,
+    wheel_scrollback: bool,
     scroll_offset: usize,
 }
 
@@ -1280,6 +1284,7 @@ impl Terminals {
                 normal_cursor: None,
                 visual_anchor: None,
                 visual_linewise: false,
+                wheel_scrollback: false,
                 scroll_offset: 0,
             },
         );
@@ -1301,11 +1306,7 @@ impl Terminals {
         source: &TerminalGeometrySource,
     ) -> bool {
         let tab = &self.tabs[&id];
-        tab.geometry_source.as_ref() == Some(source)
-            && tab
-                .pending_resizes
-                .back()
-                .is_some_and(|pending| &pending.source == source)
+        tab.geometry_source.as_ref() == Some(source) && !tab.pending_resizes.is_empty()
     }
     pub(in crate::app) fn fixture_screen_state(&self, id: PtyId) -> TerminalScreenState {
         let screen = &self.tabs[&id].screen;

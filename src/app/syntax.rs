@@ -58,7 +58,7 @@ pub(super) enum IndentError {
 
 /// Owns parser requests, document identities, debounce and accepted results.
 pub(super) struct Syntax {
-    service: SyntaxWorker,
+    pub(super) service: SyntaxWorker,
     versions: HashMap<BufferId, TextVersion>,
     documents: HashMap<BufferId, SyntaxDocumentId>,
     submitted: HashMap<BufferId, (BufferRevision, u64, SyntaxLanguage)>,

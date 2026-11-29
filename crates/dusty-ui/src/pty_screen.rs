@@ -8,6 +8,7 @@ use alacritty_terminal::event::Event;
 use alacritty_terminal::event::EventListener;
 
 use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::grid::Scroll;
 
 use alacritty_terminal::index::Column;
 
@@ -428,6 +429,20 @@ impl PtyScreen {
     pub fn history_len(&self) -> usize {
         self.scrollback_len() + self.term.screen_lines()
     }
+    /// Distance between the manually scrolled viewport and the live screen.
+    pub fn display_offset(&self) -> usize {
+        self.term.grid().display_offset()
+    }
+
+    /// Let the emulator keep the viewport anchored as output scrolls or evicts rows.
+    pub fn scroll_display(&mut self, lines: i32) {
+        self.term.scroll_display(Scroll::Delta(lines));
+    }
+
+    pub fn follow_output(&mut self) {
+        self.term.scroll_display(Scroll::Bottom);
+    }
+
     /// One row of scrollback and screen together, oldest first.
     #[must_use]
     pub fn history_row(&self, row: usize) -> Option<Vec<PtyCell>> {

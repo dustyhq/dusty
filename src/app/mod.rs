@@ -202,6 +202,7 @@ struct App {
     replace_query: Option<String>,
     /// A `:s///c` asking about each match in turn.
     substitute_confirm: Option<crate::app::editing::substitute::SubstituteConfirm>,
+    substitute_preview_key: Option<crate::app::editing::substitute::SubstitutePreviewKey>,
     session_load_requested: bool,
     session_restore_notice: bool,
     notices: crate::app::notifications::Notifications,
@@ -430,6 +431,7 @@ pub fn run_interactive(
         application.process_job_events();
         application.process_large_file_modes();
         application.process_syntax();
+        application.process_search_preview();
         application.process_persistence_events();
         application.sync_lsp_document();
         application.process_lsp_inlay_refresh();
@@ -446,6 +448,7 @@ pub fn run_interactive(
         application.update_yank_highlight();
         application.update_live_crash_snapshot();
         application.reconcile_editor_windows();
+        application.preview_substitute();
         application.reconcile_git_signs();
         application.refresh_plugin_host_events();
         if let Some(text) = application.process_clipboard() {

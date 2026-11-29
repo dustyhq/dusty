@@ -2493,6 +2493,28 @@ fn cgn_repeats_with_dot_substitute_confirms_each_match_and_global_deletes_lines(
 }
 
 #[test]
+fn typed_substitute_only_previews_rows_in_the_viewport() {
+    let (_dirs, mut app) = app();
+    let (_, view) = app
+        .state
+        .open_text(TextBuffer::from_text(&"a\n".repeat(1_000)), None)
+        .unwrap();
+    app.set_dashboard_visibility(false);
+    app.open_prompt(crate::ui::PromptKind::Command, "%s/a/b/g".into());
+
+    let first = app.ui.substitute_preview.first().unwrap().position;
+    let pane = crate::ui::active_editor_pane_viewport(&app.state, &app.ui).unwrap();
+    assert!(app.ui.substitute_preview.len() <= usize::from(pane.height));
+    app.state.views[view].scroll_line = 500;
+    app.preview_substitute();
+    assert!(app.ui.substitute_preview.first().unwrap().position > first);
+    assert_eq!(
+        app.ui.substitute_preview.first().unwrap().position,
+        crate::editor::text::ByteOffset(1_001)
+    );
+}
+
+#[test]
 fn substitute_rejects_out_of_range_addresses_without_editing() {
     let (_app_dirs, mut app) = app();
     let (buffer, _) = app

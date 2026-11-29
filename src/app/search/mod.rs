@@ -57,6 +57,7 @@ pub(in crate::app) struct Search {
     pub(in crate::app) file_scope: Option<(WorkspaceVersion, u64)>,
     file_entries: Vec<WorkspaceFileEntry>,
     grep: WorkspaceSearchWorker,
+    incremental: IncrementalSearch,
     stream_id: Option<u64>,
     pub(in crate::app) scope: Option<(WorkspaceVersion, u64)>,
     workflow: Option<SearchWorkflowBroker>,
@@ -83,6 +84,32 @@ pub(in crate::app) struct Search {
     /// explorer draws no Nerd Font icons and the rows draw none either.
     pub(in crate::app) file_icon: Option<String>,
 }
+#[derive(Clone, PartialEq)]
+struct SearchPreviewKey {
+    view: crate::editor::ViewId,
+    buffer: crate::editor::BufferId,
+    source: crate::editor::text::TextVersion,
+    origin: ByteOffset,
+    query: String,
+    forward: bool,
+    smart_case: bool,
+    wrap: bool,
+}
+
+struct SearchPreviewJob {
+    key: SearchPreviewKey,
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    result: std::sync::mpsc::Receiver<Option<ByteOffset>>,
+}
+
+#[derive(Default)]
+struct IncrementalSearch {
+    key: Option<SearchPreviewKey>,
+    since: Option<std::time::Instant>,
+    job: Option<SearchPreviewJob>,
+    hint: bool,
+}
+
 pub(in crate::app) enum Intent {
     Find,
     Replace(String),
@@ -1037,40 +1064,129 @@ impl App {
 }
 
 impl App {
-    /// As with Vim's incsearch: while a `/` pattern is typed the cursor sits on its next match,
-    /// and it goes back when the prompt closes.
-    pub(in crate::app) fn preview_search(&mut self) {
-        let Some(prompt) = self.input.prompt().filter(|prompt| {
-            matches!(
-                prompt.kind,
-                PromptKind::SearchForward | PromptKind::SearchBackward
-            )
-        }) else {
-            return;
-        };
-        let forward = prompt.kind == PromptKind::SearchForward;
-        let query = prompt.input.clone();
-        let Some(view_id) = self.state.active_view() else {
-            return;
-        };
-        let buffer_id = self.state.views[view_id].buffer;
-        if self.ui.large_file_buffers.contains(&buffer_id) {
+    /// Update the desired search without moving away from the last finished preview.
+    pub(in crate::app) fn queue_search_preview(&mut self) {
+        let key = self.search_preview_key();
+        let preview = &mut self.search.incremental;
+        if preview.key == key {
             return;
         }
-        let origin = self
-            .input
-            .search_origin(view_id, &self.state.views[view_id]);
+        if let Some(job) = &preview.job {
+            job.cancelled
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        preview.since = key
+            .as_ref()
+            .filter(|key| !key.query.is_empty())
+            .map(|_| self.clock.monotonic());
+        preview.hint = false;
+        let restore = key
+            .as_ref()
+            .filter(|key| key.query.is_empty())
+            .map(|key| (key.view, key.origin));
+        preview.key = key;
+        if let Some((view, origin)) = restore
+            && self.state.views[view].cursor != origin
+        {
+            self.move_search_cursor(view, origin);
+        }
+    }
+
+    fn search_preview_key(&mut self) -> Option<SearchPreviewKey> {
+        if self.input_replacement_pending() || self.search.help_is_open() {
+            return None;
+        }
+        let prompt = self.input.prompt()?;
+        let forward = match prompt.kind {
+            PromptKind::SearchForward => true,
+            PromptKind::SearchBackward => false,
+            _ => return None,
+        };
+        let query = prompt.input.clone();
+        let view = self.state.active_view()?;
+        let buffer = self.state.views[view].buffer;
+        if self.ui.large_file_buffers.contains(&buffer) {
+            return None;
+        }
+        let origin = self.input.search_origin(view, &self.state.views[view])?;
         let search = &self.configuration.settings().search;
-        let buffer = &self.state.buffers[buffer_id];
-        let matches = crate::editor::input::search_matches(
-            &buffer.text.to_string(),
-            &query,
-            search.smart_case,
-            false,
-        )
-        .unwrap_or_default();
-        let target = search_target(&buffer.text, &matches, origin, forward, search.wrap);
-        self.move_search_cursor(view_id, target.map_or(origin, ByteOffset));
+        Some(SearchPreviewKey {
+            view,
+            buffer,
+            source: self.state.buffers[buffer].text.source_version(),
+            origin,
+            query,
+            forward,
+            wrap: search.wrap,
+            smart_case: search.smart_case,
+        })
+    }
+
+    pub(in crate::app) fn search_preview_pending_hint(&self) -> bool {
+        self.search.incremental.hint
+    }
+
+    pub(in crate::app) fn process_search_preview(&mut self) {
+        use std::sync::mpsc::TryRecvError;
+
+        let was_visible = self.search_preview_pending_hint();
+        self.queue_search_preview();
+        let preview = &mut self.search.incremental;
+        let mut movement = None;
+        if let Some(job) = &preview.job {
+            match job.result.try_recv() {
+                Err(TryRecvError::Empty) => {}
+                result => {
+                    if preview.key.as_ref() == Some(&job.key)
+                        && !job.cancelled.load(std::sync::atomic::Ordering::Relaxed)
+                    {
+                        if let Ok(target) = result {
+                            movement = Some((job.key.view, target.unwrap_or(job.key.origin)));
+                        }
+                        preview.since = None;
+                    }
+                    preview.job = None;
+                }
+            }
+        }
+        if preview.since.is_some()
+            && preview.job.is_none()
+            && let Some(key) = &preview.key
+        {
+            use crate::language::syntax::{SearchPreview, SyntaxError};
+            let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            match self.syntax.service.submit_search_preview(|| SearchPreview {
+                text: self.state.buffers[key.buffer].text.clone(),
+                query: key.query.clone(),
+                origin: key.origin,
+                smart_case: key.smart_case,
+                forward: key.forward,
+                wrap: key.wrap,
+                cancelled: cancelled.clone(),
+            }) {
+                Ok(result) => {
+                    preview.job = Some(SearchPreviewJob {
+                        key: key.clone(),
+                        cancelled,
+                        result,
+                    })
+                }
+                Err(SyntaxError::QueueFull) => {}
+                Err(SyntaxError::Stopped) => preview.since = None,
+            }
+        }
+        let now = self.clock.monotonic();
+        preview.hint = preview.since.is_some_and(|since| {
+            now.saturating_duration_since(since) >= crate::app::notifications::PROGRESS_NOTICE_DELAY
+        });
+        if let Some((view, target)) = movement
+            && self.state.views[view].cursor != target
+        {
+            self.move_search_cursor(view, target);
+        }
+        if was_visible != self.search_preview_pending_hint() {
+            self.project_input_prompt();
+        }
     }
 }
 
@@ -1269,38 +1385,6 @@ impl App {
     }
 }
 
-use crate::editor::text::TextBuffer;
-
-/// A character of an identifier, for the word completion replaces and filters on.
-/// Where a search from `cursor` lands, as a byte offset.
-fn search_target(
-    text: &TextBuffer,
-    matches: &[std::ops::Range<usize>],
-    cursor: ByteOffset,
-    forward: bool,
-    wrap: bool,
-) -> Option<usize> {
-    let offset = cursor.get().min(text.len_bytes());
-    if forward {
-        let start = if offset < text.len_bytes() {
-            crate::editor::text::next_grapheme_boundary(text, cursor).get()
-        } else {
-            offset
-        };
-        matches
-            .iter()
-            .find(|matched| matched.start >= start)
-            .or_else(|| wrap.then(|| matches.first()).flatten())
-            .map(|matched| matched.start)
-    } else {
-        matches
-            .iter()
-            .rev()
-            .find(|matched| matched.start < offset)
-            .or_else(|| wrap.then(|| matches.last()).flatten())
-            .map(|matched| matched.start)
-    }
-}
 use unicode_segmentation::UnicodeSegmentation;
 
 #[cfg(test)]
