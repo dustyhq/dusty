@@ -2230,6 +2230,39 @@ fn failed_and_cancelled_staging_never_replays_on_an_ordinary_save() {
 }
 
 #[test]
+fn automatic_reload_keeps_insert_cursor_and_top_line_on_the_same_text() {
+    let (_app_dirs, mut app) = app();
+    let path = app.state.workspace_root.join("reload.txt");
+    let text = TextBuffer::from_text("one\ntwo\nthree\nfour\nfive\nsix\ncafé\nlast\n");
+    fs::write(&path, text.to_string()).unwrap();
+    let (buffer, view) = app.state.open_text(text, Some(path.clone())).unwrap();
+    app.reconcile_editor_windows();
+    app.next_disk_check = None;
+    app.process_disk_changes();
+    wait_vfs(&mut app);
+
+    app.state.views[view].mode = crate::editor::EditorMode::Insert;
+    let line = app.state.buffers[buffer].text.line_to_byte(6).unwrap();
+    app.state.views[view].cursor = ByteOffset(line.get() + 3);
+    app.state.views[view].scroll_line = 1;
+    fs::write(
+        &path,
+        "new line\none\ntwo\nthree\nfour\nfive\nsix\ncafé\nlast\n",
+    )
+    .unwrap();
+    app.next_disk_check = None;
+    app.process_disk_changes();
+    wait_vfs(&mut app);
+
+    let view = &app.state.views[view];
+    let text = &app.state.buffers[buffer].text;
+    assert_eq!(text.byte_to_line(view.cursor), Ok(7));
+    assert_eq!(view.cursor.get() - text.line_to_byte(7).unwrap().get(), 3);
+    assert_eq!(view.mode, crate::editor::EditorMode::Insert);
+    assert_eq!(view.scroll_line, 2);
+}
+
+#[test]
 fn disk_polling_retries_reloads_refused_by_document_capacity() {
     let (_app_dirs, mut app) = app();
     let mut buffers = Vec::new();

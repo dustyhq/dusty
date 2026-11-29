@@ -96,7 +96,6 @@ pub(super) fn terminal_tab_label(tabs: &[TerminalTabState], tab: &TerminalTabSta
         format!("{} {}", tab.profile, earlier + 1)
     };
     if let Some(status) = match tab.phase {
-        TerminalPhase::Preflight | TerminalPhase::Starting => Some(" [starting]"),
         TerminalPhase::Stopping => Some(" [stopping]"),
         TerminalPhase::Failed => Some(" [failed]"),
         TerminalPhase::Unknown => Some(" [status unknown]"),

@@ -62,12 +62,19 @@ struct Intent {
     navigation: crate::app::windows::NavigationStamp,
     capture: Arc<()>,
 }
-pub(in crate::app) struct TerminalOpen {
-    pub(in crate::app) key: TerminalKey,
-    pub(in crate::app) request: ExecutionPreflightRequest,
-    pub(in crate::app) navigation: crate::app::windows::NavigationStamp,
-    pub(in crate::app) capture: Arc<()>,
-    pub(in crate::app) float: bool,
+struct TerminalOpen {
+    key: TerminalKey,
+    request: ExecutionPreflightRequest,
+    navigation: crate::app::windows::NavigationStamp,
+    capture: Arc<()>,
+    float: bool,
+}
+struct TerminalPresentation {
+    navigation: crate::app::windows::NavigationStamp,
+    capture: Arc<()>,
+    placement: crate::config::TerminalPlacement,
+    float: bool,
+    deadline: std::time::Instant,
 }
 struct Open {
     request: ExecutionPreflightRequest,
@@ -140,7 +147,7 @@ impl Terminals {
     /// Shows the terminal in the panel. A side terminal has its own window, so the panel keeps
     /// what it shows.
     pub(in crate::app) fn display(&mut self, id: PtyId) -> bool {
-        if !self.contains(id) {
+        if !self.published(id) {
             return false;
         }
         if !self.side(id) {
@@ -171,7 +178,9 @@ impl Terminals {
         let mut ids = self
             .tabs
             .iter()
-            .filter_map(|(id, terminal)| terminal.agent.then_some(id.0))
+            .filter_map(|(id, terminal)| {
+                (terminal.agent && terminal.presentation.is_none()).then_some(id.0)
+            })
             .collect::<Vec<_>>();
         ids.sort_unstable();
         ids
@@ -196,7 +205,7 @@ impl Terminals {
     fn panel_fallback(&self) -> Option<PtyId> {
         self.tabs
             .iter()
-            .filter(|(_, tab)| !tab.side)
+            .filter(|(_, tab)| !tab.side && tab.presentation.is_none())
             .map(|(id, _)| *id)
             .min_by_key(|id| id.0)
     }
@@ -209,8 +218,32 @@ impl Terminals {
     pub(in crate::app) fn contains(&self, id: PtyId) -> bool {
         self.tabs.contains_key(&id)
     }
+    fn published(&self, id: PtyId) -> bool {
+        self.tabs
+            .get(&id)
+            .is_some_and(|tab| tab.presentation.is_none())
+    }
+    pub(in crate::app) fn starting_notice_due(&self, now: std::time::Instant) -> bool {
+        self.tabs.values().any(|tab| {
+            tab.presentation
+                .as_ref()
+                .is_some_and(|opening| now >= opening.deadline)
+        })
+    }
+    pub(in crate::app) fn starting_agent(&self, profile: &str) -> bool {
+        self.tabs
+            .values()
+            .any(|tab| tab.agent && tab.profile == profile && tab.presentation.is_some())
+    }
+    pub(in crate::app) fn latest_opening(&self) -> Option<PtyId> {
+        self.tabs
+            .iter()
+            .filter(|(_, tab)| tab.presentation.is_some())
+            .map(|(id, _)| *id)
+            .max_by_key(|id| id.0)
+    }
     pub(in crate::app) fn select(&mut self, id: PtyId) -> bool {
-        if !self.contains(id) {
+        if !self.published(id) {
             return false;
         }
         self.selected = Some(id);
@@ -271,6 +304,7 @@ impl Terminals {
         let mut rows = self
             .tabs
             .iter()
+            .filter(|(_, terminal)| terminal.presentation.is_none())
             .map(|(id, terminal)| {
                 let lifecycle = match terminal.phase() {
                     crate::ui::TerminalPhase::Preflight => ContentLifecycle::Preflight,
@@ -291,6 +325,7 @@ impl Terminals {
         let mut rows = self
             .tabs
             .iter()
+            .filter(|(_, tab)| tab.presentation.is_none())
             .map(|(id, tab)| {
                 (
                     TerminalKey {
@@ -463,7 +498,7 @@ impl Terminals {
     pub(in crate::app) fn cancel_open(&mut self) {
         self.intent = None;
     }
-    pub(in crate::app) fn prepare(
+    fn prepare(
         &mut self,
         token: TerminalIntent,
         workspace: &Workspace,
@@ -516,6 +551,7 @@ impl Terminals {
                 ),
                 pending: Some(source.open),
                 launch: TerminalLaunch::AwaitingStart,
+                presentation: None,
                 running: false,
                 stopping: false,
                 exited: false,
@@ -681,7 +717,12 @@ impl Terminals {
         }
         self.revision = self.revision.and_then(|r| r.checked_add(1));
         if self.selected == Some(id) {
-            self.selected = self.tabs.keys().min_by_key(|id| id.0).copied();
+            self.selected = self
+                .tabs
+                .keys()
+                .copied()
+                .filter(|id| self.published(*id))
+                .min_by_key(|id| id.0);
         }
         if self.displayed == Some(id) {
             self.displayed = self
@@ -1023,13 +1064,15 @@ impl Terminals {
                         continue;
                     }
                     let stopping = tab.stopping;
+                    let launch_failed =
+                        tab.presentation.is_some() && tab.launch == TerminalLaunch::AwaitingStart;
                     tab.launch = TerminalLaunch::Settled;
                     tab.pty = None;
                     tab.running = false;
                     tab.failure = Some(message.clone());
                     tab.truncated = true;
                     updates.push(TerminalUpdate::Failed(id, message));
-                    if stopping {
+                    if stopping || launch_failed {
                         self.close(id);
                         updates.push(TerminalUpdate::Closed(id));
                     }
@@ -1039,6 +1082,8 @@ impl Terminals {
                         continue;
                     }
                     let stopping = tab.stopping;
+                    let launch_failed =
+                        tab.presentation.is_some() && tab.launch == TerminalLaunch::AwaitingStart;
                     tab.launch = TerminalLaunch::Settled;
                     tab.pty = None;
                     tab.running = false;
@@ -1048,6 +1093,9 @@ impl Terminals {
                         updates.push(TerminalUpdate::StopUnknown(id, message));
                     } else {
                         updates.push(TerminalUpdate::Unknown(id, message));
+                        if launch_failed {
+                            self.close(id);
+                        }
                     }
                 }
             }
@@ -1145,6 +1193,7 @@ struct TerminalRuntime {
     epoch: Arc<()>,
     pending: Option<Open>,
     launch: TerminalLaunch,
+    presentation: Option<TerminalPresentation>,
     requested_size: (u16, u16),
     geometry_source: Option<TerminalGeometrySource>,
     next_resize: Option<u64>,
@@ -1212,6 +1261,7 @@ impl Terminals {
                 epoch: self.epoch.clone(),
                 pending: None,
                 launch: TerminalLaunch::Settled,
+                presentation: None,
                 requested_size: (columns as u16, rows as u16),
                 geometry_source: None,
                 next_resize: Some(1),
@@ -1883,7 +1933,7 @@ impl App {
         }
         let for_debugger = reply.is_some();
         // A debugged program's output stays docked under the source it is stepping through.
-        let placement = if for_debugger {
+        let configured_placement = if for_debugger {
             crate::config::TerminalPlacement::Bottom
         } else {
             self.configuration.settings().ui.terminal_panel.placement
@@ -1904,48 +1954,19 @@ impl App {
                         if let Some(reply) = reply {
                             self.terminal_session.set_debugger_owned(id);
                             self.debugger_session.register_terminal(id, reply);
-                            self.close_debug_terminal();
-                            self.debug_terminal = Some(id);
                         }
-                        if self.window_session.navigation_current(
-                            &open.navigation,
-                            &self.state.window_version(),
-                            self.state.active_view(),
-                        ) && self.input.capture_current(&open.capture)
-                            && self.input.capture_context().is_none()
-                            && self.ui.picker.is_none()
-                            && self.ui.tool_menu.is_none()
-                            && self.ui.settings.is_none()
-                        {
-                            self.terminal_session.select(id);
-                            let agent = self.agent_terminal(id);
-                            if !agent {
-                                self.terminal_session.display(id);
-                            }
-                            if agent {
-                                self.prefer_agent_terminal_placement(id);
-                            } else if open.float
-                                || placement == crate::config::TerminalPlacement::Float
-                            {
-                                // A tool's float, such as lazygit, is not one of the panel's
-                                // tabs; a panel placed as a float keeps them.
-                                if open.float {
-                                    self.terminal_session.set_float(id);
-                                }
-                                self.float_terminal(id);
-                            } else if placement == crate::config::TerminalPlacement::Fullscreen {
-                                self.window_session
-                                    .prefer_terminal_placement(id.0, WindowPlacement::Fullscreen);
-                            }
-                            // A debugged program's terminal shows, and the user stays on the source.
-                            if !for_debugger {
-                                self.set_terminal_focus(true);
-                            }
-                        }
-                        self.resize_active_terminal_to_panel();
-                        self.sync_terminal_panel();
-                        self.sync_explorer_ui();
-                        self.ensure_cursor_visible();
+                        self.terminal_session
+                            .tabs
+                            .get_mut(&id)
+                            .expect("new terminal")
+                            .presentation = Some(TerminalPresentation {
+                            navigation: open.navigation,
+                            capture: open.capture,
+                            placement: configured_placement,
+                            float: open.float,
+                            deadline: self.clock.monotonic()
+                                + crate::app::notifications::PROGRESS_NOTICE_DELAY,
+                        });
                     }
                     Err(error) => {
                         self.terminal_session.reject(&open.key);
@@ -1967,6 +1988,57 @@ impl App {
 }
 
 impl App {
+    fn publish_terminal(&mut self, id: PtyId) {
+        let Some(tab) = self.terminal_session.tabs.get_mut(&id) else {
+            return;
+        };
+        let Some(open) = tab.presentation.take() else {
+            return;
+        };
+        let for_debugger = tab.debugger_owned;
+        if for_debugger {
+            if !self.debugger_session.terminal_current(&id) {
+                self.terminal_session.close(id);
+                self.debugger_session.take_terminal(&id);
+                return;
+            }
+            self.close_debug_terminal();
+            self.debug_terminal = Some(id);
+        }
+        if self.window_session.navigation_current(
+            &open.navigation,
+            &self.state.window_version(),
+            self.state.active_view(),
+        ) && self.input.capture_current(&open.capture)
+            && self.input.capture_context().is_none()
+            && self.ui.picker.is_none()
+            && self.ui.tool_menu.is_none()
+            && self.ui.settings.is_none()
+        {
+            self.terminal_session.select(id);
+            let agent = self.agent_terminal(id);
+            if !agent {
+                self.terminal_session.display(id);
+            }
+            if agent {
+                self.prefer_agent_terminal_placement(id);
+            } else if open.float || open.placement == crate::config::TerminalPlacement::Float {
+                // A profile's float is separate from the panel and its tabs.
+                if open.float {
+                    self.terminal_session.set_float(id);
+                }
+                self.float_terminal(id);
+            } else if open.placement == crate::config::TerminalPlacement::Fullscreen {
+                self.window_session
+                    .prefer_terminal_placement(id.0, WindowPlacement::Fullscreen);
+            }
+            // A debugged program's terminal shows without taking focus from the source.
+            if !for_debugger {
+                self.set_terminal_focus(true);
+            }
+        }
+    }
+
     pub(in crate::app) fn process_pty_events(&mut self) {
         self.terminal_session.set_theme(self.configuration.theme());
         let windows = &self.window_session;
@@ -1988,6 +2060,7 @@ impl App {
         for update in updates {
             match update {
                 TerminalUpdate::Started(id) => {
+                    self.publish_terminal(id);
                     if let Some(reply) = self.debugger_session.take_terminal(&id)
                         && let Err(error) = reply.respond(true, None)
                     {

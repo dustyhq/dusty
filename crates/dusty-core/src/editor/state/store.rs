@@ -7,7 +7,9 @@ use crate::editor::state::events::EditorEvents;
 use crate::editor::state::id::{BufferId, ViewId};
 use crate::editor::state::registers::RegisterStore;
 use crate::editor::state::view::{EditorMode, View};
-use crate::editor::text::{BufferRevision, ByteOffset, TextBuffer};
+use crate::editor::text::{
+    Affinity, BufferRevision, ByteOffset, ByteRange, DeltaSpan, EditDelta, TextBuffer,
+};
 use crate::windows::{ContentId, WindowGraph, WorkspaceTabId};
 use slotmap::SlotMap;
 use std::collections::HashMap;
@@ -550,6 +552,90 @@ impl EditorState {
         let Some(target) = self.buffers.get_mut(buffer) else {
             return false;
         };
+        let old = &target.text;
+        let delta = EditDelta::new(
+            crate::editor::text::diff::changed_spans(&old.to_string(), &text.to_string())
+                .into_iter()
+                .map(|(range, replacement)| DeltaSpan {
+                    old: ByteRange {
+                        start: ByteOffset(range.start),
+                        end: ByteOffset(range.end),
+                    },
+                    inserted_len: replacement.len(),
+                })
+                .collect(),
+        );
+        let map = |position: ByteOffset| {
+            let position = position.min(ByteOffset(old.len_bytes()));
+            // Keep offsets in matching text. Inside replaced text, keep the relative line and
+            // column where possible instead of jumping to the end of the entire replacement.
+            let mut mapped = if let Some(span) = delta
+                .spans()
+                .iter()
+                .find(|span| span.old.start <= position && position < span.old.end)
+            {
+                let start = delta.map_offset(span.old.start, Affinity::Before);
+                let end = ByteOffset(start.get() + span.inserted_len);
+                let old_line = old.byte_to_line(position).unwrap_or(0);
+                let old_first = old.byte_to_line(span.old.start).unwrap_or(0);
+                let old_start = old
+                    .line_to_byte(old_line)
+                    .unwrap_or_default()
+                    .max(span.old.start);
+                let first = text.byte_to_line(start).unwrap_or(0);
+                let last = text.byte_to_line(end).unwrap_or(first);
+                let line = (first + old_line.saturating_sub(old_first)).min(last);
+                let line_start = text.line_to_byte(line).unwrap_or(start).max(start);
+                let line_end = text
+                    .line_to_byte(line + 1)
+                    .map_or(end, |next| ByteOffset(next.get().saturating_sub(1)))
+                    .min(end);
+                ByteOffset(
+                    (line_start.get() + position.get().saturating_sub(old_start.get()))
+                        .min(line_end.get()),
+                )
+            } else {
+                delta.map_offset(position, Affinity::After)
+            };
+            while !text.is_char_boundary(mapped) {
+                mapped = ByteOffset(mapped.get().saturating_sub(1));
+            }
+            mapped
+        };
+        for (_, view) in self
+            .views
+            .iter_mut()
+            .filter(|(_, view)| view.buffer == buffer)
+        {
+            view.cursor = map(view.cursor);
+            if let Some(selection) = &mut view.selection {
+                selection.anchor = map(selection.anchor);
+                selection.head = map(selection.head);
+            }
+            let scroll = old.line_to_byte(view.scroll_line).unwrap_or_default();
+            let new_scroll = text.byte_to_line(map(scroll)).unwrap_or(0);
+            if old.line(view.scroll_line).ok() != text.line(new_scroll).ok() {
+                view.scroll_wrap_row = 0;
+            }
+            view.scroll_line = new_scroll;
+            let marks = if view.mode == EditorMode::Multi {
+                std::mem::take(&mut view.multi_marks)
+            } else {
+                Vec::new()
+            };
+            let whole_word = view.multi_whole_word;
+            view.clear_editing_state();
+            if view.mode == EditorMode::Multi {
+                view.multi_marks = marks
+                    .into_iter()
+                    .map(|range| ByteRange {
+                        start: map(range.start),
+                        end: map(range.end),
+                    })
+                    .collect();
+                view.multi_whole_word = whole_word;
+            }
+        }
         let read_only = target.read_only;
         let origin = target.origin.clone();
         *target = Buffer::new(text, Some(path));
@@ -559,24 +645,6 @@ impl EditorState {
         }
         target.read_only = read_only;
         target.origin = origin;
-        let maximum = ByteOffset(target.text.len_bytes());
-        for (_, view) in self
-            .views
-            .iter_mut()
-            .filter(|(_, view)| view.buffer == buffer)
-        {
-            view.cursor = view.cursor.min(maximum);
-            while !target.text.is_char_boundary(view.cursor) {
-                view.cursor = ByteOffset(view.cursor.get().saturating_sub(1));
-            }
-            view.selection = None;
-            view.mode = EditorMode::Normal;
-            view.clear_editing_state();
-            view.scroll_line = view
-                .scroll_line
-                .min(target.text.len_lines().saturating_sub(1));
-            view.scroll_wrap_row = 0;
-        }
         self.mark_window_changed();
         true
     }

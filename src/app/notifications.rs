@@ -176,6 +176,7 @@ impl Notifications {
 
 /// How long a notice stays on screen.
 const NOTICE_TIMEOUT: Duration = Duration::from_secs(4);
+const TERMINAL_STARTING_NOTICE: &str = "Starting terminal…";
 
 impl App {
     fn update_file_progress(&mut self) {
@@ -242,7 +243,11 @@ impl App {
         } else {
             self.notices.current()
         };
-        self.ui.notification = current.map(|(_, message)| message.to_owned());
+        self.ui.notification = current.map(|(_, message)| message.to_owned()).or_else(|| {
+            self.terminal_session
+                .starting_notice_due(self.clock.monotonic())
+                .then(|| TERMINAL_STARTING_NOTICE.to_owned())
+        });
         self.ui.notification_error = current.is_some_and(|(error, _)| error);
         self.ui.notification_warning = self.notices.is_warning();
     }
@@ -265,7 +270,11 @@ impl App {
 
     pub(in crate::app) fn update_notification_timer(&mut self) {
         let now = self.clock.monotonic();
-        if self.notices.tick(now) {
+        if self.notices.tick(now)
+            || (self.notices.current().is_none()
+                && self.terminal_session.starting_notice_due(now)
+                    != (self.ui.notification.as_deref() == Some(TERMINAL_STARTING_NOTICE)))
+        {
             self.project_notice();
         }
         self.update_file_progress();

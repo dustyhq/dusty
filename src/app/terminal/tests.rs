@@ -339,7 +339,11 @@ fn activating_a_registered_root_keeps_the_original_terminal() {
     let pty = app.terminal_session.tabs[&id].pty.expect("running PTY");
 
     app.process_effect(AppEffect::TerminalOpen(Some("shell".into())));
-    let pending = app.terminal_session.selected().expect("pending terminal");
+    let pending = app
+        .terminal_session
+        .latest_opening()
+        .expect("pending terminal");
+    assert_eq!(app.terminal_session.selected(), Some(id));
     assert_ne!(pending, id);
     assert_eq!(app.terminal_session.preflight_count(), 1);
     app.process_effect(AppEffect::WorkspaceRootActivate(first.0));
@@ -1425,6 +1429,8 @@ fn ordinary_terminal_profile_names_do_not_make_agent_terminals() {
     app.process_effect(AppEffect::Agent(
         crate::app::agent::commands::AgentCommand::Ask,
     ));
+    driver.settle_terminal_launches();
+    let app = driver.application_mut();
     let agent = app.terminal_session.selected().unwrap();
     assert_ne!(shell, agent, "an ordinary shell is not reused as an agent");
     assert!(app.agent_terminal(agent));
@@ -2083,9 +2089,29 @@ fn terminal_preflight_close_and_capture_keep_original_pty_and_geometry() {
     use crate::app::tests::driver::TestSession;
     let mut loaded = crate::config::load_bundled_config();
     loaded.config.terminals.profiles.insert("owned-terminal".into(),crate::config::TerminalProfileConfig {program:"/bin/sh".into(),arguments:vec!["-c".into(),"printf x >> starts; printf 'READY\n'; read value; printf 'ACK:%s\n' \"$value\"; read end".into()],cwd:None,environment:Default::default(),columns:80,rows:8,float:false,close_on_exit:false});
+    let mut missing = loaded.config.terminals.profiles["owned-terminal"].clone();
+    missing.program = "./missing-shell".into();
+    loaded
+        .config
+        .terminals
+        .profiles
+        .insert("missing".into(), missing);
+    loaded.config.ui.terminal_panel.placement = crate::config::TerminalPlacement::Fullscreen;
     let mut driver = TestSession::new(loaded);
     driver.new_buffer();
     driver.trust_owned_terminal_fixture();
+    driver.terminal_request("missing");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        assert!(driver.projection().terminal_panel.is_none());
+        assert_eq!(driver.keyboard_terminal(), None);
+        if driver.projection().notification_error {
+            break;
+        }
+        driver.pump_terminal();
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(2));
+    }
     driver.terminal_request("owned-terminal");
     driver.terminal_close();
     assert!(
@@ -2093,27 +2119,23 @@ fn terminal_preflight_close_and_capture_keep_original_pty_and_geometry() {
         "close before the terminal starts cancels the intent"
     );
     assert_eq!(driver.terminal_started_markers(), "");
-    driver.terminal_open("owned-terminal");
+    driver.terminal_request("owned-terminal");
     let first = driver
-        .projection()
-        .terminal_panel
-        .as_ref()
-        .expect("preflight tab")
-        .id;
-    assert_eq!(
-        driver.projection().terminal_panel.as_ref().unwrap().tabs[0].phase,
-        crate::ui::TerminalPhase::Preflight
-    );
+        .application_mut()
+        .terminal_session
+        .latest_opening()
+        .unwrap();
+    assert!(driver.projection().terminal_panel.is_none());
+    assert_eq!(driver.keyboard_terminal(), None);
     driver.terminal_close();
-    driver.terminal_open("owned-terminal");
+    driver.terminal_request("owned-terminal");
     let second = driver
-        .projection()
-        .terminal_panel
-        .as_ref()
-        .expect("replacement preflight")
-        .id;
-    assert!(second > first);
-    driver.terminal_unfocus();
+        .application_mut()
+        .terminal_session
+        .latest_opening()
+        .unwrap();
+    assert!(second.0 > first.0);
+    assert!(driver.projection().terminal_panel.is_none());
     driver.open_command_prompt();
     let deadline = Instant::now() + Duration::from_secs(20);
     let contains = |driver: &TestSession, needle: &str| {
@@ -2130,13 +2152,33 @@ fn terminal_preflight_close_and_capture_keep_original_pty_and_geometry() {
                 })
             })
     };
-    while !contains(&driver, "READY") {
+    while driver
+        .application_mut()
+        .terminal_session
+        .latest_opening()
+        .is_some()
+    {
         driver.pump_terminal();
         assert!(
             Instant::now() < deadline,
             "{:?}",
             driver.projection().notification
         );
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert!(driver.projection().terminal_panel.is_none());
+    assert_eq!(driver.context(), "command_prompt");
+    assert_eq!(driver.keyboard_terminal(), None);
+    driver.close_prompt();
+    assert_eq!(
+        driver.keyboard_terminal(),
+        None,
+        "background readiness cannot seize focus"
+    );
+    driver.focus_only_terminal();
+    while !contains(&driver, "READY") {
+        driver.pump_terminal();
+        assert!(Instant::now() < deadline);
         thread::sleep(Duration::from_millis(2));
     }
     assert_eq!(
@@ -2146,15 +2188,7 @@ fn terminal_preflight_close_and_capture_keep_original_pty_and_geometry() {
     );
     assert_eq!(
         driver.projection().terminal_panel.as_ref().unwrap().id,
-        second
-    );
-    assert_eq!(driver.context(), "command_prompt");
-    assert_eq!(driver.keyboard_terminal(), None);
-    driver.close_prompt();
-    assert_eq!(
-        driver.keyboard_terminal(),
-        None,
-        "background readiness cannot seize focus"
+        second.0
     );
     let acknowledged = driver.terminal_screen_dimensions().unwrap();
     driver.resize(63, 27);
@@ -2207,9 +2241,10 @@ fn terminal_preflight_close_and_capture_keep_original_pty_and_geometry() {
     assert_eq!(driver.keyboard_terminal(), None);
     // A second open starts a fresh terminal.
     driver.terminal_request("owned-terminal");
-    assert!(driver.projection().terminal_panel.is_some());
+    assert!(driver.projection().terminal_panel.is_none());
     let deadline = Instant::now() + Duration::from_secs(20);
-    while driver.terminal_started_markers() != "xx" {
+    while driver.terminal_started_markers() != "xx" || driver.projection().terminal_panel.is_none()
+    {
         driver.pump_terminal();
         assert!(Instant::now() < deadline);
         thread::sleep(Duration::from_millis(2));
@@ -2244,23 +2279,21 @@ fn debugger_terminal_displays_without_focus_and_its_exit_keeps_another_terminal_
     driver.new_buffer();
     driver.trust_owned_terminal_fixture();
     driver.terminal_open("shell");
+    let deadline = Instant::now() + Duration::from_secs(20);
     let app = driver.application_mut();
     let shell = app.terminal_session.selected().unwrap();
     app.process_effect(AppEffect::TerminalUnfocus);
     let (_service, adapter) = crate::debugger::test_session();
     let (_request, reply) = adapter.terminal_reply();
     app.request_terminal_open("debug-output", Some(reply));
-    let debug = app.terminal_session.selected().unwrap();
-    assert_ne!(debug, shell);
-    assert_eq!(app.terminal_session.displayed(), Some(debug));
-    assert!(!app.window_session.terminal_focused());
+    let debug = app.terminal_session.latest_opening().unwrap();
     let root = app.state.workspace_root.clone();
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while !root.join("debug-ready").exists() {
+    while !root.join("debug-ready").exists() || driver.displayed_terminal() != Some(debug.0) {
         driver.pump_terminal();
         assert!(Instant::now() < deadline);
         thread::sleep(Duration::from_millis(2));
     }
+    assert!(!driver.application_mut().window_session.terminal_focused());
     driver.application_mut().reveal_terminal(shell);
     std::fs::write(root.join("debug-exit"), "exit").unwrap();
     loop {
@@ -2305,7 +2338,7 @@ fn cancelled_debugger_terminal_preflight_never_launches_the_program() {
     let (_request, reply) = adapter.terminal_reply();
     let app = driver.application_mut();
     app.request_terminal_open("closed-debug", Some(reply));
-    let debug = app.terminal_session.selected().unwrap();
+    let debug = app.terminal_session.latest_opening().unwrap();
     assert_eq!(app.terminal_session.preflight_count(), 1);
     let root = app.state.workspace_root.clone();
     let _ = app.debugger_session.stop();

@@ -346,6 +346,7 @@ impl Explorer {
     pub(in crate::app) fn reset_roots(&mut self, roots: &[WorkspaceRoot], revision: u64) {
         self.epoch = Arc::new(());
         self.observed_roots.clear();
+        self.slow_load = None;
         self.next_loads.clear();
         self.follow = None;
         self.root_count = roots.len();
@@ -450,6 +451,41 @@ impl Explorer {
     }
     pub(in crate::app) fn git_line_counts(&self) -> bool {
         self.git_line_counts
+    }
+    fn refresh_loaded_directories(&mut self) {
+        // Discard results using old filters, not the listings already on screen.
+        self.epoch = Arc::new(());
+        for node in self.tree().directories_to_refresh() {
+            if let Some(request) = self.load_request_for(self.active_view, node) {
+                self.queue_load(request);
+            }
+        }
+    }
+    fn refresh_mutated_directories(&mut self, operation: &ExplorerMutation) {
+        let source = match operation {
+            ExplorerMutation::Rename { source, .. } => Some(source.as_path()),
+            ExplorerMutation::Delete { path } => Some(path.as_path()),
+            _ => None,
+        };
+        for path in source.into_iter().chain(operation.target()) {
+            // Creating nested paths may also create directories absent from the old listing.
+            let directory = path.ancestors().skip(1).find_map(|path| {
+                let id = self.tree().id_for_path(path)?;
+                self.tree()
+                    .node(id)
+                    .filter(|node| {
+                        node.load == ExplorerLoadState::Loaded || node.pending_load.is_some()
+                    })
+                    .map(|node| node.id)
+            });
+            if let Some(node) = directory {
+                self.queue_load(DirectoryLoad {
+                    view: self.active_view,
+                    node,
+                    expand: false,
+                });
+            }
+        }
     }
     fn load_request_for(
         &self,
@@ -606,7 +642,10 @@ impl Explorer {
                     && self
                         .tree_for(source_view)
                         .and_then(|tree| tree.node(node))
-                        .is_some_and(|node| node.kind == ExplorerKind::Root);
+                        .is_some_and(|node| {
+                            node.kind == ExplorerKind::Root
+                                && node.load != ExplorerLoadState::Loaded
+                        });
                 let select_first_child = root_selected
                     && self.root_count == 1
                     && self
@@ -614,10 +653,6 @@ impl Explorer {
                         .is_some_and(|tree| tree.is_expanded(node));
                 if let Some(tree) = self.tree_for_mut(source_view) {
                     tree.apply_load(node, request_id, revision, children);
-                    if truncated && count >= 100_000 {
-                        tree.begin_load(node, request_id);
-                        tree.set_error(node, request_id);
-                    }
                     if select_first_child {
                         tree.select_first_child();
                     }
@@ -728,6 +763,7 @@ impl Explorer {
             }
             self.watch_observation = None;
             self.watch_reload.clear();
+            self.slow_load = None;
             return Ok(());
         }
         let projection = self.watch_projection_revision();
@@ -961,24 +997,24 @@ impl Explorer {
                 } else {
                     None
                 };
-                let (icon, icon_role) = match (node.kind, node.load, tree.is_expanded(node.id)) {
-                    (
-                        ExplorerKind::Root | ExplorerKind::Directory,
-                        ExplorerLoadState::Loading(_),
-                        _,
-                    ) if loading_shown => (glyphs.loading.clone(), ExplorerSegmentRole::Loading),
+                let (icon, icon_role) = match (node.kind, tree.is_expanded(node.id)) {
+                    (ExplorerKind::Root | ExplorerKind::Directory, _)
+                        if loading_shown && node.pending_load.is_some() =>
+                    {
+                        (glyphs.loading.clone(), ExplorerSegmentRole::Loading)
+                    }
                     _ if rich_icon.is_some() => {
                         let icon = rich_icon.expect("checked rich explorer icon");
                         (icon.glyph.into(), explorer_icon_role(icon.color))
                     }
-                    (ExplorerKind::Root | ExplorerKind::Directory, _, true) => {
+                    (ExplorerKind::Root | ExplorerKind::Directory, true) => {
                         (glyphs.directory_open.clone(), ExplorerSegmentRole::IconBlue)
                     }
-                    (ExplorerKind::Root | ExplorerKind::Directory, _, false) => {
+                    (ExplorerKind::Root | ExplorerKind::Directory, false) => {
                         (glyphs.directory.clone(), ExplorerSegmentRole::IconBlue)
                     }
-                    (ExplorerKind::File, _, _) => (glyphs.file.clone(), ExplorerSegmentRole::Icon),
-                    (ExplorerKind::Symlink, _, _) => {
+                    (ExplorerKind::File, _) => (glyphs.file.clone(), ExplorerSegmentRole::Icon),
+                    (ExplorerKind::Symlink, _) => {
                         (glyphs.symlink.clone(), ExplorerSegmentRole::Icon)
                     }
                 };
@@ -1785,7 +1821,8 @@ impl App {
                         false,
                     );
                 }
-                self.refresh_explorer();
+                self.explorer.refresh_mutated_directories(&operation);
+                self.start_next_explorer_watch_reload();
                 self.start_git_status_refresh_silent();
             }
         }
@@ -2087,13 +2124,14 @@ impl App {
             return;
         };
         match node.kind {
-            ExplorerKind::Root | ExplorerKind::Directory => match node.load {
-                ExplorerLoadState::Loaded => {
+            ExplorerKind::Root | ExplorerKind::Directory => {
+                if node.load == ExplorerLoadState::Loaded {
                     self.explorer.toggle_loaded(node.id);
                     self.sync_explorer_ui();
+                } else {
+                    self.load_explorer_node(node.id);
                 }
-                _ => self.load_explorer_node(node.id),
-            },
+            }
             ExplorerKind::File | ExplorerKind::Symlink => self.explorer_open_file(false),
         }
     }
@@ -2101,13 +2139,13 @@ impl App {
 
 impl App {
     pub(in crate::app) fn process_explorer_result(&mut self) {
-        if self.explorer.reveal_slow_load(std::time::Instant::now()) {
-            self.sync_explorer_ui();
-        }
         let Some(result) = self.explorer.poll(
             self.workspace.version(),
             self.configuration.binding_revision(),
         ) else {
+            if self.explorer.reveal_slow_load(std::time::Instant::now()) {
+                self.sync_explorer_ui();
+            }
             return;
         };
         if let Err(error) = result {
@@ -2197,16 +2235,14 @@ impl App {
 impl App {
     pub(in crate::app) fn refresh_explorer(&mut self) {
         self.cancel_explorer_intents();
-        self.explorer
-            .reset_roots(self.workspace.roots(), self.workspace.root_revision());
-        self.sync_explorer_ui();
-        let root = self.explorer.tree().selected_node().and_then(|node| {
-            (node.kind == ExplorerKind::Root && node.load != ExplorerLoadState::Loaded)
-                .then_some(node.id)
-        });
-        if let Some(root) = root {
-            self.load_explorer_node(root);
+        if self.explorer.tree().root_revision() != self.workspace.root_revision()
+            || (self.explorer.roots.is_empty() && !self.workspace.roots().is_empty())
+        {
+            self.explorer
+                .reset_roots(self.workspace.roots(), self.workspace.root_revision());
         }
+        self.explorer.refresh_loaded_directories();
+        self.start_next_explorer_watch_reload();
     }
 }
 

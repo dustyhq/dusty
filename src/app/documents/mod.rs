@@ -2759,6 +2759,9 @@ impl App {
                 for view in views {
                     self.keep_view_cursor_off_final_newline(view);
                 }
+                if self.state.active_buffer_id() == Some(buffer) {
+                    self.ensure_cursor_visible();
+                }
                 self.notify_message(
                     self.message("reloaded_file", &[("path", self.notice_file_label(&path))]),
                     false,

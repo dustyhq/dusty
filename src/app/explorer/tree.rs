@@ -26,7 +26,6 @@ pub(in crate::app) enum ExplorerKind {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::app) enum ExplorerLoadState {
     Unloaded,
-    Loading(u64),
     Loaded,
     Error,
 }
@@ -47,6 +46,7 @@ pub(in crate::app) struct ExplorerNode {
     pub(in crate::app) name: String,
     pub(in crate::app) kind: ExplorerKind,
     pub(in crate::app) load: ExplorerLoadState,
+    pub(in crate::app) pending_load: Option<u64>,
     pub(in crate::app) children: Vec<ExplorerNodeId>,
 }
 
@@ -140,6 +140,7 @@ impl ExplorerState {
                     name: root.name.clone(),
                     kind: ExplorerKind::Root,
                     load: ExplorerLoadState::Unloaded,
+                    pending_load: None,
                     children: Vec::new(),
                 },
             );
@@ -168,7 +169,7 @@ impl ExplorerState {
         {
             self.expanded.insert(node.id);
         }
-        node.load = ExplorerLoadState::Loading(request_id);
+        node.pending_load = Some(request_id);
         self.rebuild_visible_projection();
         true
     }
@@ -185,7 +186,7 @@ impl ExplorerState {
                 .data
                 .nodes
                 .get(&node)
-                .is_some_and(|node| node.load == ExplorerLoadState::Loading(request_id))
+                .is_some_and(|node| node.pending_load == Some(request_id))
         {
             return false;
         }
@@ -235,6 +236,7 @@ impl ExplorerState {
                         name: child.name,
                         kind: child.kind,
                         load: ExplorerLoadState::Unloaded,
+                        pending_load: None,
                         children: Vec::new(),
                     },
                 );
@@ -258,6 +260,7 @@ impl ExplorerState {
         if let Some(parent) = data.nodes.get_mut(&node) {
             parent.children = ids;
             parent.load = ExplorerLoadState::Loaded;
+            parent.pending_load = None;
         }
         self.rebuild_visible_projection();
         true
@@ -266,9 +269,12 @@ impl ExplorerState {
     pub(in crate::app) fn set_error(&mut self, node: ExplorerNodeId, request_id: u64) {
         let mut changed = false;
         if let Some(node) = Arc::make_mut(&mut self.data).nodes.get_mut(&node)
-            && node.load == ExplorerLoadState::Loading(request_id)
+            && node.pending_load == Some(request_id)
         {
-            node.load = ExplorerLoadState::Error;
+            node.pending_load = None;
+            if node.load != ExplorerLoadState::Loaded {
+                node.load = ExplorerLoadState::Error;
+            }
             changed = true;
         }
         if changed {
@@ -278,10 +284,7 @@ impl ExplorerState {
 
     pub(in crate::app) fn toggle_loaded(&mut self, id: ExplorerNodeId) {
         if !self.data.nodes.get(&id).is_some_and(|node| {
-            matches!(
-                node.load,
-                ExplorerLoadState::Loaded | ExplorerLoadState::Loading(_)
-            )
+            node.load == ExplorerLoadState::Loaded || node.pending_load.is_some()
         }) {
             return;
         }
@@ -302,6 +305,20 @@ impl ExplorerState {
     #[must_use]
     pub(in crate::app) fn filter(&self) -> &str {
         &self.filter
+    }
+
+    pub(in crate::app) fn directories_to_refresh(&self) -> Vec<ExplorerNodeId> {
+        self.data
+            .nodes
+            .values()
+            .filter(|node| {
+                matches!(node.kind, ExplorerKind::Root | ExplorerKind::Directory)
+                    && (node.load != ExplorerLoadState::Unloaded
+                        || node.pending_load.is_some()
+                        || Some(node.id) == self.selected)
+            })
+            .map(|node| node.id)
+            .collect()
     }
 
     /// A folder not read yet, so a search can read the whole tree, up to `limit` entries.
@@ -410,10 +427,7 @@ impl ExplorerState {
             matches!(node.kind, ExplorerKind::Root | ExplorerKind::Directory)
                 && (self.expanded.contains(&id)
                     || (!self.filter.is_empty() && self.visible_positions.contains_key(&id)))
-                && matches!(
-                    node.load,
-                    ExplorerLoadState::Loaded | ExplorerLoadState::Loading(_)
-                )
+                && (node.load == ExplorerLoadState::Loaded || node.pending_load.is_some())
         })
     }
     fn rebuild_visible_projection(&mut self) {

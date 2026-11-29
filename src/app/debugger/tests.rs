@@ -1994,8 +1994,8 @@ temporary.rename(path)"#
         app.process_dap_events();
         let debug = app
             .terminal_session
-            .selected()
-            .expect("debug terminal opened");
+            .latest_opening()
+            .expect("debug terminal is starting");
         assert_ne!(
             debug, shell,
             "from_profile={from_profile}: {:?}",

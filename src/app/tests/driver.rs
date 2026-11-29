@@ -860,6 +860,15 @@ impl TestSession {
     }
     pub(in crate::app) fn terminal_open(&mut self, profile: &str) {
         self.terminal_request(profile);
+        self.settle_terminal_launches();
+    }
+    pub(in crate::app) fn settle_terminal_launches(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while self.application.terminal_session.latest_opening().is_some() {
+            self.pump_terminal();
+            assert!(Instant::now() < deadline, "terminal startup timed out");
+            std::thread::sleep(Duration::from_millis(2));
+        }
     }
     pub(in crate::app) fn focus_only_terminal(&mut self) {
         let ids = self.application.terminal_session.descriptions();
@@ -1000,6 +1009,7 @@ impl TestSession {
     }
     pub(in crate::app) fn terminal_pending(&self) -> usize {
         self.application.terminal_session.pending()
+            + self.application.terminal_session.preflight_count()
     }
     pub(in crate::app) fn terminal_phase(&self) -> Option<crate::ui::TerminalPhase> {
         let selected = self.application.terminal_session.selected()?;

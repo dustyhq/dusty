@@ -504,6 +504,9 @@ impl App {
                     self.close_terminal(id);
                 } else {
                     self.terminal_session.cancel_open();
+                    if let Some(id) = self.terminal_session.latest_opening() {
+                        self.stop_or_remove_terminal(id, false);
+                    }
                 }
             }
             AppEffect::TerminalQuit => {

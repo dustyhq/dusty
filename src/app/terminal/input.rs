@@ -238,7 +238,10 @@ impl Terminals {
         focused: bool,
         requested_height: u16,
     ) -> Option<TerminalPanelState> {
-        let terminal = self.tabs.get(&id)?;
+        let terminal = self
+            .tabs
+            .get(&id)
+            .filter(|tab| tab.presentation.is_none())?;
         let (cursor_column, cursor_row) = terminal.screen.cursor();
         let (columns, rows) = terminal.screen.dimensions();
         let input_cursor = (
@@ -282,6 +285,7 @@ impl Terminals {
         let mut tabs = self
             .tabs
             .iter()
+            .filter(|(_, tab)| tab.presentation.is_none())
             .filter(|(tab_id, tab)| {
                 if terminal.float {
                     false

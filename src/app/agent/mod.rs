@@ -645,6 +645,9 @@ impl App {
             );
             return;
         }
+        if self.terminal_session.starting_agent(&name) {
+            return;
+        }
         self.add_agent_tools(&name);
         let Some(profile) = self.configuration.settings().agents.profiles.get(&name) else {
             self.show_error(format!("agents.default names no agent profile: {name}"));

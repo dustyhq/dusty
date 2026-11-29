@@ -34,6 +34,7 @@ fn toggle_with_keys(session: &mut TestSession) {
     for key in ["space", "a", "a"] {
         session.key(key);
     }
+    session.settle_terminal_launches();
 }
 
 fn agent_window(app: &App) -> crate::windows::ProjectedCompositorWindow {

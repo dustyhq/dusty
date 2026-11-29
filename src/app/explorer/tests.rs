@@ -978,6 +978,34 @@ fn explorer_follow_lazily_expands_to_active_file() {
 }
 
 #[test]
+fn creating_a_file_keeps_existing_explorer_rows_and_selection() {
+    let (_app_dirs, mut app) = app();
+    let directory = app.state.workspace_root.join("dir");
+    fs::create_dir(&directory).unwrap();
+    let kept = directory.join("kept.txt");
+    fs::write(&kept, "x").unwrap();
+    app.open_explorer();
+    wait_explorer(&mut app);
+    let directory_id = app.explorer.tree().id_for_path(&directory).unwrap();
+    app.explorer.select(directory_id);
+    app.explorer_toggle();
+    wait_explorer(&mut app);
+    let kept_id = app.explorer.tree().id_for_path(&kept).unwrap();
+    app.explorer.select(kept_id);
+    app.create_explorer_path("added.txt".into());
+    wait_vfs(&mut app);
+    let added = directory.join("added.txt");
+    assert!(added.is_file());
+    assert!(app.explorer.pending(), "the relist has not been applied");
+    assert_eq!(app.explorer.tree().selected_id(), Some(kept_id));
+    assert!(app.explorer.tree().is_expanded(directory_id));
+    wait_explorer(&mut app);
+    assert!(app.explorer.tree().id_for_path(&added).is_some());
+    assert_eq!(app.explorer.tree().selected_id(), Some(kept_id));
+    assert!(app.explorer.tree().is_expanded(directory_id));
+}
+
+#[test]
 fn explorer_watch_batches_reload_through_directory_service_and_preserve_identity() {
     let (_app_dirs, mut app) = app();
     let directory = app.state.workspace_root.join("dir");
@@ -1037,6 +1065,28 @@ fn explorer_watch_batches_reload_through_directory_service_and_preserve_identity
     wait_explorer(&mut app);
     assert!(app.explorer.tree().id_for_path(&kept).is_none());
     assert_eq!(app.explorer.tree().selected_id(), Some(directory_id));
+    // An unchanged, empty listing remains published while the watcher reads it again.
+    let stream_id = app.explorer.watch_stream_id().unwrap();
+    app.accept_explorer_watch_batch(ExplorerWatchBatch {
+        stream_id,
+        root_revision: app.workspace.root_revision(),
+        directories: vec![directory],
+    });
+    app.start_next_explorer_watch_reload();
+    let node = app.explorer.tree().node(directory_id).unwrap();
+    assert!(node.pending_load.is_some());
+    assert_eq!(node.load, super::ExplorerLoadState::Loaded);
+    assert!(node.children.is_empty());
+    let ui = app.ui.explorer.as_ref().unwrap();
+    assert!(!ui.loading);
+    assert!(ui.rows.iter().any(|row| {
+        row.node_id == directory_id.0
+            && row
+                .segments
+                .iter()
+                .any(|segment| segment.text == "dir (empty)")
+    }));
+    wait_explorer(&mut app);
     let reconciles = app.explorer.watch_reconciles();
     let pending = app.documents.legacy_count();
     for _ in 0..256 {
