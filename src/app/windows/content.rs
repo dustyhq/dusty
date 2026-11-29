@@ -183,6 +183,7 @@ impl Windows {
                         content.adapter,
                         crate::windows::ContentAdapterKind::TextBuffer
                             | crate::windows::ContentAdapterKind::VirtualDocument
+                            | crate::windows::ContentAdapterKind::Media
                     ) || matches!(
                         content.adapter,
                         crate::windows::ContentAdapterKind::DeclarativeUi

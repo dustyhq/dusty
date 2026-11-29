@@ -115,6 +115,7 @@ impl Search {
             return None;
         }
         self.preview = None;
+        self.preview_media = None;
         self.preview_snapshot_key = None;
         self.preview_path = None;
         self.preview_location = None;
@@ -186,11 +187,12 @@ impl Search {
         if self.preview_path.as_ref() == Some(&path)
             && self.preview_location == location
             && self.preview_scope.as_ref() == Some(&(scope.clone(), configuration))
-            && self
-                .preview
-                .as_ref()
-                .and_then(PickerPreview::as_text)
-                .is_some_and(|text| text.highlight_line == location.map(|(line, _)| line))
+            && (self.preview_media.is_some()
+                || self
+                    .preview
+                    .as_ref()
+                    .and_then(PickerPreview::as_text)
+                    .is_some_and(|text| text.highlight_line == location.map(|(line, _)| line)))
         {
             return (None, None);
         }
@@ -280,6 +282,9 @@ impl Search {
         now: std::time::Instant,
     ) -> Option<PickerPreview> {
         if let Some((loading, quiet, at)) = &self.placeholder {
+            if self.preview_media.is_some() {
+                return Some(shown.unwrap_or(quiet).clone());
+            }
             if now < *at && self.preview.as_ref() == Some(loading) {
                 return Some(shown.unwrap_or(quiet).clone());
             }

@@ -16,6 +16,7 @@ use crate::windows::tree::contains_window;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ContentAdapterKind {
     TextBuffer,
+    Media,
     TerminalSession,
     VirtualDocument,
     DeclarativeUi,

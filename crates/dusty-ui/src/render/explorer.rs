@@ -69,11 +69,21 @@ pub(super) fn place_workspace_frame(
             if let Some(cell) = content.grid.get(x, y)
                 && !cell.continuation
             {
-                grid.set_cell(
+                let cell_width = if content
+                    .grid
+                    .get(x + 1, y)
+                    .is_some_and(|next| next.continuation)
+                {
+                    2
+                } else {
+                    1
+                };
+                grid.set_cell_with_width(
                     bounds.x.saturating_add(x),
                     bounds.y.saturating_add(y),
                     &cell.symbol,
                     cell.style,
+                    cell_width,
                 );
             }
         }
@@ -86,7 +96,15 @@ pub(super) fn place_workspace_frame(
         ))
     });
     Frame {
-        graphics: Vec::new(),
+        graphics: content
+            .graphics
+            .into_iter()
+            .map(|mut placement| {
+                placement.cells.x += bounds.x;
+                placement.cells.y += bounds.y;
+                placement
+            })
+            .collect(),
         grid,
         cursor,
     }

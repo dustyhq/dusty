@@ -7,6 +7,7 @@ mod explorer;
 mod git;
 mod input;
 mod language;
+mod media;
 mod notifications;
 mod persistence;
 mod plugins;
@@ -165,6 +166,7 @@ struct FormatOnSave {
 }
 
 struct App {
+    media: media::Media,
     format_on_save: std::collections::HashMap<crate::editor::BufferId, FormatOnSave>,
     pending_saves: std::collections::VecDeque<(
         crate::editor::BufferId,
@@ -364,6 +366,7 @@ pub fn run_interactive(
     application
         .health
         .set_terminal_capabilities(terminal.capability_summary());
+    application.set_media_support(terminal.graphics());
     application.window_session.observe_size(terminal.size()?);
     application.clipboard.enable(&application.state.registers);
 
@@ -451,6 +454,8 @@ pub fn run_interactive(
         terminal.set_mouse(application.configuration.settings().ui.mouse)?;
         terminal.set_color_mode(application.configuration.settings().ui.color_mode);
         terminal.set_media(application.configuration.settings().media);
+        application.set_media_support(terminal.graphics());
+        application.process_media();
         terminal.set_theme(application.configuration.theme());
         application
             .health
@@ -518,6 +523,7 @@ pub fn run_interactive(
             poll.max(IDLE_POLL)
         };
         let poll = logo_wait.map_or(poll, |wait| poll.min(wait));
+        let poll = application.media_wait().map_or(poll, |wait| poll.min(wait));
         let poll = application
             .terminal_session
             .sync_deadline()

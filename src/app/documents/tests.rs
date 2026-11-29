@@ -5255,7 +5255,10 @@ fn startup_reply_is_exact_once_and_rejects_root_or_editor_replacement_before_dec
     let DocumentEvent::Startup { read, text, .. } = event else {
         panic!("startup event");
     };
-    assert_eq!(text.unwrap().to_string(), "hello");
+    let crate::app::media::OpenedFile::Text(text) = text.unwrap() else {
+        panic!("expected a text document");
+    };
+    assert_eq!(text.to_string(), "hello");
     assert!(matches!(
         owner.route(
             VfsResult::Read {

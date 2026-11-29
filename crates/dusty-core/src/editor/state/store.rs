@@ -327,14 +327,37 @@ impl EditorState {
         text: TextBuffer,
         path: PathBuf,
     ) -> Result<BufferId, String> {
-        if let Some((buffer, _)) = self
+        if let Some((id, _)) = self
             .buffers
             .iter()
-            .find(|(_, buffer)| buffer.path.as_ref() == Some(&path))
+            .find(|(_, b)| b.path.as_ref() == Some(&path))
         {
-            return Ok(buffer);
+            return Ok(id);
         }
-        let buffer = self.buffers.insert(self.file_buffer(text, path));
+        let buffer = self.file_buffer(text, path);
+        self.register_hidden_buffer(buffer)
+    }
+
+    pub(in crate::editor) fn load_hidden_media(
+        &mut self,
+        path: PathBuf,
+    ) -> Result<BufferId, String> {
+        let mut buffer = Buffer::new(TextBuffer::from_text(""), Some(path));
+        buffer.media = true;
+        buffer.read_only = true;
+
+        if let Some((id, _)) = self
+            .buffers
+            .iter()
+            .find(|(_, existing)| existing.path == buffer.path)
+        {
+            return Ok(id);
+        }
+        self.register_hidden_buffer(buffer)
+    }
+
+    fn register_hidden_buffer(&mut self, buffer: Buffer) -> Result<BufferId, String> {
+        let buffer = self.buffers.insert(buffer);
         if let Err(error) = self.register_window_content() {
             self.buffers.remove(buffer);
             return Err(error.to_string());

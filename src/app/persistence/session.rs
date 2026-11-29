@@ -99,6 +99,7 @@ pub(super) struct PendingRestore {
     remaining: BTreeSet<PathBuf>,
     requests: HashMap<RequestId, PathBuf>,
     loaded: HashMap<PathBuf, (PathBuf, TextBuffer)>,
+    media: HashMap<PathBuf, (dusty_media::MediaKind, u64)>,
 }
 pub(in crate::app) struct RestoreRead<'a> {
     restore: &'a mut PendingRestore,
@@ -120,12 +121,14 @@ pub(in crate::app) struct RestorePrepared {
     pub window_rules: Vec<PersistedWindowRule>,
     pub content_descriptors: Vec<PersistedContentDescriptor>,
     pub pinned: Vec<PathBuf>,
+    pub media: HashMap<PathBuf, (dusty_media::MediaKind, u64)>,
 }
 
 pub(in crate::app) struct RestoreReady {
     source: RestoreSource,
     session: PersistedSession,
     loaded: HashMap<PathBuf, (PathBuf, TextBuffer)>,
+    media: HashMap<PathBuf, (dusty_media::MediaKind, u64)>,
 }
 impl RestoreReady {
     pub(super) fn is_tutor_return(&self) -> bool {
@@ -141,7 +144,13 @@ impl RestoreReady {
         }
         prune_unreadable_panes(&mut self.session, &self.loaded);
         let mut draft = context.editor.draft();
-        crate::app::persistence::restore::restore_layout(&mut draft, &self.session, &self.loaded)?;
+        let media_paths = self.media.keys().cloned().collect();
+        crate::app::persistence::restore::restore_layout(
+            &mut draft,
+            &self.session,
+            &self.loaded,
+            &media_paths,
+        )?;
         // Files come back in the order their windows had, which the buffer line follows.
         let mut panes = Vec::new();
         for tab in &self.session.tabs {
@@ -161,6 +170,7 @@ impl RestoreReady {
             window_rules: self.session.window_rules,
             content_descriptors: self.session.content_descriptors,
             pinned: self.session.pinned,
+            media: self.media,
         })
     }
 }
@@ -255,6 +265,7 @@ impl Persistence {
             remaining: paths,
             requests: HashMap::new(),
             loaded: HashMap::new(),
+            media: HashMap::new(),
         });
         Ok(Some(result))
     }
@@ -327,8 +338,18 @@ impl Persistence {
                 "session restore read left its workspace".into(),
             ));
         }
+        let restore = self.restore.as_mut().expect("checked restore source");
         let text = match result {
-            Ok(bytes) => TextBuffer::from_bytes_with_recovery_base(&bytes, recovery_base).ok(),
+            Ok(bytes) => {
+                match crate::app::media::OpenedFile::from_bytes(&path, &bytes, recovery_base) {
+                    Ok(crate::app::media::OpenedFile::Text(text)) => Some(text),
+                    Ok(crate::app::media::OpenedFile::Media(kind, bytes)) => {
+                        restore.media.insert(path.clone(), (kind, bytes));
+                        Some(TextBuffer::from_text(""))
+                    }
+                    Err(_) => None,
+                }
+            }
             Err(
                 VfsError::Io { .. }
                 | VfsError::NotRegularFile(_)
@@ -336,7 +357,6 @@ impl Persistence {
             ) => None,
             Err(error) => return Break(RestoreUpdate::Failed(error.to_string())),
         };
-        let restore = self.restore.as_mut().expect("checked restore source");
         if let Some(text) = text {
             restore.loaded.insert(requested, (path, text));
         }
@@ -354,6 +374,7 @@ impl Persistence {
             source: restore.source,
             session: restore.session,
             loaded: restore.loaded,
+            media: restore.media,
         })))
     }
     pub(in crate::app) fn recent_files(&self) -> &[RecentFile] {
@@ -586,7 +607,17 @@ impl Persistence {
                     key: None,
                     desired_placement: windows.persisted_editor_placement(
                         pane,
-                        crate::windows::ContentAdapterKind::TextBuffer,
+                        if windows
+                            .graph()
+                            .content_for_window(pane)
+                            .is_some_and(|content| {
+                                content.adapter == crate::windows::ContentAdapterKind::Media
+                            })
+                        {
+                            crate::windows::ContentAdapterKind::Media
+                        } else {
+                            crate::windows::ContentAdapterKind::TextBuffer
+                        },
                     )?,
                 });
             }

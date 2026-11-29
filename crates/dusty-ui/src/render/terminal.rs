@@ -505,7 +505,7 @@ pub(super) fn dock_terminal_panel(
         workspace.cursor
     };
     Frame {
-        graphics: Vec::new(),
+        graphics: workspace.graphics,
         grid,
         cursor,
     }

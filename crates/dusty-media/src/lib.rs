@@ -11,7 +11,7 @@ mod pixels;
 pub mod video;
 
 pub use detect::detect;
-pub use image::{ImageEvent, ImageInfo, ImageJob};
+pub use image::{ImageEvent, ImageInfo, ImageJob, cover, crop};
 
 mod audio;
 

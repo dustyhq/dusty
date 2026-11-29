@@ -101,13 +101,17 @@ impl EditorState {
         }
         for (id, buffer) in &self.buffers {
             if !self.buffer_contents.contains_key(&id) {
-                let adapter = if buffer.is_virtual_read_only() {
+                let adapter = if buffer.media {
+                    ContentAdapterKind::Media
+                } else if buffer.is_virtual_read_only() {
                     ContentAdapterKind::VirtualDocument
                 } else {
                     ContentAdapterKind::TextBuffer
                 };
                 let content = self.graph.create_content(
-                    ContentTypeId::new(if buffer.is_virtual_read_only() {
+                    ContentTypeId::new(if buffer.media {
+                        "builtin.media"
+                    } else if buffer.is_virtual_read_only() {
                         "builtin.virtual-document"
                     } else {
                         "builtin.text-buffer"

@@ -543,6 +543,7 @@ impl App {
             dashboard: crate::app::dashboard::Dashboard::default(),
             syntax_spans_source: (Vec::new(), Vec::new()),
             syntax_fold_positions: Vec::new(),
+            media: Default::default(),
             format_on_save: std::collections::HashMap::new(),
             pending_saves: std::collections::VecDeque::new(),
             navigation_reads: std::collections::HashMap::new(),
@@ -647,6 +648,22 @@ impl App {
         self.commit_editor_draft(candidate, None, activate)?;
         // Files named on the command line are opened files too, so the dashboard lists them.
         self.record_recent_file(path);
+        if activate {
+            self.documents
+                .startup_activated(&self.state, &self.window_session);
+        }
+        Ok(buffer)
+    }
+    pub(super) fn open_startup_media(
+        &mut self,
+        path: PathBuf,
+        kind: dusty_media::MediaKind,
+        bytes: u64,
+    ) -> Result<crate::editor::BufferId, String> {
+        let activate = self
+            .documents
+            .startup_activation(&self.state, &self.window_session);
+        let buffer = self.open_media(path, kind, bytes, activate)?;
         if activate {
             self.documents
                 .startup_activated(&self.state, &self.window_session);

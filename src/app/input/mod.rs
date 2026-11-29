@@ -2963,6 +2963,9 @@ impl App {
             }
             .into();
         }
+        if self.focused_media().is_some() {
+            return "media".into();
+        }
         if self.window_session.dashboard_visible() || self.state.active_view().is_none() {
             return "dashboard".into();
         }

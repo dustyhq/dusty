@@ -77,7 +77,7 @@ pub(in crate::app) enum DocumentEvent {
     Startup {
         read: StartupRead,
         path: PathBuf,
-        text: Result<TextBuffer, String>,
+        text: Result<crate::app::media::OpenedFile, String>,
     },
     Discarded,
 }
@@ -307,8 +307,7 @@ impl Documents {
                 }
                 intent.delivered = true;
                 let text = result.map_err(|e| e.to_string()).and_then(|bytes| {
-                    TextBuffer::from_bytes_with_recovery_base(&bytes, recovery_base)
-                        .map_err(|e| e.to_string())
+                    crate::app::media::OpenedFile::from_bytes(&path, &bytes, recovery_base)
                 });
                 return DocumentEvent::Startup {
                     read: StartupRead {
@@ -1124,9 +1123,14 @@ impl App {
                 }
                 Ok(Some(DocumentEvent::Discarded)) => continue,
                 Ok(Some(DocumentEvent::Startup { read, path, text })) => {
-                    let buffer = match text
-                        .and_then(|text| self.open_startup_document(text, path.clone()))
-                    {
+                    let buffer = match text.and_then(|opened| match opened {
+                        crate::app::media::OpenedFile::Text(text) => {
+                            self.open_startup_document(text, path)
+                        }
+                        crate::app::media::OpenedFile::Media(kind, bytes) => {
+                            self.open_startup_media(path, kind, bytes)
+                        }
+                    }) {
                         Ok(buffer) => Some(buffer),
                         Err(error) => {
                             self.show_error(error);
@@ -1225,6 +1229,12 @@ impl App {
                     result,
                     recovery_base,
                 } => {
+                    if result
+                        .as_ref()
+                        .is_ok_and(|bytes| self.start_media_preview(id, &path, bytes))
+                    {
+                        continue;
+                    }
                     if self.search.accept_preview(
                         id,
                         &result,
@@ -1287,6 +1297,19 @@ impl App {
                     } else {
                         true
                     };
+                    if !matches!(pending, Some(NavigationRead::Recovered(_)))
+                        && let Ok(bytes) = &result
+                        && let Some(kind) = crate::app::media::detect(&path, bytes)
+                    {
+                        if picker_open {
+                            self.queue_picker_media(path, kind, bytes.len() as u64);
+                        } else if let Err(error) =
+                            self.open_media(path, kind, bytes.len() as u64, true)
+                        {
+                            self.show_error(error);
+                        }
+                        continue;
+                    }
                     if picker_open {
                         self.close_picker();
                     }
@@ -1646,7 +1669,7 @@ impl App {
             recovery_conflict: buffer.recovery_conflict.is_some(),
             new_file: buffer.new_file,
             dirty: buffer.dirty,
-            virtual_read_only: buffer.is_virtual_read_only(),
+            virtual_read_only: buffer.is_virtual_read_only() || buffer.media,
             read_only: buffer.read_only,
         }
     }
@@ -1924,6 +1947,7 @@ impl App {
     }
 
     pub(in crate::app) fn start_open(&mut self, path: PathBuf) {
+        self.cancel_pending_media();
         self.record_jump();
         if let Err(e) = self.documents.request_open(
             path,
@@ -2735,6 +2759,17 @@ impl App {
                         &self.state.window_version(),
                         self.state.active_view(),
                     );
+                let text = match text {
+                    crate::app::media::OpenedFile::Text(text) => text,
+                    crate::app::media::OpenedFile::Media(kind, bytes) => {
+                        if activate {
+                            self.queue_command_media(path, kind, bytes, navigation);
+                        } else if let Err(error) = self.open_media(path, kind, bytes, false) {
+                            self.show_error(error);
+                        }
+                        return;
+                    }
+                };
                 if activate {
                     if let Err(error) = candidate.open_document(text, path.clone()) {
                         if !git_open {

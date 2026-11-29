@@ -8284,3 +8284,272 @@ id = "builtin.settings-choice.cancel.q"
 context = "settings_choice"
 keys = "q"
 command = "settings.page.cancel"
+
+# Media tabs. Local playback keys take precedence over shared window controls.
+
+[[keymap]]
+id = "builtin.media.toggle.0"
+context = "media"
+keys = "space"
+command = "media.toggle"
+
+[[keymap]]
+id = "builtin.media.zoom_in.1"
+context = "media"
+keys = "+"
+command = "media.zoom_in"
+
+[[keymap]]
+id = "builtin.media.zoom_in.2"
+context = "media"
+keys = "="
+command = "media.zoom_in"
+
+[[keymap]]
+id = "builtin.media.zoom_out.3"
+context = "media"
+keys = "-"
+command = "media.zoom_out"
+
+[[keymap]]
+id = "builtin.media.fit.4"
+context = "media"
+keys = "0"
+command = "media.fit"
+
+[[keymap]]
+id = "builtin.media.left.5"
+context = "media"
+keys = "h"
+command = "media.left"
+
+[[keymap]]
+id = "builtin.media.down.6"
+context = "media"
+keys = "j"
+command = "media.pan_down"
+
+[[keymap]]
+id = "builtin.media.up.7"
+context = "media"
+keys = "k"
+command = "media.pan_up"
+
+[[keymap]]
+id = "builtin.media.right.8"
+context = "media"
+keys = "l"
+command = "media.right"
+
+[[keymap]]
+id = "builtin.media.left.9"
+context = "media"
+keys = "left"
+command = "media.left"
+
+[[keymap]]
+id = "builtin.media.down.10"
+context = "media"
+keys = "down"
+command = "media.down"
+
+[[keymap]]
+id = "builtin.media.up.11"
+context = "media"
+keys = "up"
+command = "media.up"
+
+[[keymap]]
+id = "builtin.media.right.12"
+context = "media"
+keys = "right"
+command = "media.right"
+
+[[keymap]]
+id = "builtin.media.mute.13"
+context = "media"
+keys = "m"
+command = "media.mute"
+
+[[keymap]]
+id = "builtin.media.loop.14"
+context = "media"
+keys = "r"
+command = "media.loop"
+
+[[keymap]]
+id = "builtin.media.jump_1.15"
+context = "media"
+keys = "1"
+command = "media.jump_1"
+
+[[keymap]]
+id = "builtin.media.jump_2.16"
+context = "media"
+keys = "2"
+command = "media.jump_2"
+
+[[keymap]]
+id = "builtin.media.jump_3.17"
+context = "media"
+keys = "3"
+command = "media.jump_3"
+
+[[keymap]]
+id = "builtin.media.jump_4.18"
+context = "media"
+keys = "4"
+command = "media.jump_4"
+
+[[keymap]]
+id = "builtin.media.jump_5.19"
+context = "media"
+keys = "5"
+command = "media.jump_5"
+
+[[keymap]]
+id = "builtin.media.jump_6.20"
+context = "media"
+keys = "6"
+command = "media.jump_6"
+
+[[keymap]]
+id = "builtin.media.jump_7.21"
+context = "media"
+keys = "7"
+command = "media.jump_7"
+
+[[keymap]]
+id = "builtin.media.jump_8.22"
+context = "media"
+keys = "8"
+command = "media.jump_8"
+
+[[keymap]]
+id = "builtin.media.jump_9.23"
+context = "media"
+keys = "9"
+command = "media.jump_9"
+
+[[keymap]]
+id = "builtin.media.help"
+context = "media"
+keys = "?"
+command = "overlay.help.contextual"
+desc = "Media key help"
+
+[[keymap]]
+id = "builtin.media.command-line-open.colon"
+context = "media"
+keys = ":"
+command = "command_line.open"
+arguments = { kind = "command" }
+
+[[keymap]]
+id = "builtin.media.surface-focus-left.ctrl-h"
+context = "media"
+keys = "ctrl-h"
+command = "surface.focus.left"
+
+[[keymap]]
+id = "builtin.media.surface-focus-down.ctrl-j"
+context = "media"
+keys = "ctrl-j"
+command = "surface.focus.down"
+
+[[keymap]]
+id = "builtin.media.surface-focus-up.ctrl-k"
+context = "media"
+keys = "ctrl-k"
+command = "surface.focus.up"
+
+[[keymap]]
+id = "builtin.media.surface-focus-right.ctrl-l"
+context = "media"
+keys = "ctrl-l"
+command = "surface.focus.right"
+
+[[keymap]]
+id = "builtin.media.window-resize-left.ctrl-left"
+context = "media"
+keys = "ctrl-left"
+command = "window.resize.directional"
+arguments = { direction = "left" }
+
+[[keymap]]
+id = "builtin.media.window-resize-right.ctrl-right"
+context = "media"
+keys = "ctrl-right"
+command = "window.resize.directional"
+arguments = { direction = "right" }
+
+[[keymap]]
+id = "builtin.media.window-resize-up.ctrl-up"
+context = "media"
+keys = "ctrl-up"
+command = "window.resize.directional"
+arguments = { direction = "up" }
+
+[[keymap]]
+id = "builtin.media.window-resize-down.ctrl-down"
+context = "media"
+keys = "ctrl-down"
+command = "window.resize.directional"
+arguments = { direction = "down" }
+
+[[keymap]]
+id = "builtin.media.pane-split-vertical.ctrl-w-s"
+context = "media"
+keys = "ctrl-w s"
+command = "pane.split.vertical"
+
+[[keymap]]
+id = "builtin.media.pane-split-horizontal.ctrl-w-v"
+context = "media"
+keys = "ctrl-w v"
+command = "pane.split.horizontal"
+
+[[keymap]]
+id = "builtin.media.pane-close.ctrl-w-q"
+context = "media"
+keys = "ctrl-w q"
+command = "pane.close"
+
+[[keymap]]
+id = "builtin.media.pane-focus-next.ctrl-w-w"
+context = "media"
+keys = "ctrl-w w"
+command = "pane.focus.next"
+
+[[keymap]]
+id = "builtin.media.pane-focus-previous.ctrl-w-upper-w"
+context = "media"
+keys = "ctrl-w W"
+command = "pane.focus.previous"
+
+[[keymap]]
+id = "builtin.media.tab-next.g-t"
+context = "media"
+keys = "g t"
+command = "tab.next"
+
+[[keymap]]
+id = "builtin.media.tab-previous.g-upper-t"
+context = "media"
+keys = "g T"
+command = "tab.previous"
+
+[[keymap]]
+id = "builtin.media.buffer-new-tab.ctrl-t"
+context = "media"
+keys = "ctrl-t"
+command = "buffer.new_tab"
+desc = "New Tab"
+
+[[keymap]]
+id = "builtin.media.buffer-close.ctrl-q"
+context = "media"
+keys = "ctrl-q"
+command = "buffer.close"
+arguments = { force = false }
+desc = "Close Tab"

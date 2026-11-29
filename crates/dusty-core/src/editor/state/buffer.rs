@@ -27,6 +27,8 @@ pub struct Buffer {
     changes: std::collections::VecDeque<std::sync::Arc<crate::editor::BufferChange>>,
     pub path: Option<PathBuf>,
     pub read_only: bool,
+    /// An empty anchor for a media tab, not a text document.
+    pub media: bool,
     pub origin: BufferOrigin,
     pub virtual_title: Option<String>,
     pub virtual_language: Option<String>,
@@ -94,6 +96,7 @@ impl Buffer {
             text,
             path,
             read_only: false,
+            media: false,
             origin: BufferOrigin::FileOrScratch,
             virtual_title: None,
             virtual_language: None,

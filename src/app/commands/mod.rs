@@ -42,6 +42,7 @@ pub enum TerminalSendTarget {
 
 #[derive(Clone, Debug)]
 pub enum AppEffect {
+    Media(super::media::Action),
     Authorized {
         authority: CommandAuthority,
         effect: Box<AppEffect>,
@@ -666,6 +667,7 @@ pub fn register_app_commands(
     registry: &mut CommandRegistry<AppEffect>,
 ) -> Result<(), CommandError> {
     crate::app::windows::commands::register_commands(registry)?;
+    crate::app::media::register_commands(registry)?;
     crate::app::workspace::commands::register_commands(registry)?;
     crate::app::git::commands::register_commands(registry)?;
     crate::app::diagnostics::register_commands(registry)?;
@@ -1100,6 +1102,7 @@ impl App {
             return true;
         }
         let result = match effect {
+            AppEffect::Media(action) => self.media_action(action),
             AppEffect::Authorized { .. } => unreachable!("authority handled above"),
             AppEffect::PluginCall {
                 plugin,

@@ -37,6 +37,7 @@ type ByteNavigation = (crate::editor::text::ByteRange, Option<std::sync::Arc<[u8
 pub(in crate::app) struct Search {
     pub(in crate::app) picker: picker::Picker,
     pub(in crate::app) preview: Option<crate::ui::PickerPreview>,
+    pub(in crate::app) preview_media: Option<(String, crate::app::media::MediaView)>,
     pub(in crate::app) preview_snapshot_key:
         Option<(std::sync::Arc<[u8]>, std::ops::Range<usize>, usize)>,
     pub(in crate::app) preview_path: Option<std::path::PathBuf>,

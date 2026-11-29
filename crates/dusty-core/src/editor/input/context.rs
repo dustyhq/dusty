@@ -8,6 +8,7 @@ const PARENT_SURFACES: &[&str] = &["panel", "picker", "explorer", "terminal"];
 
 const BUILTIN_SURFACES: &[&str] = &[
     "dashboard",
+    "media",
     "command_prompt",
     "search_prompt",
     "workspace_trust_prompt",

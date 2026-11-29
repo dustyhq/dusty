@@ -276,6 +276,13 @@ pub(super) fn render_non_tiled_editor_window(
     else {
         return false;
     };
+    if let Some(media) = ui.media.get(&state.views[binding.view].buffer) {
+        super::media::render(frame, projected.rect, media, config);
+        if projected.focused {
+            frame.cursor = None;
+        }
+        return true;
+    }
     let mut local_config = config.clone();
     local_config.ui.status_line.enabled = false;
     let rendered = render_editor_view(
@@ -375,7 +382,8 @@ pub(super) fn render_workspace(
     // The status line belongs to the screen, not to a pane.
     let mut pane_config = config.clone();
     pane_config.ui.status_line.enabled = false;
-    if pane_count == 1
+    if ui.media.is_empty()
+        && pane_count == 1
         && !projection.tab_line_visible
         && !projection.buffer_line_visible
         && ui.debug_panes.is_none()
@@ -475,8 +483,28 @@ pub(super) fn render_workspace(
             u16::from(projection.tab_line_visible),
         );
     }
+    let mut composed = Frame {
+        grid,
+        cursor: None,
+        graphics: Vec::new(),
+    };
     let mut cursor = None;
     for rect in projection.panes {
+        if let Some(media) = ui.media.get(&state.views[rect.view].buffer) {
+            super::media::render(
+                &mut composed,
+                crate::windows::WindowRect {
+                    x: rect.x,
+                    y: rect.y,
+                    width: rect.width,
+                    height: rect.height,
+                },
+                media,
+                config,
+            );
+            continue;
+        }
+        let grid = &mut composed.grid;
         let frame = render_editor_view(state, rect.view, ui, &pane_config, rect.width, rect.height);
         for y in 0..rect.height {
             for x in 0..rect.width {
@@ -501,15 +529,12 @@ pub(super) fn render_workspace(
         }
     }
     render_split_borders(
-        &mut grid,
+        &mut composed.grid,
         &projection.borders,
         config.editor.ambiguous_width,
     );
-    Frame {
-        graphics: Vec::new(),
-        grid,
-        cursor,
-    }
+    composed.cursor = cursor;
+    composed
 }
 
 fn render_split_borders(

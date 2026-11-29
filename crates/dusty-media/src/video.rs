@@ -60,8 +60,47 @@ pub enum VideoError {
 /// Returns [VideoError::NoFfmpeg] if the probe tool is missing, or a decode
 /// error if the file has no readable video stream.
 pub fn probe(path: &Path) -> Result<VideoInfo, VideoError> {
+    probe_until(path, || false)
+}
+
+/// A probe owned by a tab or preview. Dropping it stops the child on the worker.
+#[derive(Debug)]
+pub struct ProbeJob {
+    cancel: Sender<()>,
+    result: Receiver<Result<VideoInfo, VideoError>>,
+}
+
+impl ProbeJob {
+    pub fn open(path: PathBuf) -> Self {
+        let (cancel, cancelled) = mpsc::channel();
+        let (send, result) = mpsc::channel();
+        thread::spawn(move || {
+            let info = probe_until(&path, || {
+                !matches!(cancelled.try_recv(), Err(TryRecvError::Empty))
+            });
+            let _ = send.send(info);
+        });
+        Self { cancel, result }
+    }
+
+    pub fn try_recv(&self) -> Option<Result<VideoInfo, VideoError>> {
+        match self.result.try_recv() {
+            Ok(result) => Some(result),
+            Err(TryRecvError::Disconnected) => Some(Err(VideoError::Decode)),
+            Err(TryRecvError::Empty) => None,
+        }
+    }
+}
+
+impl Drop for ProbeJob {
+    fn drop(&mut self) {
+        let _ = self.cancel.send(());
+    }
+}
+
+fn probe_until(path: &Path, cancelled: impl Fn() -> bool) -> Result<VideoInfo, VideoError> {
     let path = local_path(path)?;
-    let output = Command::new("ffprobe")
+    let mut child = Process(Command::new("ffprobe")
         .args([
             "-v", "error", "-of", "json", "-show_entries",
             "format=duration:stream=codec_type,width,height,duration,avg_frame_rate,r_frame_rate:stream_side_data=rotation:stream_tags=rotate",
@@ -69,13 +108,32 @@ pub fn probe(path: &Path) -> Result<VideoInfo, VideoError> {
         ])
         .arg(path)
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .output()
-        .map_err(program_error)?;
-    if !output.status.success() {
-        return Err(VideoError::Decode);
+        .spawn()
+        .map_err(program_error)?);
+    let stdout = child.0.stdout.take().ok_or(VideoError::Decode)?;
+    let reader = thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stdout.take(1024 * 1024).read_to_end(&mut bytes).ok()?;
+        Some(bytes)
+    });
+    loop {
+        if cancelled() {
+            return Err(VideoError::Decode);
+        }
+        if process_status(&mut child)?.is_some() {
+            break;
+        }
+        thread::sleep(PROCESS_POLL);
     }
-    parse_probe(&output.stdout).ok_or(VideoError::Decode)
+    reader
+        .join()
+        .ok()
+        .flatten()
+        .as_deref()
+        .and_then(parse_probe)
+        .ok_or(VideoError::Decode)
 }
 
 /// Extracts one display-sized frame at the start. Call from a worker.

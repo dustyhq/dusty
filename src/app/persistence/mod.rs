@@ -1035,6 +1035,7 @@ impl App {
                      window_rules,
                      content_descriptors,
                      pinned,
+                     media,
                  }| {
                     let terminals = self.terminal_session.descriptions();
                     let descriptions = NativeDescriptions {
@@ -1064,12 +1065,13 @@ impl App {
                     let state = self
                         .window_session
                         .accept_editor_transition(transition, &current, &catalog)?;
-                    Ok((state, paths, pinned))
+                    Ok((state, paths, pinned, media))
                 },
             );
         match result {
-            Ok((state, paths, pinned)) => {
+            Ok((state, paths, pinned, media)) => {
                 *self.state = state;
+                self.install_restored_media(media);
                 if !tutor_return {
                     self.tutor.finish_return();
                     self.persistence.restored_layout = true;

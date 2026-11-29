@@ -301,6 +301,44 @@ fn cap_original(rgba: image::RgbaImage) -> Option<Picture> {
     resize_rgba(&bytes, size, pixels::fit(size, size))
 }
 
+/// Decode the embedded cover of an audio track. Call on a worker.
+pub fn cover(bytes: &[u8], target: (u32, u32)) -> Option<Picture> {
+    let mut reader = ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    reader.limits(limits);
+    let rgba = reader.decode().ok()?.into_rgba8();
+    let size = rgba.dimensions();
+    resize_rgba(rgba.as_raw(), size, pixels::fit(size, target))
+}
+
+/// Crop the visible part of a zoomed frame. Call on a worker.
+pub fn crop(picture: Picture, target: (u32, u32), zoom: f64, pan: (f64, f64)) -> Option<Picture> {
+    let width = (f64::from(picture.width) / zoom).round().max(1.0) as u32;
+    let height = (f64::from(picture.height) / zoom).round().max(1.0) as u32;
+    let x = (f64::from(picture.width - width) * pan.0).round() as usize;
+    let y = (f64::from(picture.height - height) * pan.1).round() as usize;
+    let stride = picture.width as usize * 4;
+    let mut bytes = Vec::with_capacity(width as usize * height as usize * 4);
+    for row in picture
+        .rgba
+        .chunks_exact(stride)
+        .skip(y)
+        .take(height as usize)
+    {
+        bytes.extend_from_slice(row.get(x * 4..(x + width as usize) * 4)?);
+    }
+    resize_rgba(
+        &bytes,
+        (width, height),
+        pixels::fit((width, height), target),
+    )
+}
+
 fn scale(original: &Picture, target: Size) -> Option<Picture> {
     let size = (original.width, original.height);
     let target = pixels::fit(size, target);

@@ -1,5 +1,6 @@
 //! Editor surfaces and frame composition.
 
+pub mod media;
 pub mod terminal;
 
 use terminal::active_compositor;
@@ -863,6 +864,7 @@ pub enum PickerSurfaceKind {
 pub enum PickerPreviewBody {
     Text(PickerTextPreview),
     Diff(DiffPreview),
+    Media(media::MediaPane),
 }
 
 /// Plain preview lines with a starting line number and one emphasised line.
@@ -991,7 +993,7 @@ impl PickerPreview {
     pub fn as_text(&self) -> Option<&PickerTextPreview> {
         match &self.body {
             PickerPreviewBody::Text(text) => Some(text),
-            PickerPreviewBody::Diff(_) => None,
+            PickerPreviewBody::Diff(_) | PickerPreviewBody::Media(_) => None,
         }
     }
 
@@ -999,7 +1001,7 @@ impl PickerPreview {
     pub fn as_text_mut(&mut self) -> Option<&mut PickerTextPreview> {
         match &mut self.body {
             PickerPreviewBody::Text(text) => Some(text),
-            PickerPreviewBody::Diff(_) => None,
+            PickerPreviewBody::Diff(_) | PickerPreviewBody::Media(_) => None,
         }
     }
 }
@@ -1210,6 +1212,7 @@ pub struct ContentTabIdentity(pub ContentId);
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ContentTabKind {
     Text,
+    Media,
     Terminal,
     VirtualDocument,
     DeclarativeUi,
@@ -1221,6 +1224,7 @@ impl From<ContentAdapterKind> for ContentTabKind {
     fn from(adapter: ContentAdapterKind) -> Self {
         match adapter {
             ContentAdapterKind::TextBuffer => Self::Text,
+            ContentAdapterKind::Media => Self::Media,
             ContentAdapterKind::TerminalSession => Self::Terminal,
             ContentAdapterKind::VirtualDocument => Self::VirtualDocument,
             ContentAdapterKind::DeclarativeUi => Self::DeclarativeUi,
@@ -1475,6 +1479,8 @@ pub struct YankHighlight {
 
 #[derive(Clone, Debug, Default)]
 pub struct UiState {
+    pub media: std::collections::HashMap<crate::editor::BufferId, media::MediaPane>,
+    pub media_open_hint: bool,
     pub inline_completion: Option<(crate::editor::ViewId, UiInlayHint)>,
     pub chrome: chrome::ChromeLayout,
     pub surface_content: crate::render::SurfaceContentGeometry,
@@ -1827,7 +1833,12 @@ pub fn prompt_surface_dimensions(
 /// paused operation. The dashboard has neither.
 #[must_use]
 pub fn screen_foot_rows(state: &EditorState, ui: &UiState, config: &Config, height: u16) -> u16 {
-    if !config.ui.status_line.enabled || ui.dashboard || state.active_view().is_none() || height < 2
+    if !config.ui.status_line.enabled
+        || ui.dashboard
+        || state
+            .active_buffer_id()
+            .is_none_or(|id| state.buffers[id].media)
+        || height < 2
     {
         return 0;
     }
@@ -2400,12 +2411,19 @@ pub fn render_with_documentation_geometry(
     });
     let foot_rows = screen_foot_rows(state, ui, config, height);
     if !fullscreen && foot_rows > 0 {
-        if let Some(view) = state.active_view() {
+        if let Some(view) = state.active_view()
+            && !state.buffers[state.views[view].buffer].media
+        {
             editor::render_status_line(&mut frame.grid, state, view, ui, config, width, height - 1);
         }
         if ui.operation_bar.is_some() && height > 2 {
             editor::render_operation_bar(&mut frame.grid, ui, config, width, height - 2);
         }
+    }
+    if ui.media_open_hint && width >= 8 && height > 0 {
+        frame
+            .grid
+            .put_text(width - 8, height - 1, "Loading…", Style::Muted);
     }
     if let Some(compositor) = compositor {
         let agent_overlay = ui.agent_panel.as_ref().and_then(|panel| {

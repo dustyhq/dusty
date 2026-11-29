@@ -1724,7 +1724,12 @@ impl App {
     }
 
     pub(in crate::app) fn update_picker_loading_hint(&mut self) {
-        let visible = self.search.picker_loading_hint(self.clock.monotonic());
+        let visible = self.search.picker_loading_hint(self.clock.monotonic())
+            || self
+                .search
+                .preview_media
+                .as_ref()
+                .is_some_and(|(_, view)| view.pane.hint == Some("Loading…") && !view.ready());
         if let Some(picker) = &mut self.ui.picker
             && picker.loading_hint != visible
         {
@@ -2055,6 +2060,7 @@ impl App {
     }
 
     pub(super) fn cancel_picker_open(&mut self) {
+        self.cancel_pending_picker_media();
         if let Some(id) = self.picker_open.take() {
             self.navigation_reads.remove(&id);
             self.search.forget_document_request(id);

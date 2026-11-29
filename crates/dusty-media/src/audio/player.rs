@@ -73,6 +73,15 @@ impl AudioPlayer {
         inspect(path.as_ref().to_owned(), |_| {}, || false)
     }
 
+    /// Inspect without opening sound output, with cancellation owned by the caller.
+    pub fn inspect_until(path: &Path, cancelled: Arc<AtomicBool>) -> InfoReceiver {
+        inspect(
+            path.to_owned(),
+            |_| {},
+            move || cancelled.load(Ordering::Relaxed),
+        )
+    }
+
     /// Make a paused player and a feed for an external PCM decoder.
     ///
     /// Call play before starting the producer. Stop the old producer before seeking

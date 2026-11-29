@@ -514,6 +514,7 @@ pub(super) fn render_picker(
             .to_string()
             .len(),
         PickerPreviewBody::Diff(diff) => diff.number_width(),
+        PickerPreviewBody::Media(_) => 1,
     });
     let Some(geometry) = geometry
         .filter(|geometry| geometry.outer == rect)
@@ -1043,6 +1044,17 @@ pub(super) fn render_picker(
                     }
                 }
             }
+            PickerPreviewBody::Media(media) => super::media::render(
+                frame,
+                WindowRect {
+                    x: preview_left,
+                    y: preview_top,
+                    width: preview_right.saturating_sub(preview_left),
+                    height: preview_bottom.saturating_sub(preview_top),
+                },
+                media,
+                config,
+            ),
             PickerPreviewBody::Diff(diff) => {
                 render_diff_preview(
                     frame,
@@ -1241,7 +1253,7 @@ pub fn picker_content_geometry(
         .filter(|_| width >= 40 && height >= 12);
     let divider = match preview.map(|preview| &preview.body) {
         // The file may still be loading: use the same split for short and long lines.
-        Some(PickerPreviewBody::Text(_)) if width >= 80 => {
+        Some(PickerPreviewBody::Text(_) | PickerPreviewBody::Media(_)) if width >= 80 => {
             Some(left.saturating_add((width / 5 * 2).clamp(28, 72)))
         }
         Some(PickerPreviewBody::Diff(diff)) => {

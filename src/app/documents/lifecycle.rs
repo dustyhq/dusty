@@ -153,7 +153,7 @@ pub(in crate::app) enum DocumentChange {
         line: Option<usize>,
         navigation: NavigationStamp,
         activate: bool,
-        text: TextBuffer,
+        text: crate::app::media::OpenedFile,
         path: PathBuf,
     },
     Reload {
@@ -502,13 +502,15 @@ impl Documents {
                 if closed_paths.contains(&path) {
                     return Err(stale());
                 }
+                let text =
+                    crate::app::media::OpenedFile::from_bytes(&path, &result?, recovery_base)
+                        .map_err(DocumentFailure::Error)?;
                 DocumentChange::Open {
                     path,
                     line,
                     navigation,
                     activate: Arc::ptr_eq(&open_request, &self.latest_open),
-                    text: TextBuffer::from_bytes_with_recovery_base(&result?, recovery_base)
-                        .map_err(|e| DocumentFailure::Error(e.to_string()))?,
+                    text,
                 }
             }
             (

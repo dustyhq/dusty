@@ -1144,6 +1144,9 @@ impl EditorDraft {
     ) -> Result<BufferId, String> {
         self.state.load_hidden_text(text, path)
     }
+    pub fn load_media(&mut self, path: std::path::PathBuf) -> Result<BufferId, String> {
+        self.state.load_hidden_media(path)
+    }
     pub fn reload_document(
         &mut self,
         buffer: BufferId,

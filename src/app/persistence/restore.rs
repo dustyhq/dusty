@@ -38,6 +38,7 @@ pub(in crate::app) fn restore_layout(
         std::path::PathBuf,
         (std::path::PathBuf, crate::editor::text::TextBuffer),
     >,
+    media: &std::collections::HashSet<std::path::PathBuf>,
 ) -> Result<(), String> {
     let tabs = session
         .tabs
@@ -48,7 +49,7 @@ pub(in crate::app) fn restore_layout(
             focused_path: tab.focused_path.clone(),
         })
         .collect::<Vec<_>>();
-    draft.restore_tabs(&tabs, session.active_tab, loaded)
+    draft.restore_tabs(&tabs, session.active_tab, loaded, media)
 }
 #[cfg(test)]
 pub(in crate::app) fn build_restored_layout(

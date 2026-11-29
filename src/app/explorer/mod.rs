@@ -1242,7 +1242,6 @@ use crate::app::windows::NativeSurfaceTarget;
 use crate::app::windows::rect_contains_point;
 use crate::editor::RegisterShape;
 use crate::editor::RegisterValue;
-use crate::editor::text::TextBuffer;
 use crate::files::ExplorerMutation;
 use crate::ui::PromptKind;
 use crate::windows::DockEdge;
@@ -1251,6 +1250,7 @@ use crate::windows::WindowRect;
 
 impl App {
     pub(in crate::app) fn explorer_open_file(&mut self, split: bool) {
+        self.cancel_pending_media();
         if self
             .explorer
             .tree()
@@ -1696,11 +1696,11 @@ impl App {
                 self.show_error(error);
                 return;
             }
-            let text = match result
+            let opened = match result
                 .map_err(|e| e.to_string())
-                .and_then(|bytes| TextBuffer::from_bytes(&bytes).map_err(|e| e.to_string()))
+                .and_then(|bytes| crate::app::media::OpenedFile::from_bytes(&path, &bytes, None))
             {
-                Ok(text) => text,
+                Ok(opened) => opened,
                 Err(error) => {
                     self.show_error(error);
                     return;
@@ -1711,6 +1711,17 @@ impl App {
                 &self.state.window_version(),
                 self.state.active_view(),
             );
+            let text = match opened {
+                crate::app::media::OpenedFile::Text(text) => text,
+                crate::app::media::OpenedFile::Media(kind, bytes) => {
+                    if activate {
+                        self.queue_explorer_media(path, kind, bytes, reply.navigation, reply.split);
+                    } else if let Err(error) = self.open_media(path, kind, bytes, false) {
+                        self.show_error(error);
+                    }
+                    return;
+                }
+            };
             if activate {
                 self.set_explorer_focus(false);
                 self.reconcile_editor_windows();
