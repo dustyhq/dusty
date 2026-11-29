@@ -28,6 +28,7 @@ dusty-core = { path = "crates/dusty-core", version = "0.4.3" }
 dusty-forge = { path = "crates/dusty-forge", version = "0.4.3" }
 dusty-ui = { path = "crates/dusty-ui", version = "0.4.3" }
 dusty-git = { path = "crates/dusty-git", version = "0.4.3" }
+dusty-media = { path = "crates/dusty-media", version = "0.4.3" }
 # The terminal emulator behind Alacritty and Zed, so programs in Dusty's terminals behave as in a
 # real one; Dusty keeps its own PTY processes and only feeds it their output.
 alacritty_terminal = { version = "0.26.0", default-features = false }
@@ -112,6 +113,7 @@ dusty-core.workspace = true
 dusty-forge.workspace = true
 dusty-ui.workspace = true
 dusty-git.workspace = true
+dusty-media.workspace = true
 alacritty_terminal.workspace = true
 clap.workspace = true
 crossterm.workspace = true
