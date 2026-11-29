@@ -226,6 +226,7 @@ fn workspace_frame_respects_nonzero_compositor_origin_for_side_and_top_docks() {
     local.set_cell(5, 2, "Y", crate::Style::Default);
     let frame = crate::render::place_workspace_frame(
         crate::grid::Frame {
+            graphics: Vec::new(),
             grid: local,
             cursor: Some((1, 1, crossterm::cursor::SetCursorStyle::SteadyBlock)),
         },
@@ -1830,6 +1831,7 @@ fn active_pane_viewport_uses_exact_focused_split_rectangle() {
 #[test]
 fn private_surface_cells_and_cursor_are_local_and_strictly_clipped() {
     let mut frame = crate::grid::Frame {
+        graphics: Vec::new(),
         grid: crate::CellGrid::new_with_policy(10, 4, "�", "◌", true),
         cursor: None,
     };
@@ -2277,6 +2279,7 @@ fn key_hints_use_available_rows_and_stay_inside_a_lower_workspace() {
             .collect(),
     };
     let mut frame = crate::grid::Frame {
+        graphics: Vec::new(),
         grid: crate::CellGrid::new(80, 40),
         cursor: None,
     };
@@ -2323,6 +2326,7 @@ fn key_hints_measure_wide_labels_and_keep_borders_single_cell() {
     };
     for (width, clipped) in [(60, false), (24, true)] {
         let mut frame = crate::grid::Frame {
+            graphics: Vec::new(),
             grid: crate::CellGrid::new_with_policy(width, 10, "?", "?", true),
             cursor: None,
         };
@@ -2597,11 +2601,13 @@ fn the_selected_inspector_decides_the_narrow_strip_content_not_only_its_marker()
         console: vec!["count = 1".into()],
     };
     let mut watches = crate::grid::Frame {
+        graphics: Vec::new(),
         grid: crate::CellGrid::new(60, 24),
         cursor: None,
     };
     render_debug_panes(&mut watches, layout, &base);
     let mut breakpoints = crate::grid::Frame {
+        graphics: Vec::new(),
         grid: crate::CellGrid::new(60, 24),
         cursor: None,
     };
@@ -2704,6 +2710,7 @@ fn a_breakpoint_condition_wraps_and_a_long_frame_ends_in_an_ellipsis() {
         console: Vec::new(),
     };
     let mut frame = crate::grid::Frame {
+        graphics: Vec::new(),
         grid: crate::CellGrid::new(120, 40),
         cursor: None,
     };
@@ -2746,7 +2753,11 @@ fn drawn_at_locates_display_cells_after_wide_and_combining_graphemes() {
         let mut grid =
             crate::CellGrid::new_with_policy(20, 1, CONTROL_CHARACTER_REPLACEMENT, "◌", wide);
         grid.put_text(0, 0, "界e\u{301}·target", crate::Style::Default);
-        let frame = super::Frame { grid, cursor: None };
+        let frame = super::Frame {
+            graphics: Vec::new(),
+            grid,
+            cursor: None,
+        };
         let expected = if wide { 5 } else { 4 };
         assert_eq!(drawn_at(&frame, "target"), Some((expected, 0)));
         assert_eq!(frame.grid.get(expected, 0).unwrap().symbol, "t");

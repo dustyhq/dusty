@@ -346,10 +346,15 @@ pub(super) fn render_workspace(
             config.editor.ambiguous_width == AmbiguousWidth::Wide,
         );
         grid.put_text(0, 0, END_OF_BUFFER_MARKER, Style::Muted);
-        return Frame { grid, cursor: None };
+        return Frame {
+            graphics: Vec::new(),
+            grid,
+            cursor: None,
+        };
     };
     let Some(focused) = state.tab_focused_window(tab_id) else {
         return Frame {
+            graphics: Vec::new(),
             grid: CellGrid::new(width, height),
             cursor: None,
         };
@@ -360,6 +365,7 @@ pub(super) fn render_workspace(
         .map_or(0, |layout| layout.bindings.len());
     let Some(projection) = workspace_projection(state, ui, config, width, height) else {
         return Frame {
+            graphics: Vec::new(),
             grid: CellGrid::new(width, height),
             cursor: None,
         };
@@ -374,6 +380,7 @@ pub(super) fn render_workspace(
     {
         let Some(pane) = projection.panes.first() else {
             return Frame {
+                graphics: Vec::new(),
                 grid: CellGrid::new(width, height),
                 cursor: None,
             };
@@ -496,7 +503,11 @@ pub(super) fn render_workspace(
         &projection.borders,
         config.editor.ambiguous_width,
     );
-    Frame { grid, cursor }
+    Frame {
+        graphics: Vec::new(),
+        grid,
+        cursor,
+    }
 }
 
 fn render_split_borders(

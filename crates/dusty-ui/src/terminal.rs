@@ -2,6 +2,8 @@
 
 use std::cell::Cell;
 #[cfg(unix)]
+use std::cell::RefCell;
+#[cfg(unix)]
 use std::fs::File;
 use std::io;
 #[cfg(unix)]
@@ -9,7 +11,7 @@ use std::io::IsTerminal;
 use std::io::Stdout;
 use std::io::Write;
 #[cfg(unix)]
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, BorrowedFd};
 use std::panic;
 use std::sync::Once;
 use std::time::Duration;
@@ -109,11 +111,14 @@ use crate::config::ThemeColor;
 
 use crate::config::ThemeConfig;
 
-use crate::config::Highlight;
 use crate::config::ThemeStyle;
+use crate::config::{Highlight, MediaConfig};
 use crate::editor::input::KeyCode;
 use crate::editor::input::KeyEvent;
 use crate::editor::input::Modifiers;
+#[cfg(unix)]
+use crate::graphics::ReplayInput;
+use crate::graphics::{self, Capabilities, GraphicsOutput, GraphicsSupport};
 use thiserror::Error;
 
 use crate::Frame;
@@ -150,6 +155,7 @@ pub fn install_panic_restore_hook() {
                 &mut io::stderr(),
                 TerminalOptions {
                     color_mode: ColorMode::Auto,
+                    media: MediaConfig::default(),
                     alternate_screen: true,
                     bracketed_paste: true,
                     focus_events: true,
@@ -165,6 +171,7 @@ pub fn install_panic_restore_hook() {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TerminalOptions {
     pub color_mode: ColorMode,
+    pub media: MediaConfig,
     pub alternate_screen: bool,
     pub bracketed_paste: bool,
     pub focus_events: bool,
@@ -179,6 +186,11 @@ pub struct TerminalSession {
     /// crossterm may still hold keys it parsed in its last read.
     buffered: Cell<bool>,
     enhanced_keyboard: bool,
+    #[cfg(unix)]
+    startup_input: RefCell<ReplayInput>,
+    capabilities: Capabilities,
+    graphics: GraphicsSupport,
+    graphics_output: GraphicsOutput,
     previous: Option<Frame>,
     options: TerminalOptions,
     theme: ThemeConfig,
@@ -198,8 +210,26 @@ impl TerminalSession {
         install_panic_restore_hook();
         enable_raw_mode()?;
         let mut stdout = io::stdout();
-        let mut keyboard_pushed = false;
+        let mut capabilities = Capabilities::environment();
+        #[cfg(unix)]
+        let (mut keyboard_pushed, mut startup_input) = (false, ReplayInput::default());
+        #[cfg(not(unix))]
+        let keyboard_pushed = false;
+        #[cfg(unix)]
+        let stdin = io::stdin();
+        #[cfg(unix)]
+        let input = (!stdin.is_terminal())
+            .then(|| File::open("/dev/tty").ok())
+            .flatten();
         let enter_result = (|| -> io::Result<()> {
+            // Leave the previous screen visible during the bounded query, and read replies
+            // before crossterm starts consuming input.
+            #[cfg(unix)]
+            if stdout.is_terminal() && (input.is_some() || stdin.is_terminal()) {
+                let fd = input.as_ref().map_or_else(|| stdin.as_fd(), AsFd::as_fd);
+                startup_input = capabilities.probe(&mut stdout, fd)?;
+            }
+            capabilities.read_window_cell_size();
             if options.alternate_screen {
                 execute!(stdout, EnterAlternateScreen)?;
             }
@@ -212,18 +242,22 @@ impl TerminalSession {
             if options.mouse {
                 execute!(stdout, EnableMouseCapture)?;
             }
-            // Terminals with the kitty keyboard protocol then send keys like ctrl-, that have no
-            // legacy code; the others ignore the request. Legacy Windows consoles cannot be
-            // asked at all, which crossterm reports as unsupported.
-            match execute!(
-                stdout,
-                PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
-            ) {
-                Ok(()) => keyboard_pushed = true,
-                Err(error) if error.kind() == std::io::ErrorKind::Unsupported => {}
-                Err(error) => return Err(error),
+            // On Windows crossterm reads console records, not the VT reply bytes.
+            #[cfg(unix)]
+            if capabilities.enhanced_keyboard() {
+                execute!(
+                    stdout,
+                    PushKeyboardEnhancementFlags(
+                        KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+                    )
+                )?;
+                keyboard_pushed = true;
             }
             execute!(stdout, Hide, Clear(ClearType::All))?;
+            #[cfg(unix)]
+            if startup_input.has_partial() {
+                return Ok(());
+            }
             event::poll(Duration::ZERO)?;
             Ok(())
         })();
@@ -231,18 +265,19 @@ impl TerminalSession {
             let _ = restore_terminal(&mut stdout, options, keyboard_pushed);
             return Err(TerminalError::Io(error));
         }
-        let enhanced_keyboard = terminal::supports_keyboard_enhancement().unwrap_or(false);
         let (color_tier, color_source) = configured_color_tier(options.color_mode);
+        let graphics = capabilities.support(options.media.graphics);
         Ok(Self {
             stdout,
             #[cfg(unix)]
-            input: if io::stdin().is_terminal() {
-                None
-            } else {
-                File::open("/dev/tty").ok()
-            },
+            input,
             buffered: Cell::new(false),
-            enhanced_keyboard,
+            enhanced_keyboard: keyboard_pushed,
+            #[cfg(unix)]
+            startup_input: RefCell::new(startup_input),
+            capabilities,
+            graphics,
+            graphics_output: GraphicsOutput::default(),
             previous: None,
             options,
             theme,
@@ -282,7 +317,31 @@ impl TerminalSession {
             ColorTier::Ansi256 => "ansi256",
             ColorTier::TrueColor => "truecolor",
         };
-        format!("color={tier} source={}", self.color_source)
+        let (width, height) = self.graphics.cell_px;
+        format!(
+            "color={tier} source={} graphics={} cell={}x{} tmux={} local={}",
+            self.color_source,
+            self.graphics.protocol.name(),
+            width,
+            height,
+            self.graphics.tmux,
+            self.graphics.local,
+        )
+    }
+
+    /// Graphics protocol and pixel geometry for this terminal.
+    #[must_use]
+    pub const fn graphics(&self) -> GraphicsSupport {
+        self.graphics
+    }
+
+    /// Apply the picture settings without repeating the startup query.
+    pub fn set_media(&mut self, media: MediaConfig) {
+        if self.options.media != media {
+            self.options.media = media;
+            self.graphics = self.capabilities.support(media.graphics);
+            self.invalidate();
+        }
     }
 
     pub fn set_mouse(&mut self, enabled: bool) -> Result<(), TerminalError> {
@@ -316,6 +375,30 @@ impl TerminalSession {
     }
 
     pub fn poll_event(&self, timeout: Duration) -> Result<Option<UiEvent>, TerminalError> {
+        #[cfg(unix)]
+        {
+            let mut startup = self.startup_input.borrow_mut();
+            let mut timeout = timeout;
+            loop {
+                while let Some(event) = startup.next() {
+                    // These keys were read before requesting enhanced keyboard input.
+                    if let Some(event) = normalize_keyboard_event(event, true) {
+                        return Ok(Some(event));
+                    }
+                }
+                if !startup.has_partial() {
+                    break;
+                }
+                let stdin = io::stdin();
+                let mut bytes = [0; 1024];
+                let count = graphics::read_tty(self.input_fd(&stdin), timeout, &mut bytes)?;
+                if count == 0 {
+                    return Ok(None);
+                }
+                startup.push(&bytes[..count]);
+                timeout = Duration::ZERO;
+            }
+        }
         // crossterm waits in whole milliseconds and then spins on zero-timeout polls for the
         // rest of the timeout, so the idle wait happens here on the terminal. crossterm also
         // hands out keys it already parsed only while its timeout has time left, so it gets a
@@ -339,6 +422,13 @@ impl TerminalSession {
         }
     }
 
+    #[cfg(unix)]
+    fn input_fd<'a>(&'a self, stdin: &'a io::Stdin) -> BorrowedFd<'a> {
+        self.input
+            .as_ref()
+            .map_or_else(|| stdin.as_fd(), AsFd::as_fd)
+    }
+
     /// Wait for terminal input; crossterm's pending signals are checked afterwards.
     fn wait_for_input(&self, timeout: Duration) -> io::Result<()> {
         #[cfg(windows)]
@@ -348,10 +438,7 @@ impl TerminalSession {
         #[cfg(unix)]
         {
             let stdin = io::stdin();
-            let terminal = match &self.input {
-                Some(tty) => tty.as_fd(),
-                None => stdin.as_fd(),
-            };
+            let terminal = self.input_fd(&stdin);
             let timeout = PollTimeout::try_from(timeout.as_micros().div_ceil(1000))
                 .unwrap_or(PollTimeout::MAX);
             match poll(&mut [PollFd::new(terminal, PollFlags::POLLIN)], timeout) {
@@ -370,6 +457,8 @@ impl TerminalSession {
             self.previous.as_ref(),
             &self.theme,
             self.color_tier,
+            self.graphics,
+            &mut self.graphics_output,
         )? {
             return Ok(false);
         }
@@ -388,8 +477,19 @@ fn queue_frame(
     previous: Option<&Frame>,
     theme: &ThemeConfig,
     color_tier: ColorTier,
+    support: GraphicsSupport,
+    graphics_output: &mut GraphicsOutput,
 ) -> io::Result<bool> {
-    if previous.is_some_and(|old| old.grid == frame.grid && old.cursor == frame.cursor) {
+    if previous.is_some_and(|old| {
+        old.grid == frame.grid
+            && old.cursor == frame.cursor
+            && old.graphics.len() == frame.graphics.len()
+            && old
+                .graphics
+                .iter()
+                .zip(&frame.graphics)
+                .all(|(old, new)| old.same_position_and_generation(new))
+    }) {
         return Ok(false);
     }
     let size_changed = previous.is_none_or(|old| {
@@ -429,6 +529,27 @@ fn queue_frame(
             at = plain.then(|| (x + 1, y));
         }
     }
+    graphics::queue_images(
+        writer,
+        frame,
+        previous.filter(|_| !size_changed),
+        support,
+        graphics_output,
+        |writer, x, y| {
+            let Some(cell) = frame.grid.get(x, y) else {
+                return Ok(());
+            };
+            let (x, cell) = if cell.continuation {
+                let x = x - 1;
+                (x, frame.grid.get(x, y).expect("wide cell starts in grid"))
+            } else {
+                (x, cell)
+            };
+            queue!(writer, MoveTo(x, y))?;
+            queue_style(writer, cell.style, theme, color_tier)?;
+            queue!(writer, Print(&cell.symbol))
+        },
+    )?;
     queue!(writer, ResetColor, SetAttribute(Attribute::Reset))?;
     if let Some((x, y, shape)) = frame.cursor {
         queue!(writer, MoveTo(x, y), shape, Show)?;
@@ -439,7 +560,8 @@ fn queue_frame(
 
 impl Drop for TerminalSession {
     fn drop(&mut self) {
-        let _ = restore_terminal(&mut self.stdout, self.options, true);
+        let _ = graphics::clear_images(&mut self.stdout, &mut self.graphics_output);
+        let _ = restore_terminal(&mut self.stdout, self.options, self.enhanced_keyboard);
     }
 }
 
@@ -536,6 +658,13 @@ fn queue_style(
             queue!(writer, SetAttribute(Attribute::CrossedOut))?;
         }
         return Ok(());
+    }
+    if let Style::Image(id) = style {
+        let [_, r, g, b] = id.get().to_be_bytes();
+        queue!(writer, SetAttribute(Attribute::Reset))?;
+        queue_style(writer, Style::Default, theme, tier)?;
+        // The foreground is an image id, not a display color; never quantize it.
+        return queue!(writer, SetForegroundColor(Color::Rgb { r, g, b }));
     }
     if let Style::Pixels(upper, lower) = style {
         let colors = LogoColors::new(theme, tier);
@@ -849,7 +978,7 @@ fn queue_style(
         Style::TerminalTitle => &theme.styles.terminal_title,
         Style::TerminalStatus => &theme.styles.terminal_status,
         Style::TerminalStatusAccent => &theme.styles.terminal_status_accent,
-        Style::Terminal(_) | Style::Pixels(..) => {
+        Style::Terminal(_) | Style::Pixels(..) | Style::Image(_) => {
             unreachable!("terminal cells and pixels are handled above")
         }
         Style::Syntax(group) => theme.highlight(group).unwrap_or(&theme.styles.default),
@@ -1322,6 +1451,105 @@ mod tests {
 
     use crate::terminal::ColorTier;
 
+    fn queue_frame(
+        output: &mut Vec<u8>,
+        frame: &crate::Frame,
+        previous: Option<&crate::Frame>,
+        theme: &crate::config::ThemeConfig,
+        tier: ColorTier,
+    ) -> std::io::Result<bool> {
+        super::queue_frame(
+            output,
+            frame,
+            previous,
+            theme,
+            tier,
+            Default::default(),
+            &mut Default::default(),
+        )
+    }
+
+    #[test]
+    fn sixel_repaints_popup_cells_after_the_image_and_reemits_on_close() {
+        use crate::graphics::{
+            EncodedPicture, GraphicsOutput, GraphicsProtocol, GraphicsSupport, ImageId, Picture,
+            Placement, Rect, paint_cells,
+        };
+        use crate::{CellGrid, Frame};
+        use std::sync::Arc;
+
+        let support = GraphicsSupport {
+            protocol: GraphicsProtocol::Sixel,
+            ..GraphicsSupport::default()
+        };
+        let rect = Rect {
+            x: 1,
+            y: 0,
+            width: 2,
+            height: 1,
+        };
+        let picture = Arc::new(Picture {
+            width: 16,
+            height: 16,
+            rgba: [255, 0, 0, 255].repeat(256).into(),
+        });
+        let encoded = EncodedPicture::prepare(&picture, support)
+            .unwrap()
+            .map(Arc::new);
+        let placement = Placement {
+            id: ImageId::new(9).unwrap(),
+            cells: rect,
+            picture,
+            generation: 1,
+            encoded,
+        };
+        let mut frame = Frame {
+            grid: CellGrid::new(4, 2),
+            cursor: None,
+            graphics: Vec::new(),
+        };
+        assert!(paint_cells(
+            &mut frame.grid,
+            rect,
+            &placement,
+            support,
+            Default::default()
+        ));
+        frame.graphics.push(placement);
+        let mut popup = frame.clone();
+        popup.grid.set_cell(2, 0, "P", Style::Accent);
+        let mut state = GraphicsOutput::default();
+        let theme = crate::config::load_bundled_config().theme;
+        let mut draw = |frame: &Frame, previous| {
+            let mut bytes = Vec::new();
+            super::queue_frame(
+                &mut bytes,
+                frame,
+                previous,
+                &theme,
+                ColorTier::TrueColor,
+                support,
+                &mut state,
+            )
+            .unwrap();
+            String::from_utf8(bytes).unwrap()
+        };
+        let open = draw(&frame, None);
+        assert_eq!(open.matches("\x1bPq").count(), 1);
+        let overlay = draw(&popup, Some(&frame));
+        let image = overlay.find("\x1bPq").expect("popup redraws image");
+        let (_, after_image) = overlay[image..]
+            .split_once("\x1b\\")
+            .expect("sixel terminator");
+        assert!(
+            after_image.contains('P'),
+            "repaint popup on top: {overlay:?}"
+        );
+        assert!(draw(&popup, Some(&popup)).is_empty());
+        let closed = draw(&frame, Some(&popup));
+        assert_eq!(closed.matches("\x1bPq").count(), 1);
+    }
+
     use crate::terminal::KeyInputKind;
 
     use crate::terminal::UiEvent;
@@ -1350,6 +1578,7 @@ mod tests {
             let terminal = crate::terminal::TerminalSession::enter(
                 crate::terminal::TerminalOptions {
                     color_mode: crate::config::ColorMode::Ansi16,
+                    media: Default::default(),
                     alternate_screen: false,
                     bracketed_paste: false,
                     focus_events: false,
@@ -1444,16 +1673,14 @@ mod tests {
 
         let theme = crate::config::load_bundled_config().theme;
         let mut frame = Frame {
+            graphics: Vec::new(),
             grid: CellGrid::new(12, 4),
             cursor: Some((2, 1, SetCursorStyle::SteadyBar)),
         };
         frame.grid.put_text(0, 0, "top", Style::Default);
         frame.grid.put_text(0, 3, "status", Style::Status);
         let mut output = Vec::new();
-        assert!(
-            crate::terminal::queue_frame(&mut output, &frame, None, &theme, ColorTier::TrueColor)
-                .unwrap()
-        );
+        assert!(queue_frame(&mut output, &frame, None, &theme, ColorTier::TrueColor).unwrap());
         let emitted = String::from_utf8(output).unwrap();
         assert!(emitted.starts_with("\x1b[?2026h\x1b[?25l\x1b[2J"));
         assert!(emitted.ends_with("\x1b[2;3H\x1b[6 q\x1b[?25h\x1b[?2026l"));
@@ -1464,7 +1691,7 @@ mod tests {
         // An unchanged frame must not move/show the cursor or restart its blink/trail.
         let mut output = Vec::new();
         assert!(
-            !crate::terminal::queue_frame(
+            !queue_frame(
                 &mut output,
                 &frame,
                 Some(&frame),
@@ -1478,7 +1705,7 @@ mod tests {
         // A background/status-only update keeps the real cursor in place.
         let previous = frame.clone();
         frame.grid.put_text(0, 3, "update", Style::Default);
-        crate::terminal::queue_frame(
+        queue_frame(
             &mut output,
             &frame,
             Some(&previous),
@@ -1495,7 +1722,7 @@ mod tests {
         let previous = frame.clone();
         frame.cursor = Some((3, 2, SetCursorStyle::SteadyBar));
         let mut output = Vec::new();
-        crate::terminal::queue_frame(
+        queue_frame(
             &mut output,
             &frame,
             Some(&previous),
@@ -1509,7 +1736,7 @@ mod tests {
         let previous = frame.clone();
         frame.cursor = None;
         let mut output = Vec::new();
-        crate::terminal::queue_frame(
+        queue_frame(
             &mut output,
             &frame,
             Some(&previous),
@@ -1525,7 +1752,7 @@ mod tests {
         // Invalidated/resize frames still clear and redraw under the same protection.
         frame.grid = CellGrid::new(8, 3);
         let mut output = Vec::new();
-        crate::terminal::queue_frame(
+        queue_frame(
             &mut output,
             &frame,
             Some(&previous),
@@ -1866,6 +2093,7 @@ mod tests {
         for enabled in [false, true] {
             let options = crate::terminal::TerminalOptions {
                 color_mode: crate::config::ColorMode::Ansi16,
+                media: Default::default(),
                 alternate_screen: enabled,
                 bracketed_paste: enabled,
                 focus_events: enabled,

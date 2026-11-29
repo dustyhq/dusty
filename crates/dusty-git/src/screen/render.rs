@@ -993,6 +993,7 @@ mod tests {
                 for focus in 0..3 {
                     form.selected = focus;
                     let mut frame = Frame {
+                        graphics: Vec::new(),
                         grid: CellGrid::new(width, height),
                         cursor: None,
                     };
@@ -1090,6 +1091,7 @@ mod tests {
             for selected in [0, 20, 39] {
                 let mut form = changed_file_form(paths.clone(), selected);
                 let mut frame = Frame {
+                    graphics: Vec::new(),
                     grid: CellGrid::new(width, height),
                     cursor: None,
                 };
@@ -1122,6 +1124,7 @@ mod tests {
             }
             let form = changed_file_form(vec!["dir/line\nbreak\t界.rs".into()], 0);
             let mut frame = Frame {
+                graphics: Vec::new(),
                 grid: CellGrid::new(width, height),
                 cursor: None,
             };
@@ -1136,6 +1139,7 @@ mod tests {
         let mut other = changed_file_form(vec!["one.rs".into()], 0);
         other.action = super::super::FormAction::Commit;
         let mut frame = Frame {
+            graphics: Vec::new(),
             grid: CellGrid::new(100, 30),
             cursor: None,
         };
@@ -1147,6 +1151,7 @@ mod tests {
         for (width, height) in [(64, 20), (100, 30), (190, 48)] {
             for page in [1, 2] {
                 let mut frame = Frame {
+                    graphics: Vec::new(),
                     grid: CellGrid::new(width, height),
                     cursor: None,
                 };

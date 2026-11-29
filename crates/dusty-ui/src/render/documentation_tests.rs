@@ -63,6 +63,7 @@ fn completion_footer_uses_its_scroll_keys_and_keeps_the_range_visible() {
     let config = crate::config::load_bundled_config().config;
     for width in [40, 80, 160] {
         let mut frame = crate::grid::Frame {
+            graphics: Vec::new(),
             grid: crate::CellGrid::new(width, 24),
             cursor: Some((0, 0, crossterm::cursor::SetCursorStyle::SteadyBar)),
         };
@@ -131,6 +132,7 @@ fn documentation_and_key_hints_stay_inside_an_offset_workspace() {
     };
     for cursor_y in [12, 16, 22] {
         let mut frame = crate::grid::Frame {
+            graphics: Vec::new(),
             grid: CellGrid::new(80, 24),
             cursor: Some((10, cursor_y, crossterm::cursor::SetCursorStyle::SteadyBar)),
         };
@@ -302,6 +304,7 @@ fn documentation_scroll_reaches_the_tail_of_a_single_wrapped_line() {
     let total = crate::render::documentation::documentation_display_rows(&popup, &config, 80);
     assert!(total > 20);
     let mut frame = crate::grid::Frame {
+        graphics: Vec::new(),
         grid: crate::CellGrid::new(80, 40),
         cursor: Some((0, 0, crossterm::cursor::SetCursorStyle::SteadyBar)),
     };
@@ -346,6 +349,7 @@ fn documentation_popup_clamps_scroll_after_widening() {
         scroll: 0,
     };
     let mut frame = crate::grid::Frame {
+        graphics: Vec::new(),
         grid: crate::CellGrid::new(16, 24),
         cursor: None,
     };
@@ -365,6 +369,7 @@ fn documentation_popup_clamps_scroll_after_widening() {
     popup.scroll = total - visible;
     assert!(popup.scroll > 0);
     let mut frame = crate::grid::Frame {
+        graphics: Vec::new(),
         grid: crate::CellGrid::new(80, 24),
         cursor: None,
     };
@@ -401,6 +406,7 @@ fn documentation_popup_wraps_visible_replacements_and_keeps_wide_borders_inside(
         scroll: 0,
     };
     let mut frame = crate::grid::Frame {
+        graphics: Vec::new(),
         grid: crate::CellGrid::new_with_policy(30, 24, "�", "◌", true),
         cursor: Some((0, 0, crossterm::cursor::SetCursorStyle::SteadyBar)),
     };

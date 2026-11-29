@@ -211,6 +211,7 @@ pub(super) fn top_bar(app: &GitScreen, grid: &mut CellGrid, width: u16) {
 
 pub(super) fn size_warning(width: u16, height: u16, text: &str) -> Frame {
     let mut frame = Frame {
+        graphics: Vec::new(),
         grid: CellGrid::new(width, height),
         cursor: None,
     };
@@ -244,6 +245,7 @@ pub(super) fn frame(app: &mut GitScreen, width: u16, height: u16) -> Frame {
         );
     }
     let mut frame = Frame {
+        graphics: Vec::new(),
         grid: CellGrid::new(width, height),
         cursor: None,
     };

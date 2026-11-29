@@ -3,6 +3,7 @@
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+use crate::graphics::{ImageId, Placement};
 use crate::pty_screen::PtyStyle;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -143,6 +144,8 @@ pub enum LogoPixel {
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Style {
+    /// A cell reserved for a terminal picture.
+    Image(ImageId),
     /// A Dusty Git cell: a semantic role on a semantic surface.
     Git {
         role: GitRole,
@@ -606,6 +609,8 @@ pub const ZERO_WIDTH_REPLACEMENT: &str = "◌";
 
 #[derive(Clone, Debug)]
 pub struct Frame {
+    /// Pictures referenced by the image cells in the grid.
+    pub graphics: Vec<Placement>,
     pub grid: CellGrid,
     pub cursor: Option<(u16, u16, SetCursorStyle)>,
 }

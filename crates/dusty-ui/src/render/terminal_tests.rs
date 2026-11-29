@@ -248,6 +248,7 @@ fn terminal_tabs_keep_the_active_title_visible_and_hit_targets_match_borders() {
                 terminal.id = active;
                 let frame = crate::render::terminal::dock_terminal_panel(
                     crate::grid::Frame {
+                        graphics: Vec::new(),
                         grid: crate::CellGrid::new(80, 8),
                         cursor: None,
                     },
@@ -315,6 +316,7 @@ fn terminal_tabs_keep_the_active_title_visible_and_hit_targets_match_borders() {
         };
         let frame = crate::render::terminal::dock_terminal_panel(
             crate::grid::Frame {
+                graphics: Vec::new(),
                 grid: crate::CellGrid::new(width, 8),
                 cursor: None,
             },
@@ -412,6 +414,7 @@ fn exited_terminal_keeps_tabs_clickable_and_the_last_output_line_visible() {
         let render = |terminal: &TerminalPanelState| {
             dock_terminal_panel(
                 crate::grid::Frame {
+                    graphics: Vec::new(),
                     grid: crate::CellGrid::new(100, 30),
                     cursor: None,
                 },
@@ -653,6 +656,7 @@ fn terminal_wide_cells_are_clipped_to_the_window_during_resize() {
         requested_height: 3,
     };
     let mut workspace = crate::grid::Frame {
+        graphics: Vec::new(),
         grid: crate::CellGrid::new(80, 5),
         cursor: None,
     };

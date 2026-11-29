@@ -293,6 +293,7 @@ pub(super) fn list_width(width: u16, mode: Mode, page: usize) -> u16 {
 
 pub(in crate::screen) fn frame(app: &mut GitScreen, width: u16, height: u16) -> Frame {
     let mut frame = Frame {
+        graphics: Vec::new(),
         grid: CellGrid::new(width, height),
         cursor: None,
     };
@@ -3073,6 +3074,7 @@ mod tests {
         let paint = |ws: &mut Workspace, layout_mode| {
             let rect = Rect::new(0, 0, 76, 23);
             let mut frame = Frame {
+                graphics: Vec::new(),
                 grid: CellGrid::new(rect.w, rect.h),
                 cursor: None,
             };

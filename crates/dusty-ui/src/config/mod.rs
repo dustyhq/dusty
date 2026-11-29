@@ -53,6 +53,7 @@ use serde::Deserialize;
 
 use serde::Serialize;
 mod settings;
+pub use crate::graphics::{BlocksMode, GraphicsMode, MediaConfig};
 pub use settings::AgentConnection;
 pub use settings::AgentPlacement;
 pub use settings::AgentProfileConfig;
@@ -150,6 +151,8 @@ pub struct Config {
     pub tasks: BTreeMap<String, TaskConfig>,
     pub syntax: SyntaxConfig,
     pub terminals: TerminalsConfig,
+    #[serde(default)]
+    pub media: MediaConfig,
     #[serde(default)]
     pub agents: AgentsConfig,
     #[serde(default)]

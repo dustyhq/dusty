@@ -3,6 +3,7 @@
 #[test]
 fn retained_plugin_surface_rows_are_strictly_clipped_to_the_projected_window() {
     let mut frame = crate::grid::Frame {
+        graphics: Vec::new(),
         grid: crate::CellGrid::new(12, 5),
         cursor: None,
     };

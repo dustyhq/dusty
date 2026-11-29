@@ -149,7 +149,11 @@ pub(super) fn render_dashboard(
             &configured.resize_message,
             Style::Accent,
         );
-        return Frame { grid, cursor: None };
+        return Frame {
+            graphics: Vec::new(),
+            grid,
+            cursor: None,
+        };
     }
     let layout = DashboardLayout::new(root, ui, configured, editor_config, width, height);
     let mut screen = Screen {
@@ -185,6 +189,7 @@ pub(super) fn render_dashboard(
         .cursor
         .map(|(x, y)| (x, y, cursor_style(editor_config.ui.cursor.normal)));
     Frame {
+        graphics: Vec::new(),
         grid: screen.grid,
         cursor,
     }

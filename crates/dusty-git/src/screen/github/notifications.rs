@@ -1237,6 +1237,7 @@ fn sign_in_notice_suffix() -> String {
 /// The Notifications page: top bar, sidebar, list and footer.
 pub(in crate::screen) fn frame(app: &mut GitScreen, width: u16, height: u16) -> Frame {
     let mut frame = Frame {
+        graphics: Vec::new(),
         grid: CellGrid::new(width, height),
         cursor: None,
     };

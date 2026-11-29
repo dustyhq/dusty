@@ -225,7 +225,11 @@ pub(super) fn render_agent_panel(
     // The last row is left for the status line the caller draws there.
     let height = height - u16::from(status_row);
     if width < 8 || height < 6 {
-        return Frame { grid, cursor: None };
+        return Frame {
+            graphics: Vec::new(),
+            grid,
+            cursor: None,
+        };
     }
     render_content_tab_line(&mut grid, &panel.tabs, config, 0);
 
@@ -399,7 +403,11 @@ pub(super) fn render_agent_panel(
         };
         (1 + column, input_top + row, shape)
     });
-    Frame { grid, cursor }
+    Frame {
+        graphics: Vec::new(),
+        grid,
+        cursor,
+    }
 }
 
 /// "model · mode · thinking" in `room` columns: a long model name is shortened first, so the
@@ -556,6 +564,7 @@ mod tests {
         panel.input = "draft".to_owned();
         panel.cursor = panel.input.len();
         let mut frame = Frame {
+            graphics: Vec::new(),
             grid: CellGrid::new_with_policy(
                 80,
                 24,

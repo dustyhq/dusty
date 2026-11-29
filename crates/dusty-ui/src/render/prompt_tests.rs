@@ -37,6 +37,7 @@ fn prompt_help_grows_or_wraps_without_losing_the_instruction_or_input() {
             prompt.cursor = prompt.input.len();
             let geometry = crate::prompt_geometry_for_state(width, 24, &loaded.config, &prompt);
             let mut frame = crate::grid::Frame {
+                graphics: Vec::new(),
                 grid: crate::CellGrid::new(width, 24),
                 cursor: None,
             };
@@ -81,6 +82,7 @@ fn prompt_help_wraps_unicode_multiline_and_long_paths() {
     prompt.help = Some(message.clone());
     let geometry = crate::prompt_geometry_for_state(30, 60, &loaded.config, &prompt);
     let mut frame = crate::grid::Frame {
+        graphics: Vec::new(),
         grid: crate::CellGrid::new(30, 60),
         cursor: None,
     };
@@ -130,6 +132,7 @@ fn prompt_help_reports_when_the_terminal_cannot_fit_the_message() {
     let mut prompt = PromptState::new(PromptKind::GitReset);
     prompt.help = Some("a long instruction ".repeat(20));
     let mut frame = crate::grid::Frame {
+        graphics: Vec::new(),
         grid: crate::CellGrid::new(40, 5),
         cursor: None,
     };
@@ -270,6 +273,7 @@ fn command_completion_details_share_the_row_background_and_selection() {
         for selected in [None, Some(0)] {
             prompt.selected_completion = selected;
             let mut frame = crate::grid::Frame {
+                graphics: Vec::new(),
                 grid: crate::CellGrid::new(width, height),
                 cursor: None,
             };

@@ -302,6 +302,7 @@ fn render_tree(rows: &[ExplorerUiRow], panel_width: u16, ambiguous: AmbiguousWid
     // Include the dock separator and one untouched cell beyond it.
     let width = panel_width + 2;
     let mut frame = Frame {
+        graphics: Vec::new(),
         grid: crate::CellGrid::new_with_policy(
             width,
             height,

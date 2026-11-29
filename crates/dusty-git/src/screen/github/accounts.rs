@@ -522,6 +522,7 @@ mod tests {
         workspace.accounts.open = true;
         let (width, height) = (53, 28);
         let mut frame = crate::ui::Frame {
+            graphics: Vec::new(),
             grid: crate::ui::CellGrid::new(width, height),
             cursor: None,
         };

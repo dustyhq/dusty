@@ -553,6 +553,7 @@ mod tests {
         for (width, height) in [(160, 45), (100, 30), (80, 24)] {
             for selected in DebugPane::ALL {
                 let mut frame = crate::grid::Frame {
+                    graphics: Vec::new(),
                     grid: crate::CellGrid::new(width, height),
                     cursor: None,
                 };
@@ -593,6 +594,7 @@ mod tests {
     #[test]
     fn narrow_console_shows_the_newest_output() {
         let mut frame = crate::grid::Frame {
+            graphics: Vec::new(),
             grid: crate::CellGrid::new(80, 24),
             cursor: None,
         };

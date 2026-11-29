@@ -848,6 +848,7 @@ mod tests {
         let config = crate::config::load_bundled_config().config;
         for (width, height) in [(40, 8), (20, 15), (20, 1), (0, 0)] {
             let mut frame = Frame {
+                graphics: Vec::new(),
                 grid: crate::CellGrid::new(width, height),
                 cursor: Some((0, 0, cursor_style(PROMPT_CURSOR))),
             };
@@ -880,6 +881,7 @@ mod tests {
             ..Default::default()
         };
         let mut frame = Frame {
+            graphics: Vec::new(),
             grid: crate::CellGrid::new(40, 15),
             cursor: None,
         };
@@ -931,6 +933,7 @@ mod tests {
                     ..Default::default()
                 };
                 let mut frame = Frame {
+                    graphics: Vec::new(),
                     grid: crate::CellGrid::new_with_policy(60, 30, "�", "◌", wide),
                     cursor: None,
                 };
@@ -975,6 +978,7 @@ mod tests {
         for section in [0, 8, 10, 0] {
             page.selected = section * 2 + 1;
             let mut frame = Frame {
+                graphics: Vec::new(),
                 grid: crate::CellGrid::new(100, 15),
                 cursor: None,
             };

@@ -1169,6 +1169,7 @@ mod history_tests {
         assert_eq!(app.commit.as_ref().unwrap().id, target_id);
         let rect = Rect::new(0, 0, 42, 10);
         let mut frame = Frame {
+            graphics: Vec::new(),
             grid: CellGrid::new(rect.w, rect.h),
             cursor: None,
         };

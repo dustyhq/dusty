@@ -505,7 +505,11 @@ pub(super) fn dock_terminal_panel(
     } else {
         workspace.cursor
     };
-    Frame { grid, cursor }
+    Frame {
+        graphics: Vec::new(),
+        grid,
+        cursor,
+    }
 }
 
 pub fn render_key_hints(

@@ -238,7 +238,11 @@ pub(super) fn render_editor_view(
         config.editor.ambiguous_width == AmbiguousWidth::Wide,
     );
     let Some(view) = state.views.get(view_id) else {
-        return Frame { grid, cursor: None };
+        return Frame {
+            graphics: Vec::new(),
+            grid,
+            cursor: None,
+        };
     };
     let buffer = &state.buffers[view.buffer];
     let body_height = height
@@ -1246,7 +1250,11 @@ pub(super) fn render_editor_view(
         };
         (x, y, cursor_style(configured))
     });
-    Frame { grid, cursor }
+    Frame {
+        graphics: Vec::new(),
+        grid,
+        cursor,
+    }
 }
 
 /// Draw the operation bar. At narrow widths the blockers are dropped and then the phase is

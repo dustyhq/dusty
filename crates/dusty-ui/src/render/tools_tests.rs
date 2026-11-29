@@ -54,6 +54,7 @@ fn tool_menu_title_and_wide_categories_stay_inside_the_modal() {
     let mut menu = tool_menu_for_render();
     menu.query = "q".repeat(200);
     let mut frame = crate::grid::Frame {
+        graphics: Vec::new(),
         grid: crate::CellGrid::new_with_policy(100, 30, "�", "◌", true),
         cursor: None,
     };
@@ -84,6 +85,7 @@ fn tool_menu_explains_empty_filters_and_keeps_long_progress_inside_its_box() {
         menu.rows.clear();
         menu.query = "no-such-tool".into();
         let mut frame = crate::grid::Frame {
+            graphics: Vec::new(),
             grid: crate::CellGrid::new(width, height),
             cursor: None,
         };
@@ -100,6 +102,7 @@ fn tool_menu_explains_empty_filters_and_keeps_long_progress_inside_its_box() {
             "installing (downloading 123456789 / 987654321 bytes, verifying checksum)".into();
         menu.rows[0].name = "A language server with a very long display name".repeat(3);
         let mut frame = crate::grid::Frame {
+            graphics: Vec::new(),
             grid: crate::CellGrid::new(width, height),
             cursor: None,
         };
@@ -130,6 +133,7 @@ fn tool_menu_failed_probe_offers_start_instead_of_stop_and_restart() {
     for can_start in [true, false] {
         menu.rows[0].can_start = can_start;
         let mut frame = crate::grid::Frame {
+            graphics: Vec::new(),
             grid: crate::CellGrid::new(120, 40),
             cursor: None,
         };
@@ -152,6 +156,7 @@ fn tool_menu_failed_probe_offers_start_instead_of_stop_and_restart() {
     for state in ["running", "running ×2", "starting", "restarting"] {
         menu.rows[0].session_state = state.into();
         let mut frame = crate::grid::Frame {
+            graphics: Vec::new(),
             grid: crate::CellGrid::new(120, 40),
             cursor: None,
         };
@@ -185,6 +190,7 @@ fn project_group_headers_keep_selected_tools_visible_across_the_boundary() {
         for selected in 0..menu.rows.len() {
             menu.selected = selected;
             let mut frame = crate::grid::Frame {
+                graphics: Vec::new(),
                 grid: crate::CellGrid::new(width, height),
                 cursor: None,
             };
@@ -238,6 +244,7 @@ fn runtime_picker_keeps_selection_visible_when_navigation_used_a_taller_screen()
         }),
     };
     let mut frame = crate::grid::Frame {
+        graphics: Vec::new(),
         grid: crate::CellGrid::new(80, 24),
         cursor: None,
     };
@@ -245,6 +252,7 @@ fn runtime_picker_keeps_selection_visible_when_navigation_used_a_taller_screen()
     assert!((0..24).any(|y| frame.grid.row_text(y).contains("VERSION5")));
     for height in 6..=10 {
         let mut frame = crate::grid::Frame {
+            graphics: Vec::new(),
             grid: crate::CellGrid::new(80, height),
             cursor: None,
         };

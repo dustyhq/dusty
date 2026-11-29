@@ -500,6 +500,7 @@ fn floating_editor_uses_its_whole_body_below_the_screen_statusline() {
     let ui = ui_with_editor_layout(&state);
     let binding = ui.editor_window_layout.as_ref().unwrap().bindings[0];
     let mut frame = crate::grid::Frame {
+        graphics: Vec::new(),
         grid: crate::CellGrid::new(40, 10),
         cursor: None,
     };

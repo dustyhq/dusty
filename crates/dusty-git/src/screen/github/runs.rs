@@ -3971,6 +3971,7 @@ fn clip(spans: Vec<Span>, cells: u16) -> Vec<Span> {
 
 pub(in crate::screen) fn frame(app: &mut GitScreen, width: u16, height: u16) -> Frame {
     let mut frame = Frame {
+        graphics: Vec::new(),
         grid: CellGrid::new(width, height),
         cursor: None,
     };
@@ -5654,6 +5655,7 @@ mod tests {
         // Painted where the runs list would be: the words, never the raw status line.
         let text = |ws: &mut Workspace| {
             let mut frame = Frame {
+                graphics: Vec::new(),
                 grid: CellGrid::new(190, 40),
                 cursor: None,
             };

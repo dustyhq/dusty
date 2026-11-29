@@ -58,6 +58,7 @@ fn the_debug_arrangement_is_coordinated_and_the_source_is_never_squeezed_out() {
 
     // And the panels are DRAWN in the regions the arrangement reserved, not over the source.
     let mut frame = crate::grid::Frame {
+        graphics: Vec::new(),
         grid: crate::CellGrid::new(120, 40),
         cursor: None,
     };
@@ -95,6 +96,7 @@ fn the_debug_arrangement_is_coordinated_and_the_source_is_never_squeezed_out() {
     assert!(narrow.source.width >= DEBUG_SOURCE_MIN_WIDTH);
     let strip = narrow.console.expect("one selectable inspector remains");
     let mut frame = crate::grid::Frame {
+        graphics: Vec::new(),
         grid: crate::CellGrid::new(60, 24),
         cursor: None,
     };

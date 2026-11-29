@@ -250,6 +250,7 @@ use crate::render::DocumentationSection;
 fn indented_completion_keeps_room_for_documentation() {
     for width in [60, 80, 100, 160] {
         let mut frame = crate::grid::Frame {
+            graphics: Vec::new(),
             grid: crate::CellGrid::new(width, 24),
             cursor: Some((12, 20, crossterm::cursor::SetCursorStyle::SteadyBar)),
         };
@@ -283,6 +284,7 @@ fn indented_completion_keeps_room_for_documentation() {
 #[test]
 fn long_completion_labels_end_in_an_ellipsis_inside_the_menu() {
     let mut frame = crate::grid::Frame {
+        graphics: Vec::new(),
         grid: crate::CellGrid::new(80, 24),
         cursor: Some((10, 4, crossterm::cursor::SetCursorStyle::SteadyBar)),
     };
@@ -323,6 +325,7 @@ fn long_completion_labels_end_in_an_ellipsis_inside_the_menu() {
 #[test]
 fn completion_height_fits_on_one_side_of_the_cursor() {
     let mut frame = crate::grid::Frame {
+        graphics: Vec::new(),
         grid: crate::CellGrid::new(40, 10),
         cursor: Some((3, 5, crossterm::cursor::SetCursorStyle::SteadyBar)),
     };
@@ -375,6 +378,7 @@ fn completion_documentation_reports_final_wrapping_and_suppresses_cursor_overlap
         scroll: usize::MAX,
     };
     let mut frame = crate::grid::Frame {
+        graphics: Vec::new(),
         grid: crate::CellGrid::new(80, 24),
         cursor: Some((21, 20, crossterm::cursor::SetCursorStyle::SteadyBar)),
     };
@@ -411,6 +415,7 @@ fn completion_documentation_reports_final_wrapping_and_suppresses_cursor_overlap
     );
 
     let mut frame = crate::grid::Frame {
+        graphics: Vec::new(),
         grid: crate::CellGrid::new(80, 3),
         cursor: Some((21, 2, crossterm::cursor::SetCursorStyle::SteadyBar)),
     };

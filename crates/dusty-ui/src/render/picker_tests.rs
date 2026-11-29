@@ -100,6 +100,7 @@ fn picker_sources_share_a_right_column_and_do_not_overwrite_labels_or_borders() 
                 preview: None,
             };
             let mut frame = Frame {
+                graphics: Vec::new(),
                 grid: CellGrid::new(72, 12),
                 cursor: None,
             };
@@ -197,6 +198,7 @@ fn picker_preview_highlighting_is_prepared_before_paint_and_replaced_with_its_te
         height: 24,
     };
     let mut frame = crate::grid::Frame {
+        graphics: Vec::new(),
         grid: crate::CellGrid::new(100, 24),
         cursor: None,
     };
@@ -326,6 +328,7 @@ fn grep_keeps_code_and_location_readable_and_centres_the_preview() {
         let geometry =
             crate::render::picker::picker_content_geometry(&picker, &config, rect).unwrap();
         let mut frame = Frame {
+            graphics: Vec::new(),
             grid: crate::CellGrid::new(width, height),
             cursor: None,
         };
@@ -357,6 +360,7 @@ fn grep_keeps_code_and_location_readable_and_centres_the_preview() {
         let mut files = picker.clone();
         files.surface = PickerSurfaceKind::Files;
         let mut frame = Frame {
+            graphics: Vec::new(),
             grid: crate::CellGrid::new(width, height),
             cursor: None,
         };
@@ -409,6 +413,7 @@ fn files_keep_deep_filenames_and_preview_titles_at_every_qa_size() {
         let geometry =
             crate::render::picker::picker_content_geometry(&picker, &config, rect).unwrap();
         let mut frame = Frame {
+            graphics: Vec::new(),
             grid: CellGrid::new(width, height),
             cursor: None,
         };
@@ -453,6 +458,7 @@ fn changed_files_keep_the_filename_before_the_unsaved_badge_in_narrow_lists() {
     ];
     for width in [140, 88, 70] {
         let mut frame = crate::Frame {
+            graphics: Vec::new(),
             grid: crate::CellGrid::new(width, 18),
             cursor: None,
         };
@@ -527,6 +533,7 @@ fn empty_pickers_explain_loading_search_and_no_results() {
         picker.loading = loading;
         picker.loading_hint = loading_hint;
         let mut frame = crate::Frame {
+            graphics: Vec::new(),
             grid: crate::CellGrid::new(80, 24),
             cursor: None,
         };
@@ -571,6 +578,7 @@ fn picker_queries_emphasise_fuzzy_words_and_literal_grep_without_touching_border
         ("absent", "src/main.rs", false, ""),
     ] {
         let mut frame = Frame {
+            graphics: Vec::new(),
             grid: CellGrid::new(32, 1),
             cursor: None,
         };

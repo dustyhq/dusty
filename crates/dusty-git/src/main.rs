@@ -79,6 +79,7 @@ fn run(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn std::error::Error>> 
     };
     let options = TerminalOptions {
         color_mode: config.config.ui.color_mode,
+        media: config.config.media,
         alternate_screen: true,
         bracketed_paste: true,
         focus_events: true,

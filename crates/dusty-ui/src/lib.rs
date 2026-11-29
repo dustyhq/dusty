@@ -12,6 +12,7 @@ pub mod syntax;
 
 mod diff;
 pub mod geometry;
+pub mod graphics;
 mod grid;
 pub mod markdown;
 mod pty_screen;

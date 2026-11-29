@@ -2228,6 +2228,7 @@ pub fn render_with_documentation_geometry(
     let compositor = active_compositor(state, ui, width, height);
     if compositor.is_none() {
         let mut frame = Frame {
+            graphics: Vec::new(),
             grid: CellGrid::new_with_policy(
                 width,
                 height,
@@ -2296,6 +2297,7 @@ pub fn render_with_documentation_geometry(
     let content_height = content_bounds.map_or(workspace_height, |bounds| bounds.height);
     let content = if dashboard_floating && (ui.dashboard || state.active_view().is_none()) {
         Frame {
+            graphics: Vec::new(),
             grid: CellGrid::new_with_policy(
                 content_width,
                 content_height,

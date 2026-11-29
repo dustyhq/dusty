@@ -1671,6 +1671,7 @@ pub(super) const BANNER_ROWS: u16 = 3;
 /// and its footer, as the Git page lays it out.
 pub(super) fn with_banner(inner: Frame, banner: Banner, width: u16, height: u16) -> Frame {
     let mut frame = Frame {
+        graphics: Vec::new(),
         grid: CellGrid::new(width, height),
         cursor: None,
     };
@@ -2162,6 +2163,7 @@ mod coverage {
             let instruction = keyed(lesson.instruction, github::keymap::Keys::default());
             let frame = with_banner(
                 Frame {
+                    graphics: Vec::new(),
                     grid: CellGrid::new(width, height - BANNER_ROWS),
                     cursor: None,
                 },

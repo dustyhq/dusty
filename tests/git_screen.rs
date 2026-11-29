@@ -793,6 +793,7 @@ fn floating_is_default_and_fullscreen_is_a_persisted_setting() {
     let (rect, foreground) = screen.window_frame(160, 60, &config);
     assert_eq!((rect.x, rect.y, rect.width, rect.height), (12, 4, 136, 51));
     let mut background = Frame {
+        graphics: Vec::new(),
         grid: CellGrid::new(160, 60),
         cursor: None,
     };

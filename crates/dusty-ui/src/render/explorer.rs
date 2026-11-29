@@ -85,7 +85,11 @@ pub(super) fn place_workspace_frame(
             shape,
         ))
     });
-    Frame { grid, cursor }
+    Frame {
+        graphics: Vec::new(),
+        grid,
+        cursor,
+    }
 }
 
 pub(super) fn render_explorer_window(
@@ -674,6 +678,7 @@ mod tests {
         config.editor.ambiguous_width = ambiguous;
         config.ui.explorer.icon_mode = crate::config::ExplorerIconMode::Unicode;
         let mut frame = Frame {
+            graphics: Vec::new(),
             grid: CellGrid::new_with_policy(
                 29,
                 8,

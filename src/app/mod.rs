@@ -349,6 +349,7 @@ pub fn run_interactive(
     let mut terminal = TerminalSession::enter(
         TerminalOptions {
             color_mode: terminal_ui.color_mode,
+            media: application.configuration.settings().media,
             alternate_screen: true,
             bracketed_paste: true,
             focus_events: true,
@@ -443,6 +444,7 @@ pub fn run_interactive(
         }
         terminal.set_mouse(application.configuration.settings().ui.mouse)?;
         terminal.set_color_mode(application.configuration.settings().ui.color_mode);
+        terminal.set_media(application.configuration.settings().media);
         terminal.set_theme(application.configuration.theme());
         application
             .health

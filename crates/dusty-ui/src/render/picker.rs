@@ -1121,6 +1121,7 @@ mod tests {
     fn emphasized_diff_stops_at_a_wide_grapheme_that_cannot_fit() {
         let config = crate::config::load_bundled_config().config;
         let mut frame = Frame {
+            graphics: Vec::new(),
             grid: CellGrid::new(4, 1),
             cursor: None,
         };

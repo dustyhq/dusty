@@ -1649,6 +1649,7 @@ mod tests {
             (9, ""),
         ] {
             let mut frame = Frame {
+                graphics: Vec::new(),
                 grid: crate::ui::CellGrid::new(room + 1, 1),
                 cursor: None,
             };

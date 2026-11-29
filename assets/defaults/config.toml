@@ -393,6 +393,14 @@ close_on_exit = true
 # as tabs of their own. The Claude, Codex and pi adapters can be installed from the tool manager
 # (`<leader>cm`, Agent); OpenCode and Antigravity speak ACP themselves. `options` picks a model,
 # mode or thinking level at start, e.g. `options = { model = "…", thought_level = "high" }`.
+[media]
+# How to show pictures: auto picks the best your terminal supports.
+# Use blocks for colored text, or choose kitty, sixel, or iterm directly.
+graphics = "auto"
+# Text blocks used when pictures cannot be shown directly: half, quadrant, or sextant.
+# Sextant shows more detail but requires a font with those characters.
+blocks = "quadrant"
+
 [agents]
 default = "claude"
 # "acp" talks to the agent in Dusty's agent panel; "terminal" runs its own program (`cli`) in a

@@ -52,6 +52,8 @@ title = "Appearance"
 settings = [
   { key = "ui.theme", title = "Color Theme", about = "The colour theme. Pick one to preview it live." },
   { key = "ui.color_mode", about = "How many colours the terminal shows; auto asks the terminal.", choices = ["auto", "true_color", "ansi256", "ansi16"] },
+  { key = "media.graphics", about = "How pictures are shown. Auto picks the best option your terminal supports.", choices = ["auto", "kitty", "sixel", "iterm", "blocks"] },
+  { key = "media.blocks", about = "Which text blocks to use when the terminal cannot show pictures directly.", choices = ["half", "quadrant", "sextant"] },
   { key = "ui.cursor.normal", title = "Cursor: Normal Mode", about = "Cursor shape in Normal mode.", choices = ["block", "bar", "underline", "blinking_block", "blinking_bar", "blinking_underline", "default"] },
   { key = "ui.cursor.insert", title = "Cursor: Insert Mode", about = "Cursor shape in Insert mode.", choices = ["bar", "block", "underline", "blinking_bar", "blinking_block", "blinking_underline", "default"] },
   { key = "ui.key_hints.enabled", title = "Key Hints", about = "Show the keys that can follow, like which-key, when you pause in a key sequence." },
