@@ -312,6 +312,7 @@ impl Persistence {
             path,
             result,
             recovery_base,
+            prepared,
             ..
         } = event
         else {
@@ -341,7 +342,12 @@ impl Persistence {
         let restore = self.restore.as_mut().expect("checked restore source");
         let text = match result {
             Ok(bytes) => {
-                match crate::app::media::OpenedFile::from_bytes(&path, &bytes, recovery_base) {
+                match crate::app::media::OpenedFile::from_bytes(
+                    &path,
+                    &bytes,
+                    prepared,
+                    recovery_base,
+                ) {
                     Ok(crate::app::media::OpenedFile::Text(text)) => Some(text),
                     Ok(crate::app::media::OpenedFile::Media(kind, bytes)) => {
                         restore.media.insert(path.clone(), (kind, bytes));
@@ -567,6 +573,7 @@ impl Persistence {
         windows: &Windows,
         rules: Vec<PersistedWindowRule>,
         virtual_sources: &[(crate::editor::BufferId, String, String, String)],
+        scroll_anchor: impl Fn(crate::windows::WorkspaceTabId, crate::editor::ViewId) -> Option<usize>,
     ) -> Result<Option<PersistedSession>, String> {
         let roots = workspace
             .roots()
@@ -582,7 +589,9 @@ impl Persistence {
                 continue;
             };
             let focused = state.tab_focused_window(id);
-            let Some(layout) = capture_persisted_layout(state, &root, &roots) else {
+            let Some(layout) =
+                capture_layout(state, &root, &roots, &|view| scroll_anchor(id, view))
+            else {
                 continue;
             };
             if Some(id) == state.active_tab() {
@@ -821,14 +830,25 @@ fn collect_persisted_panes(layout: &PersistedLayout, panes: &mut Vec<PersistedPa
     }
 }
 
+#[cfg(test)]
 pub(in crate::app) fn capture_persisted_layout(
     state: &EditorState,
     layout: &crate::windows::TiledLayoutNode,
     roots: &[PathBuf],
 ) -> Option<PersistedLayout> {
+    capture_layout(state, layout, roots, &|_| None)
+}
+
+fn capture_layout(
+    state: &EditorState,
+    layout: &crate::windows::TiledLayoutNode,
+    roots: &[PathBuf],
+    scroll_anchor: &impl Fn(crate::editor::ViewId) -> Option<usize>,
+) -> Option<PersistedLayout> {
     match layout {
         crate::windows::TiledLayoutNode::Window(pane) => {
-            let view = state.views.get(state.window_view(*pane)?)?;
+            let view_id = state.window_view(*pane)?;
+            let view = state.views.get(view_id)?;
             let buffer = state.buffers.get(view.buffer)?;
             if buffer.dirty {
                 return None;
@@ -846,6 +866,10 @@ pub(in crate::app) fn capture_persisted_layout(
                         .map_or(view.cursor, |selection| selection.anchor)
                         .get(),
                     scroll_line: view.scroll_line,
+                    scroll_wrap_byte: view
+                        .restored_wrap_byte
+                        .map(|byte| byte.get())
+                        .or_else(|| scroll_anchor(view_id)),
                     scroll_column: view.scroll_column,
                 },
             })
@@ -856,8 +880,8 @@ pub(in crate::app) fn capture_persisted_layout(
             first,
             second,
         } => {
-            let first = capture_persisted_layout(state, first, roots);
-            let second = capture_persisted_layout(state, second, roots);
+            let first = capture_layout(state, first, roots, scroll_anchor);
+            let second = capture_layout(state, second, roots, scroll_anchor);
             match (first, second) {
                 (Some(first), Some(second)) => Some(PersistedLayout::Split {
                     axis: match axis {

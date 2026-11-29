@@ -69,6 +69,7 @@ fn load_headless_startup(
                     path,
                     result,
                     recovery_base,
+                    ..
                 }) if id == request => {
                     break (path, result?, recovery_base);
                 }

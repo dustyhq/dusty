@@ -1696,10 +1696,9 @@ impl App {
                 self.show_error(error);
                 return;
             }
-            let opened = match result
-                .map_err(|e| e.to_string())
-                .and_then(|bytes| crate::app::media::OpenedFile::from_bytes(&path, &bytes, None))
-            {
+            let opened = match result.map_err(|e| e.to_string()).and_then(|bytes| {
+                crate::app::media::OpenedFile::from_bytes(&path, &bytes, None, None)
+            }) {
                 Ok(opened) => opened,
                 Err(error) => {
                     self.show_error(error);

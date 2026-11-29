@@ -1351,6 +1351,7 @@ impl App {
                     self.window_session.project(projection);
                 }
                 self.project_window_geometry();
+                self.restore_wrap_positions();
                 self.sync_explorer_ui();
                 self.sync_plugin_window_ui();
             }

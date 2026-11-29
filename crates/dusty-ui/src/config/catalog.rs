@@ -235,7 +235,7 @@ impl UserFile {
         };
         let (source, expectation) = match std::fs::read_to_string(&path) {
             Ok(source) => {
-                let expectation = crate::files::WriteExpectation::Exact(source.as_bytes().to_vec());
+                let expectation = crate::files::WriteExpectation::Exact(source.as_bytes().into());
                 (source, expectation)
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {

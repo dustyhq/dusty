@@ -1164,38 +1164,58 @@ impl EditorDraft {
         path: std::path::PathBuf,
         snapshot: (std::sync::Arc<str>, crate::editor::text::FileFormat),
     ) -> bool {
-        if self
-            .state
-            .buffers
-            .get(buffer)
-            .is_none_or(|b| !b.text.source_version().same_instance(expected))
-        {
-            return false;
-        }
-        let changed = self
-            .state
-            .buffers
-            .get(buffer)
-            .is_some_and(|b| &b.text.source_version() != expected);
-        let Ok(saved) = TextBuffer::from_bytes(&bytes) else {
+        let Ok(saved) = crate::editor::text::decode_utf8(&bytes) else {
             return false;
         };
-        let saved_text = saved.to_string();
+        let (source, source_format) = snapshot;
+        let start = source.trim_end_matches('\n').len();
+        let suffix = (saved.text != source.as_ref()).then_some((start, source.len()));
+        self.save_prepared_document(
+            buffer,
+            expected,
+            revision,
+            path,
+            crate::files::PreparedSave {
+                bytes: bytes.into(),
+                matches_source: suffix.is_none() || saved.text.starts_with(&source[..start]),
+                text: saved.text.into(),
+                format: saved.format,
+                source_format,
+                suffix,
+            },
+            None,
+        )
+    }
+
+    /// Publish a revision-bound save without decoding or copying its persisted bytes.
+    pub fn save_prepared_document(
+        &mut self,
+        buffer: BufferId,
+        expected: &crate::editor::text::TextVersion,
+        revision: BufferRevision,
+        path: std::path::PathBuf,
+        saved: crate::files::PreparedSave,
+        line_ending: Option<crate::editor::text::LineEnding>,
+    ) -> bool {
+        let Some(target) = self.state.buffers.get(buffer) else {
+            return false;
+        };
+        let version = target.text.source_version();
+        if !version.same_instance(expected) {
+            return false;
+        }
+        let changed = &version != expected;
+        if !changed && !saved.matches_source {
+            return false;
+        }
         let mut saved_revision = revision;
-        let (snapshot, snapshot_format) = snapshot;
-        if !changed && saved_text != snapshot.as_ref() {
-            // Save policy only changes the trailing newlines. Record that edit so the
-            // live text and persistent undo both describe the bytes just written.
-            let start = snapshot.trim_end_matches('\n').len();
-            if !saved_text.starts_with(&snapshot[..start]) {
-                return false;
-            }
+        if !changed && let Some((start, end)) = saved.suffix {
+            // Record the trailing-newline edit so undo describes the text just written.
             let edits = TextEditSet::new(
                 revision,
                 vec![TextEdit::new(
-                    ByteRange::new(ByteOffset(start), ByteOffset(snapshot.len()))
-                        .expect("save suffix"),
-                    &saved_text[start..],
+                    ByteRange::new(ByteOffset(start), ByteOffset(end)).expect("save suffix"),
+                    &saved.text[start..],
                 )],
             );
             self.state.buffers[buffer].undo.boundary();
@@ -1234,22 +1254,25 @@ impl EditorDraft {
             }
             saved_revision = text.revision();
         }
-        if !self
-            .state
-            .mark_buffer_saved_as(buffer, saved_revision, bytes, Some(path))
-        {
-            return false;
-        }
-        // Keep the requested format as the dirty baseline until an explicit line-ending
-        // policy is applied, while retaining any final-newline normalization in the text.
-        let format = if changed {
-            snapshot_format
-        } else {
-            self.state.buffers[buffer].text.format().clone()
-        };
-        self.state.buffers[buffer].set_saved_snapshot(Some((saved_text.into(), format)));
-        true
+        self.state
+            .publish_buffer_saved(buffer, saved_revision, |target| {
+                target.publish_saved_bytes(saved_revision, saved.bytes, Some(path));
+                let format = if let Some(ending) = line_ending {
+                    if changed {
+                        target.text.set_line_ending(ending);
+                    } else {
+                        target.text.use_saved_line_endings(&saved.format, ending);
+                    }
+                    saved.format
+                } else if changed {
+                    saved.source_format
+                } else {
+                    target.text.format().clone()
+                };
+                target.publish_saved_snapshot(saved.text, format, !changed);
+            })
     }
+
     pub fn set_document_line_ending(
         &mut self,
         buffer: BufferId,

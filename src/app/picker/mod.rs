@@ -85,6 +85,7 @@ pub(in crate::app) enum PickerPayload {
     Debug(crate::app::debugger::DebugKey),
     DebugLaunch(Box<crate::app::debugger::PresetLaunch>),
     DebugConfiguration(String),
+    RecentFile(PathBuf),
     PersistedLocation(PersistedLocation),
     GitHunk {
         path: PathBuf,
@@ -1502,14 +1503,6 @@ impl App {
                     .map(|file| file.path.clone())
                     .enumerate()
                     .map(|(index, path)| {
-                        let location = PersistedLocation {
-                            path: path.clone(),
-                            byte: 0,
-                            line: None,
-                            anchor: 0,
-                            scroll_line: 0,
-                            scroll_column: 0,
-                        };
                         (
                             PickerItem {
                                 badge: String::new(),
@@ -1520,7 +1513,7 @@ impl App {
                                 source: self.message("navigation_recent_source", &[]),
                                 action: PickerAction::None,
                             },
-                            PickerPayload::PersistedLocation(location),
+                            PickerPayload::RecentFile(path),
                         )
                     })
                     .collect();
@@ -2203,6 +2196,7 @@ impl App {
                     | PickerPayload::TaskTest(_)
                     | PickerPayload::MatcherSource(_)
                     | PickerPayload::PersistedLocation(_)
+                    | PickerPayload::RecentFile(_)
             )
         );
         let mut payload = if file_navigation
@@ -2466,6 +2460,7 @@ impl App {
             Some(PickerPayload::MatcherSource(source)) => {
                 self.navigate_matcher_source(source, origin)
             }
+            Some(PickerPayload::RecentFile(path)) => self.navigate_recent_file(path, origin),
             Some(PickerPayload::PersistedLocation(location)) => {
                 self.navigate_persisted_location(location, origin)
             }

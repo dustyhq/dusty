@@ -9,6 +9,7 @@ fn layout(record: &crate::persistence::PersistedLayout) -> RestoredLayout {
                 cursor: pane.cursor,
                 scroll_line: pane.scroll_line,
                 scroll_column: pane.scroll_column,
+                scroll_wrap_byte: pane.scroll_wrap_byte,
             },
         },
         crate::persistence::PersistedLayout::Split {

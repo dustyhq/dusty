@@ -335,6 +335,46 @@ impl App {
 }
 
 impl App {
+    pub(in crate::app) fn navigate_recent_file(&mut self, path: PathBuf, origin: NavigationOrigin) {
+        let roots = self
+            .workspace
+            .roots()
+            .iter()
+            .map(|root| root.identity.canonical_path.clone())
+            .collect::<Vec<_>>();
+        if !path.is_absolute() || !roots.iter().any(|root| path.starts_with(root)) {
+            self.fail_navigation(origin, self.message("navigation_outside_workspace", &[]));
+            return;
+        }
+        self.record_jump();
+        let existing = self
+            .state
+            .buffers
+            .iter()
+            .find(|(_, buffer)| buffer.path.as_ref() == Some(&path))
+            .map(|(id, _)| id);
+        if let Some(buffer) = existing {
+            self.finish_navigation(origin);
+            match self.state.show_buffer(buffer) {
+                Ok(_) => self.finish_recent_open(path),
+                Err(error) => self.show_error(error),
+            }
+            return;
+        }
+        match self.documents.read_scoped(path, roots) {
+            Ok(id) => {
+                self.track_navigation(origin, id);
+                self.persistence.register_navigation_read(id, None);
+            }
+            Err(error) => self.fail_navigation(origin, error),
+        }
+    }
+
+    pub(super) fn finish_recent_open(&mut self, path: PathBuf) {
+        self.record_recent_file(path);
+        self.set_dashboard_visibility(false);
+    }
+
     pub(in crate::app) fn navigate_persisted_location(
         &mut self,
         location: PersistedLocation,
@@ -384,7 +424,8 @@ impl App {
         match self.documents.read_scoped(location.path.clone(), roots) {
             Ok(id) => {
                 self.track_navigation(origin, id);
-                self.persistence.register_navigation_read(id, location);
+                self.persistence
+                    .register_navigation_read(id, Some(location));
             }
             Err(error) => self.fail_navigation(origin, error),
         }

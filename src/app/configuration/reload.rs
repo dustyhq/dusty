@@ -177,6 +177,7 @@ impl App {
         let persistence = &self.configuration.settings().persistence;
         self.state.undo_directory = (persistence.enabled && persistence.undo_history)
             .then(|| self.persistence.undo_directory());
+        self.documents.configure_undo(&self.state);
         self.project_input_hints();
         self.project_input_documentation();
         self.refresh_completions();

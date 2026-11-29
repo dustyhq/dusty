@@ -209,6 +209,8 @@ pub struct View {
     pub scroll_line: usize,
     /// Wrapped visual row within `scroll_line`; runtime viewport state only.
     pub scroll_wrap_row: usize,
+    /// The restored top-row byte, until this pane has a projected width.
+    pub restored_wrap_byte: Option<ByteOffset>,
     pub scroll_column: usize,
     pub preferred_column: Option<usize>,
     pub preferred_screen_column: Option<ScreenColumn>,
@@ -403,6 +405,7 @@ impl View {
             syntax_selections: Vec::new(),
             scroll_line: 0,
             scroll_wrap_row: 0,
+            restored_wrap_byte: None,
             scroll_column: 0,
             preferred_column: None,
             preferred_screen_column: None,

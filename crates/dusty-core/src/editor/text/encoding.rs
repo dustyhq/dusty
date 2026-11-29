@@ -26,7 +26,7 @@ impl LineEnding {
 pub struct FileFormat {
     pub utf8_bom: bool,
     /// One entry for every normalized newline in the decoded source.
-    pub line_endings: Vec<LineEnding>,
+    pub line_endings: std::sync::Arc<Vec<LineEnding>>,
     pub preferred_line_ending: LineEnding,
     pub had_final_newline: bool,
 }
@@ -35,7 +35,7 @@ impl Default for FileFormat {
     fn default() -> Self {
         Self {
             utf8_bom: false,
-            line_endings: Vec::new(),
+            line_endings: Default::default(),
             preferred_line_ending: LineEnding::Lf,
             had_final_newline: false,
         }
@@ -102,7 +102,7 @@ pub fn decode_utf8(bytes: &[u8]) -> Result<DecodedText, EncodingError> {
         text,
         format: FileFormat {
             utf8_bom,
-            line_endings: endings,
+            line_endings: endings.into(),
             preferred_line_ending,
             had_final_newline,
         },
@@ -174,7 +174,7 @@ mod tests {
         assert!(decoded.format.is_mixed());
         assert!(decoded.format.had_final_newline);
         assert_eq!(
-            decoded.format.line_endings,
+            *decoded.format.line_endings,
             vec![LineEnding::CrLf, LineEnding::Lf, LineEnding::Cr]
         );
         assert_eq!(encode_utf8(&decoded.text, &decoded.format), input);

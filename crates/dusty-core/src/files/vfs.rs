@@ -24,6 +24,7 @@ use std::fs::File;
 
 use tempfile::NamedTempFile;
 
+use crate::editor::text::{EncodingError, TextBuffer};
 use crate::files::error::VfsError;
 
 use crate::files::explorer_intent::ExplorerIo;
@@ -203,7 +204,42 @@ impl ExplorerMutation {
 pub enum WriteExpectation {
     Any,
     Missing,
-    Exact(Vec<u8>),
+    Exact(Arc<[u8]>),
+}
+
+/// Read-time inputs captured before a disk document is sent to the worker.
+#[derive(Debug, Default)]
+pub struct DocumentRead {
+    pub undo: Option<(PathBuf, usize)>,
+    pub previous: Option<TextBuffer>,
+    pub compare: Option<Arc<[u8]>>,
+}
+
+/// A checked disk read either supplies new text or confirms the old bytes.
+#[derive(Debug)]
+pub enum PreparedRead {
+    Unchanged,
+    Text(Result<TextBuffer, EncodingError>),
+}
+
+/// A worker's encoded bytes and normalized save snapshot.
+#[derive(Debug)]
+pub struct PreparedSave {
+    pub bytes: Arc<[u8]>,
+    pub text: Arc<str>,
+    pub format: crate::editor::text::FileFormat,
+    pub source_format: crate::editor::text::FileFormat,
+    pub matches_source: bool,
+    /// Start and old end of the trailing-newline edit, if required.
+    pub suffix: Option<(usize, usize)>,
+}
+
+type SavePreparation = Box<dyn FnOnce() -> PreparedSave + Send>;
+type DocumentPaths = (Option<PathBuf>, Vec<PathBuf>);
+
+enum DocumentPreparation {
+    Read(Box<DocumentRead>),
+    Save(SavePreparation),
 }
 
 #[derive(Debug)]
@@ -238,6 +274,7 @@ pub enum VfsResult {
         id: RequestId,
         path: PathBuf,
         result: Result<Vec<u8>, VfsError>,
+        prepared: Option<Box<PreparedRead>>,
         /// Fingerprint of the bytes from a successful document read.
         recovery_base: Option<RecoveryBase>,
     },
@@ -245,6 +282,7 @@ pub enum VfsResult {
         id: RequestId,
         path: PathBuf,
         result: Result<(), VfsError>,
+        saved: Option<Box<PreparedSave>>,
         /// Fingerprint of the bytes from a successful document write.
         recovery_base: Option<RecoveryBase>,
     },
@@ -283,6 +321,7 @@ fn document_read_result(
         id,
         path,
         result,
+        prepared: None,
         recovery_base,
     }
 }
@@ -313,9 +352,11 @@ pub enum VfsReply {
     Explorer(ExplorerIoReply),
 }
 struct QueuedRequest {
+    document_read: Option<Box<DocumentRead>>,
     read_roots: Option<Vec<crate::files::RootIdentity>>,
     explorer: Option<ExplorerIo>,
-    document_paths: Option<(Option<PathBuf>, Vec<PathBuf>)>,
+    document_paths: Option<DocumentPaths>,
+    save_preparation: Option<SavePreparation>,
     request: VfsRequest,
     state: Arc<std::sync::atomic::AtomicU8>,
 }
@@ -469,12 +510,14 @@ impl VfsWorker {
                                 path,
                                 result: Ok(bytes),
                                 recovery_base: None,
+                                prepared: None,
                             },
                             Err(error) => VfsResult::Read {
                                 id,
                                 path,
                                 result: Err(error),
                                 recovery_base: None,
+                                prepared: None,
                             },
                         })
                     } else {
@@ -496,12 +539,14 @@ impl VfsWorker {
                                         path,
                                         result: Err(error),
                                         recovery_base: None,
+                                        prepared: None,
                                     }
                                 }
                                 VfsRequest::Write { id, path, .. } => VfsResult::Write {
                                     id,
                                     path,
                                     result: Err(error),
+                                    saved: None,
                                     recovery_base: None,
                                 },
                                 VfsRequest::ResolveCreate { id, .. } => VfsResult::CreateTarget {
@@ -553,6 +598,7 @@ impl VfsWorker {
                                         id,
                                         path,
                                         result,
+                                        saved: None,
                                         recovery_base: None,
                                     }
                                 }
@@ -609,6 +655,7 @@ impl VfsWorker {
                                             ),
                                             path,
                                             recovery_base: None,
+                                            prepared: None,
                                         }
                                     }
                                     Ok(path) => VfsResult::Read {
@@ -616,12 +663,14 @@ impl VfsWorker {
                                         result: Err(VfsError::OutsideScope(path.clone())),
                                         path,
                                         recovery_base: None,
+                                        prepared: None,
                                     },
                                     Err(error) => VfsResult::Read {
                                         id,
                                         path,
                                         result: Err(error),
                                         recovery_base: None,
+                                        prepared: None,
                                     },
                                 },
                                 VfsRequest::ResolveResource {
@@ -711,6 +760,11 @@ impl VfsWorker {
                                     force,
                                 } => {
                                     let document = queued.document_paths.is_some();
+                                    let saved =
+                                        queued.save_preparation.map(|prepare| Box::new(prepare()));
+                                    let bytes = saved
+                                        .as_ref()
+                                        .map_or(bytes.as_slice(), |saved| saved.bytes.as_ref());
                                     let mut path = path;
                                     let result = (|| {
                                         let mut expectation = expectation;
@@ -752,12 +806,12 @@ impl VfsWorker {
                                             }
                                             return checked_document_write(
                                                 &path,
-                                                &bytes,
+                                                bytes,
                                                 &expectation,
                                                 force,
                                             );
                                         }
-                                        checked_atomic_write(&path, &bytes, &expectation)
+                                        checked_atomic_write(&path, bytes, &expectation)
                                     })();
                                     let path = if document && result.is_ok() {
                                         crate::files::canonicalize(&path).unwrap_or(path)
@@ -765,10 +819,11 @@ impl VfsWorker {
                                         path
                                     };
                                     let recovery_base = (document && result.is_ok())
-                                        .then(|| RecoveryBase::from_persisted(&bytes));
+                                        .then(|| RecoveryBase::from_persisted(bytes));
                                     VfsResult::Write {
                                         id,
                                         path,
+                                        saved: if result.is_ok() { saved } else { None },
                                         result,
                                         recovery_base,
                                     }
@@ -853,6 +908,32 @@ impl VfsWorker {
                             }
                         })
                     };
+                    if let Some(options) = queued.document_read
+                        && let VfsReply::Public(VfsResult::Read {
+                            path,
+                            result: Ok(bytes),
+                            recovery_base,
+                            prepared,
+                            ..
+                        }) = &mut result
+                    {
+                        *prepared = Some(Box::new(
+                            if options.compare.as_deref() == Some(bytes.as_slice()) {
+                                PreparedRead::Unchanged
+                            } else {
+                                PreparedRead::Text(TextBuffer::prepare_disk(
+                                    bytes,
+                                    *recovery_base,
+                                    path,
+                                    options
+                                        .undo
+                                        .as_ref()
+                                        .map(|(dir, max)| (dir.as_path(), *max)),
+                                    options.previous.as_ref(),
+                                ))
+                            },
+                        ));
+                    }
                     queued.state.store(3, Ordering::Release);
                     loop {
                         if worker_stop.load(Ordering::Acquire) {
@@ -886,6 +967,32 @@ impl VfsWorker {
     pub fn read(&mut self, path: PathBuf) -> Result<RequestId, VfsError> {
         let id = self.next_request_id()?;
         self.submit(VfsRequest::Read { id, path })?;
+        Ok(id)
+    }
+
+    /// Read and prepare a document on the existing file worker.
+    pub fn read_document(
+        &mut self,
+        path: PathBuf,
+        canonical_roots: Option<Vec<PathBuf>>,
+        options: DocumentRead,
+    ) -> Result<RequestId, VfsError> {
+        let id = self.next_request_id()?;
+        let request = match canonical_roots {
+            Some(canonical_roots) => VfsRequest::ReadScoped {
+                id,
+                path,
+                canonical_roots,
+            },
+            None => VfsRequest::Read { id, path },
+        };
+        self.submit_packet(
+            request,
+            None,
+            None,
+            None,
+            Some(DocumentPreparation::Read(Box::new(options))),
+        )?;
         Ok(id)
     }
 
@@ -1184,6 +1291,33 @@ impl VfsWorker {
         )?;
         Ok(id)
     }
+    /// Prepare and encode a text snapshot on the same worker that verifies and writes it.
+    pub fn write_text_document(
+        &mut self,
+        path: PathBuf,
+        expectation: WriteExpectation,
+        force: bool,
+        source_path: Option<PathBuf>,
+        other_paths: Vec<PathBuf>,
+        prepare: impl FnOnce() -> PreparedSave + Send + 'static,
+    ) -> Result<RequestId, VfsError> {
+        let id = self.next_request_id()?;
+        self.submit_packet(
+            VfsRequest::Write {
+                id,
+                path,
+                bytes: Vec::new(),
+                expectation,
+                force,
+            },
+            Some((source_path, other_paths)),
+            None,
+            None,
+            Some(DocumentPreparation::Save(Box::new(prepare))),
+        )?;
+        Ok(id)
+    }
+
     pub fn list_directory(
         &mut self,
         path: PathBuf,
@@ -1324,7 +1458,7 @@ impl VfsWorker {
         document_paths: Option<(Option<PathBuf>, Vec<PathBuf>)>,
         explorer: Option<ExplorerIo>,
     ) -> Result<(), VfsError> {
-        self.submit_packet(request, document_paths, explorer, None)
+        self.submit_packet(request, document_paths, explorer, None, None)
     }
     fn submit_scoped_read(
         &mut self,
@@ -1343,6 +1477,7 @@ impl VfsWorker {
             None,
             None,
             Some(roots),
+            None,
         )
     }
     fn submit_packet(
@@ -1351,6 +1486,7 @@ impl VfsWorker {
         document_paths: Option<(Option<PathBuf>, Vec<PathBuf>)>,
         explorer: Option<ExplorerIo>,
         read_roots: Option<Vec<crate::files::RootIdentity>>,
+        preparation: Option<DocumentPreparation>,
     ) -> Result<(), VfsError> {
         if self.stopping.load(Ordering::Acquire) {
             return Err(VfsError::WorkerStopped);
@@ -1370,7 +1506,14 @@ impl VfsWorker {
                     | VfsRequest::ResolveResource { .. }
                     | VfsRequest::ApplyResource { .. }
             );
+        let (document_read, save_preparation) = match preparation {
+            Some(DocumentPreparation::Read(options)) => (Some(options), None),
+            Some(DocumentPreparation::Save(prepare)) => (None, Some(prepare)),
+            None => (None, None),
+        };
         match self.sender.try_send(QueuedRequest {
+            document_read,
+            save_preparation,
             read_roots,
             explorer,
             document_paths,
@@ -1400,6 +1543,8 @@ impl VfsWorker {
     pub fn begin_shutdown(&mut self) {
         self.stopping.store(true, Ordering::Release);
         let _ = self.sender.try_send(QueuedRequest {
+            document_read: None,
+            save_preparation: None,
             read_roots: None,
             explorer: None,
             document_paths: None,
@@ -2746,7 +2891,9 @@ fn write_linked_document(
         check_identity(&file)?;
         if let WriteExpectation::Exact(expected) = expectation {
             let reader = file.try_clone().map_err(write_error)?;
-            if read_open_file_bounded(reader, path, DOCUMENT_BYTE_LIMIT)? != *expected {
+            if read_open_file_bounded(reader, path, DOCUMENT_BYTE_LIMIT)?.as_slice()
+                != expected.as_ref()
+            {
                 return Err(changed());
             }
             file.rewind().map_err(write_error)?;
@@ -3362,7 +3509,7 @@ mod lifecycle_tests {
             .write_document(
                 alias.clone(),
                 new.to_vec(),
-                WriteExpectation::Exact(old.to_vec()),
+                WriteExpectation::Exact(old.as_slice().into()),
                 false,
                 Some(a.clone()),
                 vec![],
@@ -3511,7 +3658,7 @@ mod lifecycle_tests {
             commit_atomic_write(
                 &path,
                 temporary,
-                &WriteExpectation::Exact(b"external".to_vec())
+                &WriteExpectation::Exact(b"external".as_slice().into())
             ),
             Err(VfsError::ExternalModification(_))
         ));
@@ -3522,7 +3669,7 @@ mod lifecycle_tests {
             checked_atomic_write(
                 &path,
                 b"editor",
-                &WriteExpectation::Exact(b"newer".to_vec()),
+                &WriteExpectation::Exact(b"newer".as_slice().into()),
             )
             .unwrap();
             assert_eq!(fs::read(&path).unwrap(), b"editor");
@@ -3839,7 +3986,7 @@ mod lifecycle_tests {
             .write_document(
                 path.clone(),
                 saved.to_vec(),
-                WriteExpectation::Exact(previous.to_vec()),
+                WriteExpectation::Exact(previous.as_slice().into()),
                 false,
                 Some(path),
                 Vec::new(),

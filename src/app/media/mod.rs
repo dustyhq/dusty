@@ -30,12 +30,13 @@ impl OpenedFile {
     pub fn from_bytes(
         path: &Path,
         bytes: &[u8],
+        prepared: Option<Box<crate::files::PreparedRead>>,
         recovery: Option<RecoveryBase>,
     ) -> Result<Self, String> {
         if let Some(kind) = detect(path, bytes) {
             return Ok(Self::Media(kind, bytes.len() as u64));
         }
-        TextBuffer::from_bytes_with_recovery_base(bytes, recovery)
+        crate::app::documents::read_text(prepared, bytes, recovery)
             .map(Self::Text)
             .map_err(|error| error.to_string())
     }

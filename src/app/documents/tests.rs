@@ -3111,12 +3111,16 @@ fn shutdown_saves_normalized_text_with_resumable_undo_history() {
         assert_eq!(fs::read_to_string(&path).unwrap(), saved);
         assert_eq!(app.state.buffers[buffer].text.to_string(), saved);
         assert!(!app.persistence.undo_pending());
-        let mut reopened = EditorState::new(app.state.workspace_root.clone());
-        reopened.undo_directory = Some(directory);
-        reopened.undo_maximum_bytes = 1 << 20;
-        let (id, _) = reopened
-            .open_text(TextBuffer::from_text(saved), Some(path))
-            .unwrap();
+        let (_other_dirs, mut other) = crate::app::tests::app();
+        other.state.undo_directory = Some(directory);
+        other.state.undo_maximum_bytes = 1 << 20;
+        other.documents.configure_undo(&other.state);
+        let materializations = TextBuffer::test_materializations();
+        other.start_open(path);
+        wait_vfs(&mut other);
+        assert_eq!(TextBuffer::test_materializations(), materializations);
+        let id = other.state.active_buffer_id().unwrap();
+        let reopened = &mut other.state;
         for expected in [format!("X{source}"), source.into()] {
             reopened
                 .apply_transaction(
@@ -5156,6 +5160,7 @@ fn startup_reply_is_exact_once_and_rejects_root_or_editor_replacement_before_dec
             path: "old".into(),
             result: Ok(vec![255]),
             recovery_base: None,
+            prepared: None,
         },
         &state.window_version(),
         8,
@@ -5177,6 +5182,7 @@ fn startup_reply_is_exact_once_and_rejects_root_or_editor_replacement_before_dec
                 path: "old".into(),
                 result: Ok(vec![255]),
                 recovery_base: None,
+                prepared: None,
             },
             &foreign.window_version(),
             7
@@ -5199,6 +5205,7 @@ fn startup_reply_is_exact_once_and_rejects_root_or_editor_replacement_before_dec
                 path: "old".into(),
                 result: Ok(vec![255]),
                 recovery_base: None,
+                prepared: None,
             },
             &state.window_version(),
             7
@@ -5223,6 +5230,7 @@ fn startup_reply_is_exact_once_and_rejects_root_or_editor_replacement_before_dec
                 path: "exhausted".into(),
                 result: Ok(vec![255]),
                 recovery_base: None,
+                prepared: None,
             },
             &exhausted.window_version(),
             7
@@ -5243,6 +5251,7 @@ fn startup_reply_is_exact_once_and_rejects_root_or_editor_replacement_before_dec
             path: "first".into(),
             result: Ok(b"hello".to_vec()),
             recovery_base: None,
+            prepared: None,
         },
         &state.window_version(),
         7,
@@ -5261,6 +5270,7 @@ fn startup_reply_is_exact_once_and_rejects_root_or_editor_replacement_before_dec
                 path: "duplicate".into(),
                 result: Ok(vec![255]),
                 recovery_base: None,
+                prepared: None,
             },
             &state.window_version(),
             7
@@ -5276,6 +5286,7 @@ fn startup_reply_is_exact_once_and_rejects_root_or_editor_replacement_before_dec
                 path: "late".into(),
                 result: Ok(vec![255]),
                 recovery_base: None,
+                prepared: None,
             },
             &state.window_version(),
             7
@@ -5293,6 +5304,7 @@ fn total_outstanding_requests_are_bounded_and_policy_does_not_follow_reused_buff
     ));
     owner.route(
         VfsResult::Read {
+            prepared: None,
             recovery_base: None,
             id: RequestId(1),
             path: "one".into(),

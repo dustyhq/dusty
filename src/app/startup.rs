@@ -487,13 +487,14 @@ impl App {
         let explorer_watch =
             ExplorerWatchWorker::start(crate::files::ExplorerWatchPolicy::default())
                 .map_err(|error| InteractiveError::Configuration(error.to_string()))?;
-        let documents = Documents::new(
+        let mut documents = Documents::new(
             VfsWorker::start(vfs_queue_capacity),
             &startup,
             state.window_version(),
             workspace.root_revision(),
             vfs_queue_capacity,
         );
+        documents.configure_undo(&state);
         let debugger_session = Debugger::new(&configuration.settings.debug, workspace.version());
         let tooling = crate::app::tools::Tools::new(
             tool_inspection

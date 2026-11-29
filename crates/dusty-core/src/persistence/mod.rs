@@ -62,6 +62,8 @@ pub struct PersistedPane {
     pub anchor: usize,
     pub scroll_line: usize,
     pub scroll_column: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scroll_wrap_byte: Option<usize>,
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -2178,6 +2180,7 @@ mod tests {
                             path: crate::files::absolute_test_path("/workspace/main.rs"),
                             cursor: 27,
                             anchor: 27,
+                            scroll_wrap_byte: None,
                             scroll_line: 3,
                             scroll_column: 19,
                         },

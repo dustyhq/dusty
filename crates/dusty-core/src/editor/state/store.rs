@@ -7,9 +7,7 @@ use crate::editor::state::events::EditorEvents;
 use crate::editor::state::id::{BufferId, ViewId};
 use crate::editor::state::registers::RegisterStore;
 use crate::editor::state::view::{EditorMode, View};
-use crate::editor::text::{
-    Affinity, BufferRevision, ByteOffset, ByteRange, DeltaSpan, EditDelta, TextBuffer,
-};
+use crate::editor::text::{Affinity, BufferRevision, ByteOffset, ByteRange, TextBuffer};
 use crate::windows::{ContentId, WindowGraph, WorkspaceTabId};
 use slotmap::SlotMap;
 use std::collections::HashMap;
@@ -301,12 +299,23 @@ impl EditorState {
         bytes: Vec<u8>,
         path: Option<PathBuf>,
     ) -> bool {
+        self.publish_buffer_saved(buffer, revision, |target| {
+            target.mark_saved_as(revision, bytes, path);
+        })
+    }
+
+    pub(in crate::editor) fn publish_buffer_saved(
+        &mut self,
+        buffer: BufferId,
+        revision: BufferRevision,
+        publish: impl FnOnce(&mut Buffer),
+    ) -> bool {
         let Some(target) = self.buffers.get_mut(buffer) else {
             return false;
         };
         let before_path = target.path.clone();
         let before_dirty = target.dirty;
-        target.mark_saved_as(revision, bytes, path);
+        publish(target);
         self.events.push(EditorEvent::BufferSaved {
             buffer,
             revision,
@@ -466,8 +475,9 @@ impl EditorState {
     }
 
     pub(super) fn file_buffer(&self, text: TextBuffer, path: PathBuf) -> Buffer {
+        let prepared = text.has_disk_snapshot();
         let mut buffer = Buffer::new(text, Some(path));
-        if let Some(directory) = &self.undo_directory {
+        if !prepared && let Some(directory) = &self.undo_directory {
             buffer.restore_undo_history(directory, self.undo_maximum_bytes);
         }
         buffer
@@ -572,22 +582,15 @@ impl EditorState {
         text: TextBuffer,
         path: PathBuf,
     ) -> bool {
+        let replacement = self.file_buffer(text.clone(), path);
         let Some(target) = self.buffers.get_mut(buffer) else {
             return false;
         };
         let old = &target.text;
-        let delta = EditDelta::new(
-            crate::editor::text::diff::changed_spans(&old.to_string(), &text.to_string())
-                .into_iter()
-                .map(|(range, replacement)| DeltaSpan {
-                    old: ByteRange {
-                        start: ByteOffset(range.start),
-                        end: ByteOffset(range.end),
-                    },
-                    inserted_len: replacement.len(),
-                })
-                .collect(),
-        );
+        let delta = text
+            .reload_delta(old)
+            .unwrap_or_else(|| old.disk_delta(&text.to_string()));
+        let text = &replacement.text;
         let map = |position: ByteOffset| {
             let position = position.min(ByteOffset(old.len_bytes()));
             // Keep offsets in matching text. Inside replaced text, keep the relative line and
@@ -661,11 +664,8 @@ impl EditorState {
         }
         let read_only = target.read_only;
         let origin = target.origin.clone();
-        *target = Buffer::new(text, Some(path));
+        *target = replacement;
         self.events.push(EditorEvent::BufferReloaded { buffer });
-        if let Some(directory) = &self.undo_directory {
-            target.restore_undo_history(directory, self.undo_maximum_bytes);
-        }
         target.read_only = read_only;
         target.origin = origin;
         self.mark_window_changed();

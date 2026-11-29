@@ -4,6 +4,7 @@ pub struct RestoredPane {
     pub cursor: usize,
     pub scroll_line: usize,
     pub scroll_column: usize,
+    pub scroll_wrap_byte: Option<usize>,
 }
 pub enum RestoredLayout {
     Pane {
@@ -126,7 +127,14 @@ fn build_layout(
             view.scroll_line = pane
                 .scroll_line
                 .min(state.buffers[buffer].text.len_lines().saturating_sub(1));
-            view.scroll_wrap_row = 0;
+            view.restored_wrap_byte = pane.scroll_wrap_byte.map(|offset| {
+                let text = &state.buffers[buffer].text;
+                let mut offset = offset.min(length);
+                while !text.is_char_boundary(ByteOffset(offset)) {
+                    offset -= 1;
+                }
+                ByteOffset(offset)
+            });
             view.scroll_column = pane.scroll_column;
             let view = state.views.insert(view);
             let graph_view = state.register_view(view).ok()?;

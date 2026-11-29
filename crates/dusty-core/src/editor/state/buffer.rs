@@ -84,12 +84,18 @@ impl Buffer {
 
     #[must_use]
     pub fn new(mut text: TextBuffer, path: Option<PathBuf>) -> Self {
-        let saved_text = Some(text.to_string().into());
         let saved_revision = text.revision();
-        let persisted_bytes: std::sync::Arc<[u8]> = text.to_bytes().into();
+        let (saved_text, persisted_bytes, undo) = match text.take_disk_snapshot() {
+            Some(disk) => (disk.text, disk.bytes, disk.undo.unwrap_or_default()),
+            None => (
+                text.to_string().into(),
+                text.to_bytes().into(),
+                UndoTree::default(),
+            ),
+        };
         let persisted_recovery_base = text.take_read_recovery_base();
         Self {
-            undo: UndoTree::default(),
+            undo,
             decorations: crate::editor::decorations::Decorations::default(),
             changes: std::collections::VecDeque::new(),
             saved_format: text.format().clone(),
@@ -102,7 +108,7 @@ impl Buffer {
             virtual_language: None,
             dirty: false,
             saved_revision,
-            saved_text,
+            saved_text: Some(saved_text),
             saved_view: None,
             persisted_bytes,
             persisted_recovery_base: std::sync::Arc::new(
@@ -207,17 +213,41 @@ impl Buffer {
         bytes: Vec<u8>,
         path: Option<PathBuf>,
     ) {
-        self.path = path;
-        self.saved_revision = revision;
         if let Ok(saved) = TextBuffer::from_bytes(&bytes) {
             self.saved_text = Some(saved.to_string().into());
             self.saved_format = saved.format().clone();
         }
-        self.persisted_bytes = bytes.into();
+        self.publish_saved_bytes(revision, bytes.into(), path);
+        self.refresh_dirty();
+    }
+
+    pub(in crate::editor) fn publish_saved_bytes(
+        &mut self,
+        revision: BufferRevision,
+        bytes: std::sync::Arc<[u8]>,
+        path: Option<PathBuf>,
+    ) {
+        self.path = path;
+        self.saved_revision = revision;
+        self.persisted_bytes = bytes;
         self.persisted_recovery_base = std::sync::Arc::default();
         self.recovery_conflict = None;
         self.new_file = false;
-        self.refresh_dirty();
+    }
+
+    pub(in crate::editor) fn publish_saved_snapshot(
+        &mut self,
+        text: std::sync::Arc<str>,
+        format: FileFormat,
+        known_clean: bool,
+    ) {
+        self.saved_text = Some(text);
+        self.saved_format = format;
+        if known_clean {
+            self.dirty = false;
+        } else {
+            self.refresh_dirty();
+        }
     }
 
     /// Pick up the history saved with this file, when the file still holds the saved text.

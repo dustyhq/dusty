@@ -158,10 +158,11 @@ impl TextBuffer {
                 .collect(),
         );
         let previous = self.rope.clone();
-        self.format.line_endings.resize(
-            self.len_lines().saturating_sub(1),
-            self.format.preferred_line_ending,
-        );
+        let old_newlines = self.len_lines().saturating_sub(1);
+        if self.format.line_endings.len() != old_newlines {
+            std::sync::Arc::make_mut(&mut self.format.line_endings)
+                .resize(old_newlines, self.format.preferred_line_ending);
+        }
         for edit in edits.iter().rev() {
             let start = self.byte_to_char(edit.range.start)?;
             let end = self.byte_to_char(edit.range.end)?;
@@ -172,10 +173,12 @@ impl TextBuffer {
                 .bytes()
                 .filter(|byte| *byte == b'\n')
                 .count();
-            self.format.line_endings.splice(
-                first_line..last_line,
-                std::iter::repeat_n(self.format.preferred_line_ending, inserted),
-            );
+            if first_line != last_line || inserted != 0 {
+                std::sync::Arc::make_mut(&mut self.format.line_endings).splice(
+                    first_line..last_line,
+                    std::iter::repeat_n(self.format.preferred_line_ending, inserted),
+                );
+            }
             self.rope.remove(start..end);
             self.rope.insert(start, &edit.replacement);
         }

@@ -30,6 +30,7 @@ pub(in crate::app) fn seeded_split(
             path: path.clone(),
             cursor: 0,
             anchor: 0,
+            scroll_wrap_byte: None,
             scroll_line: 0,
             scroll_column: 0,
         },
@@ -377,6 +378,7 @@ fn restore_skips_a_leaf_with_a_read_io_error() {
     let bad = paths[0].clone();
     let result = app.persistence.accept_restore(
         VfsResult::Read {
+            prepared: None,
             recovery_base: None,
             id: RequestId(1),
             path: bad.clone(),
@@ -391,6 +393,7 @@ fn restore_skips_a_leaf_with_a_read_io_error() {
     assert!(matches!(result, Break(RestoreUpdate::Waiting)));
     let result = app.persistence.accept_restore(
         VfsResult::Read {
+            prepared: None,
             recovery_base: None,
             id: RequestId(2),
             path: paths[1].clone(),
@@ -520,6 +523,30 @@ fn opened_split_survives_quit_and_restart() {
     });
     assert_eq!(restarted.state.editor_windows().count(), 2);
     assert_eq!(restarted.capture_session().as_ref(), Some(&before));
+}
+
+#[test]
+fn reopening_a_live_recent_file_keeps_its_view_without_reading_disk() {
+    let (_dirs, mut app) = app();
+    let path = app.state.workspace_root.join("recent.txt");
+    let text = "row text\n".repeat(80);
+    fs::write(&path, &text).unwrap();
+    let (_, view) = app
+        .state
+        .open_text(TextBuffer::from_text(&text), Some(path.clone()))
+        .unwrap();
+    app.state.new_tab().unwrap();
+    let previous = app.state.active_view();
+    app.state.views[view].cursor = ByteOffset(190);
+    app.state.views[view].scroll_line = 20;
+    fs::remove_file(&path).unwrap();
+
+    app.open_dashboard_file(path);
+
+    assert_ne!(app.state.active_view(), previous);
+    assert_eq!(app.state.active_view(), Some(view));
+    assert_eq!(app.state.views[view].cursor, ByteOffset(190));
+    assert_eq!(app.state.views[view].scroll_line, 20);
 }
 
 #[test]
@@ -728,8 +755,12 @@ fn session_restore_keeps_the_focused_split_when_paths_are_identical() {
 #[test]
 fn session_restore_focuses_the_saved_pane_when_panes_share_a_file() {
     let (_app_dirs, mut app) = app();
+    app.window_session.observe_size((100, 24));
+    let mut config = app.configuration.fixture_snapshot();
+    config.settings.editor.wrap = true;
+    app.configuration.install_fixture(config);
     let path = app.state.workspace_root.join("shared-panes.txt");
-    std::fs::write(&path, "first\nsecond\n").unwrap();
+    std::fs::write(&path, format!("{}\nsecond\n", "a".repeat(5000))).unwrap();
     app.start_open(path);
     wait_vfs(&mut app);
     let first = app.state.active_view().unwrap();
@@ -742,6 +773,7 @@ fn session_restore_focuses_the_saved_pane_when_panes_share_a_file() {
     app.state.views[second].cursor = ByteOffset(8);
     app.set_dashboard_visibility(false);
     app.reconcile_editor_windows();
+    app.state.views[first].scroll_wrap_row = 12;
     let session = app.capture_session().unwrap();
     assert_eq!(session.tabs[0].focused_pane, Some(1));
     // Exercise serialization as well as capture and asynchronous restoration.
@@ -763,7 +795,7 @@ fn session_restore_focuses_the_saved_pane_when_panes_share_a_file() {
         app.state
             .views
             .values()
-            .any(|view| view.cursor == ByteOffset(1))
+            .any(|view| view.cursor == ByteOffset(1) && view.scroll_wrap_row == 12)
     );
     assert_eq!(app.capture_session().unwrap().tabs[0].focused_pane, Some(1));
 }
@@ -909,6 +941,7 @@ fn restore_reads_preserve_newer_edits_capture_and_original_editor_identity() {
                     path: path.clone(),
                     cursor: 2,
                     anchor: 3,
+                    scroll_wrap_byte: None,
                     scroll_line: 0,
                     scroll_column: 17,
                 },

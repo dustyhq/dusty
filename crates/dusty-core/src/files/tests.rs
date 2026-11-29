@@ -516,7 +516,7 @@ fn exact_empty_write_rejects_external_deletion_but_missing_write_creates() {
     let saved = fs::read(&path).unwrap();
     fs::remove_file(&path).unwrap();
     assert!(matches!(
-        checked_atomic_write(&path, b"edited", &WriteExpectation::Exact(saved)),
+        checked_atomic_write(&path, b"edited", &WriteExpectation::Exact(saved.into())),
         Err(VfsError::ExternalModification(_))
     ));
     assert!(!path.exists());
@@ -533,7 +533,7 @@ fn checked_write_detects_external_change_and_save_as_collision() {
         checked_atomic_write(
             &path,
             b"editor",
-            &WriteExpectation::Exact(b"different".to_vec())
+            &WriteExpectation::Exact(b"different".as_slice().into())
         ),
         Err(VfsError::ExternalModification(_))
     ));
@@ -545,7 +545,7 @@ fn checked_write_detects_external_change_and_save_as_collision() {
     checked_atomic_write(
         &path,
         b"editor",
-        &WriteExpectation::Exact(b"initial".to_vec()),
+        &WriteExpectation::Exact(b"initial".as_slice().into()),
     )
     .expect("matching write");
     assert_eq!(fs::read(path).expect("written"), b"editor");

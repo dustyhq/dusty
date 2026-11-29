@@ -43,10 +43,19 @@ pub struct TextBuffer {
     pub(in crate::editor::text) format: FileFormat,
     source: TextVersion,
     read_recovery_base: Option<RecoveryBase>,
+    disk: Option<std::sync::Arc<DiskSnapshot>>,
     /// The latest edits, each with the revision it was applied to, so highlights computed for
     /// an older revision can be moved onto the current text until a new parse arrives.
     recent_edits: Vec<(BufferRevision, EditDelta)>,
     recent_texts: Vec<(BufferRevision, Rope)>,
+}
+
+#[derive(Clone, Debug)]
+pub(in crate::editor) struct DiskSnapshot {
+    pub text: std::sync::Arc<str>,
+    pub bytes: std::sync::Arc<[u8]>,
+    pub undo: Option<crate::editor::transaction::UndoTree>,
+    pub reload: Option<(TextVersion, EditDelta)>,
 }
 
 /// Exact immutable text snapshot identity, including reloads at equal revisions.
@@ -117,7 +126,7 @@ impl TextBuffer {
         let normalized = normalize_newlines(text);
         let newline_count = normalized.bytes().filter(|byte| *byte == b'\n').count();
         let format = FileFormat {
-            line_endings: vec![crate::editor::text::LineEnding::Lf; newline_count],
+            line_endings: vec![crate::editor::text::LineEnding::Lf; newline_count].into(),
             had_final_newline: normalized.ends_with('\n'),
             ..FileFormat::default()
         };
@@ -127,6 +136,7 @@ impl TextBuffer {
             format,
             source: TextVersion::new(),
             read_recovery_base: None,
+            disk: None,
             recent_edits: Vec::new(),
             recent_texts: Vec::new(),
         }
@@ -153,12 +163,89 @@ impl TextBuffer {
             format,
             source: TextVersion::new(),
             read_recovery_base,
+            disk: None,
             recent_edits: Vec::new(),
             recent_texts: Vec::new(),
         })
     }
 
+    /// Prepare the complete saved state before publishing a disk document.
+    pub(crate) fn prepare_disk(
+        bytes: &[u8],
+        base: Option<RecoveryBase>,
+        path: &std::path::Path,
+        undo: Option<(&std::path::Path, usize)>,
+        reload: Option<&Self>,
+    ) -> Result<Self, EncodingError> {
+        let DecodedText { text, format } = decode_utf8(bytes)?;
+        let mut buffer = Self {
+            rope: Rope::from_str(&text),
+            revision: BufferRevision::initial(),
+            format,
+            source: TextVersion::new(),
+            read_recovery_base: base,
+            disk: None,
+            recent_edits: Vec::new(),
+            recent_texts: Vec::new(),
+        };
+        let undo = undo.and_then(|(directory, maximum)| {
+            crate::editor::load_undo_history(directory, path, &buffer, maximum)
+        });
+        let reload = reload.map(|old| (old.source_version(), old.disk_delta(&text)));
+        buffer.disk = Some(std::sync::Arc::new(DiskSnapshot {
+            text: text.into(),
+            bytes: bytes.into(),
+            undo,
+            reload,
+        }));
+        Ok(buffer)
+    }
+
+    pub(in crate::editor) fn disk_delta(&self, replacement: &str) -> EditDelta {
+        use crate::editor::text::DeltaSpan;
+        EditDelta::new(
+            crate::editor::text::diff::changed_spans(&self.to_string(), replacement)
+                .into_iter()
+                .map(|(range, replacement)| DeltaSpan {
+                    old: ByteRange {
+                        start: ByteOffset(range.start),
+                        end: ByteOffset(range.end),
+                    },
+                    inserted_len: replacement.len(),
+                })
+                .collect(),
+        )
+    }
+
+    pub(in crate::editor) fn has_disk_snapshot(&self) -> bool {
+        self.disk.is_some()
+    }
+
+    pub(in crate::editor) fn take_disk_snapshot(&mut self) -> Option<DiskSnapshot> {
+        self.disk.take().map(std::sync::Arc::unwrap_or_clone)
+    }
+
+    pub(in crate::editor) fn reload_delta(&self, old: &Self) -> Option<EditDelta> {
+        let (source, delta) = self.disk.as_ref()?.reload.as_ref()?;
+        (*source == old.source_version()).then(|| delta.clone())
+    }
+
     /// Start without saved text but use the same encoding and default line separator.
+    /// Share only the text and file format with a background reader or writer.
+    #[must_use]
+    pub fn worker_snapshot(&self) -> Self {
+        Self {
+            rope: self.rope.clone(),
+            revision: self.revision,
+            format: self.format.clone(),
+            source: self.source.clone(),
+            read_recovery_base: None,
+            disk: None,
+            recent_edits: Vec::new(),
+            recent_texts: Vec::new(),
+        }
+    }
+
     #[must_use]
     pub fn empty_with_file_format(format: &FileFormat) -> Self {
         let mut text = Self::from_text("");
@@ -183,6 +270,7 @@ impl TextBuffer {
     pub fn set_preferred_line_ending(&mut self, ending: crate::editor::text::LineEnding) {
         self.format.preferred_line_ending = ending;
         self.read_recovery_base = None;
+        self.disk = None;
     }
 
     #[must_use]
@@ -229,10 +317,22 @@ impl TextBuffer {
     }
 
     /// Reconcile an explicit save policy without replacing text edited during the save.
+    pub(in crate::editor) fn use_saved_line_endings(
+        &mut self,
+        format: &FileFormat,
+        ending: crate::editor::text::LineEnding,
+    ) {
+        self.format.preferred_line_ending = ending;
+        self.format.line_endings = format.line_endings.clone();
+        self.read_recovery_base = None;
+        self.disk = None;
+    }
+
     pub fn set_line_ending(&mut self, ending: crate::editor::text::LineEnding) {
         self.format.preferred_line_ending = ending;
-        self.format.line_endings.fill(ending);
+        std::sync::Arc::make_mut(&mut self.format.line_endings).fill(ending);
         self.read_recovery_base = None;
+        self.disk = None;
     }
 
     pub fn validate_offset(&self, offset: ByteOffset) -> Result<(), PositionError> {
@@ -318,6 +418,7 @@ impl TextBuffer {
         self.revision = self.revision.next()?;
         self.source.snapshot = std::sync::Arc::new(());
         self.read_recovery_base = None;
+        self.disk = None;
         Ok(())
     }
 
@@ -337,8 +438,11 @@ impl TextBuffer {
 
     pub fn set_line_endings(&mut self, first: usize, endings: &[crate::editor::text::LineEnding]) {
         self.read_recovery_base = None;
+        self.disk = None;
         for (index, ending) in endings.iter().enumerate() {
-            if let Some(target) = self.format.line_endings.get_mut(first + index) {
+            if let Some(target) =
+                std::sync::Arc::make_mut(&mut self.format.line_endings).get_mut(first + index)
+            {
                 *target = *ending;
             }
         }
@@ -405,6 +509,7 @@ impl TextBuffer {
             format: self.format.clone(),
             source: self.source.clone(),
             read_recovery_base: None,
+            disk: None,
             recent_edits: Vec::new(),
             recent_texts: Vec::new(),
         })

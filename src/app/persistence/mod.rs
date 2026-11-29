@@ -26,6 +26,7 @@ pub(in crate::app) use session::RestorePrepared;
 pub(in crate::app) use session::RestoreReady;
 pub(in crate::app) use session::RestoreUpdate;
 #[cfg(test)]
+#[cfg(test)]
 pub(in crate::app) use session::capture_persisted_layout;
 
 #[derive(Default)]
@@ -95,8 +96,10 @@ pub(in crate::app) struct Persistence {
     save_expected: bool,
     saved_on_exit: bool,
     exit_request: Option<PersistenceId>,
-    navigation_reads:
-        std::collections::HashMap<crate::files::RequestId, crate::persistence::PersistedLocation>,
+    navigation_reads: std::collections::HashMap<
+        crate::files::RequestId,
+        Option<crate::persistence::PersistedLocation>,
+    >,
     /// Until when the first frame waits for the last session to come back, so starting Dusty
     /// never shows the dashboard for a moment before the saved files replace it.
     startup_wait: Option<std::time::Instant>,
@@ -256,14 +259,14 @@ impl Persistence {
     pub(in crate::app) fn register_navigation_read(
         &mut self,
         id: crate::files::RequestId,
-        location: crate::persistence::PersistedLocation,
+        location: Option<crate::persistence::PersistedLocation>,
     ) {
         self.navigation_reads.insert(id, location);
     }
     pub(in crate::app) fn take_navigation_read(
         &mut self,
         id: crate::files::RequestId,
-    ) -> Option<crate::persistence::PersistedLocation> {
+    ) -> Option<Option<crate::persistence::PersistedLocation>> {
         self.navigation_reads.remove(&id)
     }
     pub(in crate::app) fn forget_document_request(&mut self, id: crate::files::RequestId) {
@@ -657,6 +660,105 @@ impl App {
 }
 
 impl App {
+    fn capture_wrap_byte(
+        &self,
+        tab: crate::windows::WorkspaceTabId,
+        id: crate::editor::ViewId,
+    ) -> Option<usize> {
+        let view = &self.state.views[id];
+        if view.scroll_wrap_row == 0 {
+            return None;
+        }
+        let width = crate::ui::view_pane_viewport(&self.state, &self.ui, id)
+            .map(|pane| pane.width)
+            .or_else(|| {
+                // A tab that is not on screen still uses the same workspace width.
+                let bounds = self.compositor_projection()?.tiled_bounds;
+                let window = self.state.view_window(id)?;
+                crate::windows::TiledLayoutSnapshot {
+                    root: self.state.tab_layout(tab)?,
+                    focused: self.state.tab_focused_window(tab),
+                }
+                .project(
+                    bounds,
+                    crate::windows::PANE_MINIMUM_WIDTH,
+                    crate::windows::PANE_MINIMUM_HEIGHT,
+                )
+                .windows
+                .into_iter()
+                .find(|pane| pane.window == window)
+                .map(|pane| pane.rect.width)
+            })?;
+        let rows = self.restore_visual_rows(id, width);
+        let top = crate::ui::render::VisualRowAnchor {
+            line: view.scroll_line,
+            wrap_row: view.scroll_wrap_row,
+        };
+        let line = self.state.buffers[view.buffer]
+            .text
+            .line_to_byte(top.line)
+            .ok()?;
+        Some(line.get() + rows.row_slice(rows.normalize(top)).byte_start)
+    }
+
+    fn restore_visual_rows(
+        &self,
+        id: crate::editor::ViewId,
+        width: u16,
+    ) -> crate::ui::render::VisualRowModel<'_> {
+        let view = &self.state.views[id];
+        let text = &self.state.buffers[view.buffer].text;
+        let config = self.configuration.settings();
+        let wrap = config.editor.wrap
+            && !self.ui.large_file_buffers.contains(&view.buffer)
+            && crate::ui::render::editor_state_content_width(
+                &self.state,
+                text,
+                &config.editor,
+                width,
+            ) > 0;
+        crate::ui::render::VisualRowModel::new_for_state(
+            &self.state,
+            text,
+            id,
+            &self.ui,
+            config,
+            width,
+            wrap,
+        )
+    }
+
+    /// Resolve restored screen positions once their own panes have actual widths.
+    pub(in crate::app) fn restore_wrap_positions(&mut self) {
+        if !self
+            .state
+            .views
+            .values()
+            .any(|view| view.restored_wrap_byte.is_some())
+        {
+            return;
+        }
+        let anchors = self
+            .state
+            .views
+            .iter()
+            .filter_map(|(id, view)| {
+                let byte = view.restored_wrap_byte?;
+                let viewport = crate::ui::view_pane_viewport(&self.state, &self.ui, id)?;
+                let anchor = self
+                    .restore_visual_rows(id, viewport.width)
+                    .cursor_anchor(byte);
+                Some((id, anchor))
+            })
+            .collect::<Vec<_>>();
+        for (id, anchor) in anchors {
+            let view = &mut self.state.views[id];
+            view.scroll_line = anchor.line;
+            view.scroll_wrap_row = anchor.wrap_row;
+            view.restored_wrap_byte = None;
+        }
+    }
+
     pub(in crate::app) fn try_capture_session(&self) -> Result<Option<PersistedSession>, String> {
         self.persistence.capture_session(
             &self.state,
@@ -664,6 +766,7 @@ impl App {
             &self.window_session,
             self.capture_window_rules(),
             &self.extension.virtual_descriptor_sources(),
+            |tab, view| self.capture_wrap_byte(tab, view),
         )
     }
 }
@@ -1078,6 +1181,10 @@ impl App {
             Ok((state, paths, pinned, media)) => {
                 *self.state = state;
                 self.install_restored_media(media);
+                let restore_active_wrap = self
+                    .state
+                    .active_view()
+                    .is_some_and(|id| self.state.views[id].restored_wrap_byte.is_some());
                 if !tutor_return {
                     self.tutor.finish_return();
                     self.persistence.restored_layout = true;
@@ -1107,7 +1214,9 @@ impl App {
                 for path in paths {
                     self.record_recent_file(path);
                 }
-                self.ensure_cursor_visible();
+                if !restore_active_wrap {
+                    self.ensure_cursor_visible();
+                }
                 self.reconcile_editor_windows();
                 let pinned = self
                     .state

@@ -299,6 +299,33 @@ fn split_and_tab_layouts_keep_independent_views_and_focus() {
 }
 
 #[test]
+fn closing_rightmost_split_and_tab_selects_their_neighbors() {
+    let mut state = EditorState::new(PathBuf::from("/neighbors"));
+    let (_, first) = state.open_text(TextBuffer::from_text("abc"), None).unwrap();
+    let second = state
+        .split_active(crate::windows::TileAxis::Horizontal, 500)
+        .unwrap();
+    let third = state
+        .split_active(crate::windows::TileAxis::Horizontal, 500)
+        .unwrap();
+    assert_ne!(first, second);
+    assert_eq!(state.active_view(), Some(third));
+    state.views[second].cursor = crate::editor::text::ByteOffset(1);
+    state.close_active_pane().unwrap();
+    assert_eq!(state.active_view(), Some(second));
+    assert_eq!(state.views[second].cursor.get(), 1);
+
+    let middle = state.new_tab().unwrap();
+    let middle_view = state
+        .split_active(crate::windows::TileAxis::Horizontal, 500)
+        .unwrap();
+    state.new_tab().unwrap();
+    state.close_active_tab().unwrap();
+    assert_eq!(state.active_tab(), Some(middle));
+    assert_eq!(state.active_view(), Some(middle_view));
+}
+
+#[test]
 fn minimum_resize_delta_clamps_both_sides_without_overflow() {
     for on_axis in [false, true] {
         for first in [false, true] {

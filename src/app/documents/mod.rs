@@ -42,6 +42,18 @@ pub(in crate::app) use task_io::TaskReadReply;
 pub(in crate::app) use task_io::TaskReadStopped;
 pub(in crate::app) use task_io::TaskSubmission;
 
+pub(in crate::app) fn read_text(
+    prepared: Option<Box<crate::files::PreparedRead>>,
+    bytes: &[u8],
+    base: Option<RecoveryBase>,
+) -> Result<TextBuffer, crate::editor::text::EncodingError> {
+    match prepared.map(|value| *value) {
+        Some(crate::files::PreparedRead::Text(text)) => text,
+        // Raw reads and injected replies have no prepared text.
+        _ => TextBuffer::from_bytes_with_recovery_base(bytes, base),
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::app) enum LargeFileOverride {
     Auto,
@@ -104,6 +116,7 @@ pub(super) struct Documents {
     overrides: HashMap<BufferId, LargeFileOverride>,
     restored_overrides: HashMap<PathBuf, LargeFileOverride>,
     save_work: save_work::SaveWork,
+    undo: Option<(PathBuf, usize)>,
 }
 impl Documents {
     pub(in crate::app) fn new(
@@ -131,6 +144,7 @@ impl Documents {
         };
         Self {
             vfs,
+            undo: None,
             owner: Arc::new(()),
             startup,
             pending_startup: HashMap::new(),
@@ -190,6 +204,13 @@ impl Documents {
     pub(in crate::app) fn has_startup_work(&self) -> bool {
         !self.startup.is_empty() || !self.pending_startup.is_empty()
     }
+    pub(in crate::app) fn configure_undo(&mut self, editor: &crate::editor::EditorState) {
+        self.undo = editor
+            .undo_directory
+            .clone()
+            .map(|dir| (dir, editor.undo_maximum_bytes));
+    }
+
     pub(in crate::app) fn queue_startup(
         &mut self,
         editor: &EditorWindowVersion,
@@ -205,7 +226,14 @@ impl Documents {
             if self.check_capacity().is_err() {
                 break;
             }
-            match self.vfs.read(path.clone()) {
+            match self.vfs.read_document(
+                path.clone(),
+                None,
+                crate::files::DocumentRead {
+                    undo: self.undo.clone(),
+                    ..Default::default()
+                },
+            ) {
                 Ok(id) => {
                     self.pending_startup.insert(
                         id,
@@ -289,6 +317,7 @@ impl Documents {
             path,
             result,
             recovery_base,
+            prepared,
         } = event
         {
             if self.pending_startup.contains_key(&id) {
@@ -307,7 +336,12 @@ impl Documents {
                 }
                 intent.delivered = true;
                 let text = result.map_err(|e| e.to_string()).and_then(|bytes| {
-                    crate::app::media::OpenedFile::from_bytes(&path, &bytes, recovery_base)
+                    crate::app::media::OpenedFile::from_bytes(
+                        &path,
+                        &bytes,
+                        prepared,
+                        recovery_base,
+                    )
                 });
                 return DocumentEvent::Startup {
                     read: StartupRead {
@@ -324,6 +358,7 @@ impl Documents {
                     path,
                     result,
                     recovery_base,
+                    prepared,
                 })
             } else {
                 DocumentEvent::Discarded
@@ -579,7 +614,14 @@ impl Documents {
         canonical_roots: Vec<PathBuf>,
     ) -> Result<RequestId, VfsError> {
         self.check_capacity()?;
-        let id = self.vfs.read_scoped(path, canonical_roots)?;
+        let id = self.vfs.read_document(
+            path,
+            Some(canonical_roots),
+            crate::files::DocumentRead {
+                undo: self.undo.clone(),
+                ..Default::default()
+            },
+        )?;
         self.pending_legacy.insert(id);
         Ok(id)
     }
@@ -1228,6 +1270,7 @@ impl App {
                     path,
                     result,
                     recovery_base,
+                    prepared,
                 } => {
                     if result
                         .as_ref()
@@ -1345,10 +1388,7 @@ impl App {
                             && self.workspace.require_path(&path).is_ok();
                         let (text, destination) = match result {
                             Ok(bytes) if can_bind && base_matches => {
-                                match TextBuffer::from_bytes_with_recovery_base(
-                                    &bytes,
-                                    recovery_base,
-                                ) {
+                                match read_text(prepared, &bytes, recovery_base) {
                                     Ok(text) => (text, Some(path)),
                                     Err(_) => (TextBuffer::from_text(""), None),
                                 }
@@ -1446,8 +1486,7 @@ impl App {
                         }
                     }
                     match result.map_err(InteractiveError::from).and_then(|bytes| {
-                        TextBuffer::from_bytes_with_recovery_base(&bytes, recovery_base)
-                            .map_err(InteractiveError::from)
+                        read_text(prepared, &bytes, recovery_base).map_err(InteractiveError::from)
                     }) {
                         Ok(text) => match pending {
                             Some(NavigationRead::Matcher(source)) => {
@@ -1479,8 +1518,12 @@ impl App {
                                             continue;
                                         }
                                     };
-                                self.record_recent_file(path);
-                                self.finish_persisted_navigation(buffer, view, &location);
+                                if let Some(location) = location {
+                                    self.record_recent_file(path);
+                                    self.finish_persisted_navigation(buffer, view, &location);
+                                } else {
+                                    self.finish_recent_open(path);
+                                }
                             }
                             Some(NavigationRead::Lsp(navigation)) => {
                                 if !lsp_activate {
@@ -1665,7 +1708,7 @@ impl App {
             id,
             path: buffer.path.as_deref(),
             text: &buffer.text,
-            persisted: buffer.persisted_bytes(),
+            persisted: buffer.persisted_bytes_snapshot(),
             recovery_conflict: buffer.recovery_conflict.is_some(),
             new_file: buffer.new_file,
             dirty: buffer.dirty,
@@ -2866,9 +2909,8 @@ impl App {
                 buffer,
                 text,
                 revision,
-                bytes,
+                saved,
                 recovery_base,
-                snapshot,
                 line_ending,
                 target: path,
                 quit: quit_after,
@@ -2881,16 +2923,20 @@ impl App {
                     .get(buffer)
                     .is_some_and(|buffer| buffer.text.source_version() == text);
                 let mut candidate = self.state.draft();
-                if !candidate.save_document(buffer, &text, revision, bytes, path.clone(), *snapshot)
-                {
+                let saved_text = saved.text.clone();
+                if !candidate.save_prepared_document(
+                    buffer,
+                    &text,
+                    revision,
+                    path.clone(),
+                    *saved,
+                    line_ending,
+                ) {
                     self.input.clear_pending_stage();
                     if let Some(token) = &close {
                         self.window_session.fail_editor_close_save(token);
                     }
                     return;
-                }
-                if let Some(ending) = line_ending {
-                    candidate.set_document_line_ending(buffer, ending);
                 }
                 if let Err(e) = self.commit_editor_draft(candidate, None, false) {
                     self.input.clear_pending_stage();
@@ -2921,16 +2967,6 @@ impl App {
                         ),
                     );
                 }
-                let lsp_document = buffer_state.path.clone().and_then(|path| {
-                    Some(LspDocument {
-                        language_id: language_id_for_path(&path)?.into(),
-                        path,
-                        version: revision.0,
-                        text: crate::editor::text::decode_utf8(buffer_state.persisted_bytes())
-                            .ok()?
-                            .text,
-                    })
-                });
                 self.git.forget_hunks();
                 if let Some(refusal) = formatter_refusal {
                     let mut notice =
@@ -2949,13 +2985,9 @@ impl App {
                         false,
                     );
                 }
-                if let Some(document) = lsp_document {
-                    let current = LspDocument {
-                        text: self.state.buffers[buffer].text.to_string(),
-                        version: self.state.buffers[buffer].text.revision().0,
-                        ..document.clone()
-                    };
+                if let Some(language_id) = language_id_for_path(&path) {
                     let source = self.state.buffers[buffer].text.source_version();
+                    let uri = crate::language::lsp::file_uri(&path);
                     let servers = self
                         .language
                         .sessions()
@@ -2964,24 +2996,45 @@ impl App {
                             state
                                 .documents
                                 .get(&buffer)
-                                .filter(|owned| owned.uri() == document.uri())
+                                .filter(|owned| owned.uri() == uri)
                                 .map(|_| key.clone())
                         })
                         .collect::<Vec<_>>();
-                    for server in servers {
-                        // Formatting and save policies can change text since the last sync.
-                        // Publish the current buffer before didSave, never the older disk snapshot.
-                        if !self.language.synced(&server, buffer, &source)
-                            && let Err(error) = self.language.sync_owned(
-                                &server,
-                                current.clone(),
-                                (buffer, source.clone()),
-                            )
-                        {
-                            self.show_error(error);
-                        }
-                        if let Err(error) = self.language.save(&server, document.clone()) {
-                            self.show_error(error);
+                    let document = (!servers.is_empty()).then(|| LspDocument {
+                        text: saved_text.to_string(),
+                        version: revision.0,
+                        path: path.clone(),
+                        language_id: language_id.into(),
+                    });
+                    let current = document
+                        .as_ref()
+                        .filter(|_| {
+                            servers
+                                .iter()
+                                .any(|server| !self.language.synced(server, buffer, &source))
+                        })
+                        .map(|document| LspDocument {
+                            text: self.state.buffers[buffer].text.to_string(),
+                            version: self.state.buffers[buffer].text.revision().0,
+                            ..document.clone()
+                        });
+                    if let Some(document) = document {
+                        for server in servers {
+                            // Formatting and save policies can change text since the last sync.
+                            // Publish the current buffer before didSave, never the older disk snapshot.
+                            if !self.language.synced(&server, buffer, &source)
+                                && let Some(current) = &current
+                                && let Err(error) = self.language.sync_owned(
+                                    &server,
+                                    current.clone(),
+                                    (buffer, source.clone()),
+                                )
+                            {
+                                self.show_error(error);
+                            }
+                            if let Err(error) = self.language.save(&server, document.clone()) {
+                                self.show_error(error);
+                            }
                         }
                     }
                 }

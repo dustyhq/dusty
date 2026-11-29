@@ -21,6 +21,50 @@ fn layout_error(error: WindowError) -> &'static str {
     }
 }
 
+// Prefer the sibling of the closest split. When that sibling is itself split,
+// enter on the side that borders the pane being closed.
+fn split_neighbor(node: &TiledLayoutNode, focused: WindowId) -> Option<WindowId> {
+    fn find(node: &TiledLayoutNode, focused: WindowId) -> Result<Option<WindowId>, ()> {
+        fn edge(node: &TiledLayoutNode, axis: TileAxis, last: bool) -> WindowId {
+            match node {
+                TiledLayoutNode::Window(window) => *window,
+                TiledLayoutNode::Split {
+                    axis: split,
+                    first,
+                    second,
+                    ..
+                } => edge(
+                    if *split == axis && last {
+                        second
+                    } else {
+                        first
+                    },
+                    axis,
+                    last,
+                ),
+            }
+        }
+        match node {
+            TiledLayoutNode::Window(window) if *window == focused => Ok(None),
+            TiledLayoutNode::Window(_) => Err(()),
+            TiledLayoutNode::Split {
+                axis,
+                first,
+                second,
+                ..
+            } => {
+                if let Ok(neighbor) = find(first, focused) {
+                    Ok(neighbor.or_else(|| Some(edge(second, *axis, false))))
+                } else {
+                    find(second, focused)
+                        .map(|neighbor| neighbor.or_else(|| Some(edge(first, *axis, true))))
+                }
+            }
+        }
+    }
+    find(node, focused).ok().flatten()
+}
+
 impl EditorState {
     pub fn editor_tabs(&self) -> impl Iterator<Item = &WorkspaceTabDescriptor> {
         self.graph
@@ -633,6 +677,8 @@ impl EditorState {
         let view = self.active_view().ok_or("no active view")?;
         if !self.is_last_pane() {
             self.close_active_pane()?;
+        } else if self.editor_tabs().count() > 1 {
+            self.close_active_tab()?;
         } else {
             let tab = self.active_tab().ok_or("no active tab")?;
             self.close_editor_tab(tab, None)?;
@@ -646,15 +692,28 @@ impl EditorState {
         if self.tab_windows(tab).len() == 1 {
             return self.close_active_tab();
         }
+        let next = self
+            .tab_layout(tab)
+            .and_then(|layout| split_neighbor(&layout, focused))
+            .or_else(|| {
+                self.tab_windows(tab)
+                    .into_iter()
+                    .find(|window| *window != focused)
+            })
+            .ok_or("no neighboring pane")?;
         self.close_window(focused)?;
-        self.select_editor_window_after_layout_change(self.tab_windows(tab)[0])
+        self.select_editor_window_after_layout_change(next)
     }
     pub fn close_active_tab(&mut self) -> Result<(), &'static str> {
         let tab = self.active_tab().ok_or("no active tab")?;
-        let next = self
-            .editor_tabs()
-            .find(|other| other.id != tab)
-            .map(|tab| tab.id)
+        let tabs = self.editor_tabs().map(|tab| tab.id).collect::<Vec<_>>();
+        let index = tabs
+            .iter()
+            .position(|id| *id == tab)
+            .ok_or("no active tab")?;
+        let next = *tabs
+            .get(index + 1)
+            .or_else(|| index.checked_sub(1).and_then(|index| tabs.get(index)))
             .ok_or("cannot close the final tab")?;
         let plugin = self.graph.focused().filter(|id| {
             self.graph

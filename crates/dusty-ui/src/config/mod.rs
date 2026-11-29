@@ -265,7 +265,7 @@ pub fn apply_config_migration(
     crate::files::checked_atomic_write(
         &target,
         migrated.as_bytes(),
-        &crate::files::WriteExpectation::Exact(source.as_bytes().to_vec()),
+        &crate::files::WriteExpectation::Exact(source.as_bytes().into()),
     )
 }
 

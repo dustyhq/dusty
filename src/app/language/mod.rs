@@ -1458,7 +1458,7 @@ const LSP_CONTENT_MODIFIED_DELAY: Duration = Duration::from_millis(500);
 
 pub(in crate::app) enum NavigationRead {
     Matcher(MatcherSource),
-    Persisted(PersistedLocation),
+    Persisted(Option<PersistedLocation>),
     Lsp(crate::app::documents::LspNavigation),
     ByteRange(ByteRange, Option<std::sync::Arc<[u8]>>),
     /// The journal path and record to restore after checking the original file.

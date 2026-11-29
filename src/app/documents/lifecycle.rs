@@ -9,15 +9,14 @@ use crate::editor::BufferId;
 use crate::editor::EditorVersion;
 use crate::editor::EditorWindowVersion;
 use crate::editor::text::BufferRevision;
-use crate::editor::text::FileFormat;
 use crate::editor::text::LineEnding;
 use crate::editor::text::TextBuffer;
 use crate::editor::text::TextVersion;
-use crate::files::RecoveryBase;
 use crate::files::RequestId;
 use crate::files::VfsError;
 use crate::files::VfsResult;
 use crate::files::WriteExpectation;
+use crate::files::{PreparedSave, RecoveryBase};
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -26,7 +25,7 @@ pub(in crate::app) struct DocumentView<'a> {
     pub id: BufferId,
     pub path: Option<&'a Path>,
     pub text: &'a TextBuffer,
-    pub persisted: &'a [u8],
+    pub persisted: Arc<[u8]>,
     pub recovery_conflict: bool,
     pub new_file: bool,
     pub dirty: bool,
@@ -39,7 +38,6 @@ struct Version {
     path: Option<PathBuf>,
     text: TextVersion,
     revision: BufferRevision,
-    snapshot: Option<Box<(Arc<str>, FileFormat)>>,
 }
 impl DocumentView<'_> {
     fn version(&self) -> Version {
@@ -48,16 +46,7 @@ impl DocumentView<'_> {
             path: self.path.map(Path::to_path_buf),
             text: self.text.source_version(),
             revision: self.text.revision(),
-            snapshot: None,
         }
-    }
-    fn save_version(&self) -> Version {
-        let mut version = self.version();
-        version.snapshot = Some(Box::new((
-            self.text.to_string().into(),
-            self.text.format().clone(),
-        )));
-        version
     }
 }
 pub(in crate::app) enum DocumentFailure {
@@ -91,7 +80,6 @@ enum Operation {
     },
     Save {
         version: Version,
-        bytes: Vec<u8>,
         line_ending: Option<LineEnding>,
         target: PathBuf,
         quit: bool,
@@ -173,9 +161,8 @@ pub(in crate::app) enum DocumentChange {
     Saved {
         buffer: BufferId,
         text: TextVersion,
-        snapshot: Box<(Arc<str>, FileFormat)>,
+        saved: Box<PreparedSave>,
         revision: BufferRevision,
-        bytes: Vec<u8>,
         recovery_base: Option<RecoveryBase>,
         line_ending: Option<LineEnding>,
         target: PathBuf,
@@ -249,7 +236,14 @@ impl Documents {
         } else {
             base.join(path)
         };
-        let id = self.vfs.read(path.clone())?;
+        let id = self.vfs.read_document(
+            path.clone(),
+            None,
+            crate::files::DocumentRead {
+                undo: self.undo.clone(),
+                ..Default::default()
+            },
+        )?;
         self.pending_files.retain(|old, intent| {
             let keep =
                 !matches!(&intent.operation,Operation::Open {requested,..} if requested==&path);
@@ -317,7 +311,15 @@ impl Documents {
             return Err(DocumentFailure::Policy("dirty_reload"));
         }
         let path = view.path.ok_or(DocumentFailure::Policy("scratch_reload"))?;
-        let id = self.vfs.read(path.to_path_buf())?;
+        let id = self.vfs.read_document(
+            path.to_path_buf(),
+            None,
+            crate::files::DocumentRead {
+                undo: self.undo.clone(),
+                previous: Some(view.text.worker_snapshot()),
+                compare: check_disk.then(|| view.persisted.clone()),
+            },
+        )?;
         self.pending_files.insert(
             id,
             FileIntent {
@@ -381,20 +383,22 @@ impl Documents {
             WriteExpectation::Missing
         } else {
             // The worker resolves aliases before deciding whether this is a save-as.
-            WriteExpectation::Exact(view.persisted.to_vec())
+            WriteExpectation::Exact(view.persisted.clone())
         };
         request
             .authority
             .require(crate::editor::CommandAccess::Files)
             .map_err(|error| DocumentFailure::Error(error.to_string()))?;
-        let bytes = configured_file_bytes(view.text, request.policy);
-        let id = self.vfs.write_document(
+        let text = view.text.worker_snapshot();
+        let final_newline = request.policy.final_newline;
+        let line_ending = configured_line_ending(request.policy);
+        let id = self.vfs.write_text_document(
             target.clone(),
-            bytes.clone(),
             expectation,
             request.force,
             view.path.map(Path::to_path_buf),
             request.other_open_paths,
+            move || prepare_save(&text, final_newline, line_ending),
         )?;
         self.pending_files.insert(
             id,
@@ -404,9 +408,8 @@ impl Documents {
                     workspace: request.workspace,
                 },
                 operation: Operation::Save {
-                    version: view.save_version(),
-                    bytes,
-                    line_ending: configured_line_ending(request.policy),
+                    version: view.version(),
+                    line_ending,
                     target,
                     quit: request.quit,
                     close: request.close,
@@ -496,15 +499,20 @@ impl Documents {
                     path,
                     result,
                     recovery_base,
+                    prepared,
                     ..
                 },
             ) => {
                 if closed_paths.contains(&path) {
                     return Err(stale());
                 }
-                let text =
-                    crate::app::media::OpenedFile::from_bytes(&path, &result?, recovery_base)
-                        .map_err(DocumentFailure::Error)?;
+                let text = crate::app::media::OpenedFile::from_bytes(
+                    &path,
+                    &result?,
+                    prepared,
+                    recovery_base,
+                )
+                .map_err(DocumentFailure::Error)?;
                 DocumentChange::Open {
                     path,
                     line,
@@ -522,6 +530,7 @@ impl Documents {
                     path,
                     result,
                     recovery_base,
+                    prepared,
                     ..
                 },
             ) => {
@@ -541,7 +550,12 @@ impl Documents {
                     }
                 } else {
                     let bytes = result?;
-                    let changed = check_disk && bytes != current.persisted;
+                    let changed = check_disk
+                        && match prepared.as_deref() {
+                            Some(crate::files::PreparedRead::Unchanged) => false,
+                            Some(crate::files::PreparedRead::Text(_)) => true,
+                            None => bytes.as_slice() != current.persisted.as_ref(),
+                        };
                     if check_disk && (!changed || current.dirty) {
                         DocumentChange::DiskChecked {
                             buffer: version.id,
@@ -552,7 +566,7 @@ impl Documents {
                         DocumentChange::Reload {
                             buffer: version.id,
                             path: requested_path,
-                            text: TextBuffer::from_bytes_with_recovery_base(&bytes, recovery_base)
+                            text: super::read_text(prepared, &bytes, recovery_base)
                                 .map_err(|e| DocumentFailure::Error(e.to_string()))?,
                         }
                     }
@@ -561,7 +575,6 @@ impl Documents {
             (
                 Operation::Save {
                     version,
-                    bytes,
                     line_ending,
                     target: _,
                     quit,
@@ -571,6 +584,7 @@ impl Documents {
                 VfsResult::Write {
                     result,
                     path: target,
+                    saved,
                     recovery_base,
                     ..
                 },
@@ -587,9 +601,8 @@ impl Documents {
                 DocumentChange::Saved {
                     buffer: version.id,
                     text: version.text,
-                    snapshot: version.snapshot.expect("save snapshot"),
+                    saved: saved.ok_or_else(stale)?,
                     revision: version.revision,
-                    bytes,
                     recovery_base,
                     line_ending,
                     target,
@@ -666,28 +679,57 @@ pub(in crate::app) struct SaveRequest<'a> {
     pub other_open_paths: Vec<PathBuf>,
 }
 
+#[cfg(test)]
 pub(in crate::app) fn configured_file_bytes(
     text: &TextBuffer,
     configured: &crate::config::EditorConfig,
 ) -> Vec<u8> {
+    prepare_save(
+        text,
+        configured.final_newline,
+        configured_line_ending(configured),
+    )
+    .bytes
+    .to_vec()
+}
+
+fn prepare_save(
+    text: &TextBuffer,
+    final_newline: crate::config::FinalNewlinePolicy,
+    line_ending: Option<LineEnding>,
+) -> PreparedSave {
     use crate::config::FinalNewlinePolicy;
     let mut source = text.to_string();
-    match configured.final_newline {
-        FinalNewlinePolicy::Preserve => {}
-        FinalNewlinePolicy::Insert if !source.ends_with('\n') => source.push('\n'),
-        FinalNewlinePolicy::Remove => {
-            while source.ends_with('\n') {
-                source.pop();
-            }
+    let old_end = source.len();
+    let suffix = match final_newline {
+        FinalNewlinePolicy::Insert if !source.ends_with('\n') => {
+            source.push('\n');
+            Some((old_end, old_end))
         }
-        FinalNewlinePolicy::Insert => {}
-    }
+        FinalNewlinePolicy::Remove if source.ends_with('\n') => {
+            let start = source.trim_end_matches('\n').len();
+            source.truncate(start);
+            Some((start, old_end))
+        }
+        _ => None,
+    };
     let mut format = text.format().clone();
-    if let Some(ending) = configured_line_ending(configured) {
+    if let Some(ending) = line_ending {
         format.preferred_line_ending = ending;
-        format.line_endings = vec![ending; source.bytes().filter(|byte| *byte == b'\n').count()];
+        format.line_endings =
+            vec![ending; source.bytes().filter(|byte| *byte == b'\n').count()].into();
     }
-    crate::editor::text::encode_utf8(&source, &format)
+    let bytes = crate::editor::text::encode_utf8(&source, &format);
+    // Derive the format of the actual bytes (including an inserted or removed separator).
+    let saved = crate::editor::text::decode_utf8(&bytes).expect("encoded UTF-8");
+    PreparedSave {
+        bytes: bytes.into(),
+        matches_source: saved.text == source,
+        text: saved.text.into(),
+        format: saved.format,
+        source_format: text.format().clone(),
+        suffix,
+    }
 }
 
 fn configured_line_ending(configured: &crate::config::EditorConfig) -> Option<LineEnding> {
@@ -735,7 +777,7 @@ mod tests {
             id,
             path: b.path.as_deref(),
             text: &b.text,
-            persisted: b.persisted_bytes(),
+            persisted: b.persisted_bytes_snapshot(),
             recovery_conflict: b.recovery_conflict.is_some(),
             new_file: b.new_file,
             dirty: b.dirty,
@@ -768,6 +810,7 @@ mod tests {
                 },
             },
             event: VfsResult::Read {
+                prepared: None,
                 recovery_base: None,
                 id: RequestId(1),
                 path: "/workspace/file".into(),
@@ -800,7 +843,7 @@ mod tests {
             config.editor.final_newline = policy;
             let bytes = configured_file_bytes(&state.buffers[buffer].text, &config.editor);
             assert_eq!(bytes, disk);
-            let version = view(&state, buffer).save_version();
+            let version = view(&state, buffer).version();
             let mut draft = state.draft();
             assert!(draft.save_document(
                 buffer,
@@ -845,7 +888,7 @@ mod tests {
             config.editor.line_endings = ending;
             let bytes = configured_file_bytes(&state.buffers[buffer].text, &config.editor);
             assert_eq!(bytes, disk);
-            let version = view(&state, buffer).save_version();
+            let version = view(&state, buffer).version();
             let mut draft = state.draft();
             assert!(draft.save_document(
                 buffer,
@@ -895,6 +938,7 @@ mod tests {
         );
         let mut reply = reload(&state, &workspace, buffer);
         reply.event = VfsResult::Read {
+            prepared: None,
             recovery_base: None,
             id: RequestId(1),
             path: "/workspace/b".into(),
@@ -975,7 +1019,7 @@ mod tests {
             .unwrap();
         let old = workspace();
         let current = workspace();
-        let version = view(&state, buffer).save_version();
+        let version = view(&state, buffer).version();
         let reply = FileReply {
             id: RequestId(1),
             intent: FileIntent {
@@ -985,7 +1029,6 @@ mod tests {
                 },
                 operation: Operation::Save {
                     version,
-                    bytes: b"saved".to_vec(),
                     line_ending: None,
                     target: "/workspace/file".into(),
                     quit: false,
@@ -994,6 +1037,11 @@ mod tests {
                 },
             },
             event: VfsResult::Write {
+                saved: Some(Box::new(prepare_save(
+                    &TextBuffer::from_text("saved"),
+                    crate::config::FinalNewlinePolicy::Preserve,
+                    None,
+                ))),
                 recovery_base: None,
                 id: RequestId(1),
                 path: "/workspace/file".into(),
@@ -1085,8 +1133,7 @@ mod tests {
                     workspace: workspace.version(),
                 },
                 operation: Operation::Save {
-                    version: view(state, id).save_version(),
-                    bytes: b"old".to_vec(),
+                    version: view(state, id).version(),
                     line_ending: None,
                     target: "/workspace/file".into(),
                     quit: true,
@@ -1095,6 +1142,11 @@ mod tests {
                 },
             },
             event: VfsResult::Write {
+                saved: Some(Box::new(prepare_save(
+                    view(state, id).text,
+                    crate::config::FinalNewlinePolicy::Preserve,
+                    None,
+                ))),
                 recovery_base: None,
                 id: RequestId(1),
                 path: "/workspace/file".into(),
@@ -1116,8 +1168,7 @@ mod tests {
             buffer,
             text,
             revision,
-            bytes,
-            snapshot,
+            saved,
             target,
             ..
         } = plan
@@ -1127,7 +1178,7 @@ mod tests {
             panic!("save")
         };
         let mut candidate = state.draft();
-        assert!(candidate.save_document(buffer, &text, revision, bytes, target, *snapshot));
+        assert!(candidate.save_prepared_document(buffer, &text, revision, target, *saved, None));
         state = candidate.accept(&state.version()).unwrap();
         assert!(state.buffers[id].dirty);
         assert_eq!(state.buffers[id].persisted_bytes(), b"old");

@@ -1473,7 +1473,7 @@ impl ConflictReview {
             file.relative().as_os_str().to_owned(),
         ];
         // Git reopens the file, so a write after this check can still race with add.
-        self.validate_file(file, &WriteExpectation::Exact(resolved))?;
+        self.validate_file(file, &WriteExpectation::Exact(resolved.into()))?;
         match super::command::supervised_git_status(&self.workdir, &args, OPERATION_TIMEOUT) {
             Ok(true) => Ok(()),
             _ => Err(GitConflictResolveError::SaveFailed),
@@ -1545,7 +1545,7 @@ fn worktree_expectation(
         entry = entry.parent().ok_or_else(not_text)?;
     }
     match files::read_file_bounded(path, maximum_bytes) {
-        Ok(bytes) => Ok(WriteExpectation::Exact(bytes)),
+        Ok(bytes) => Ok(WriteExpectation::Exact(bytes.into())),
         Err(VfsError::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
             Ok(WriteExpectation::Missing)
         }
