@@ -267,6 +267,7 @@ struct App {
     git: crate::app::git::Git,
     git_screen: Option<crate::git::screen::GitScreen>,
     git_screen_visible: bool,
+    git_file_open: Option<crate::files::RequestId>,
     /// Whether the terminal Dusty runs in has focus, as far as its focus reports say.
     host_focused: bool,
     /// When the dashboard logo's dust started blowing; its frame counts from here.
@@ -375,7 +376,9 @@ pub fn run_interactive(
     // A key, click or resize since the last frame; the first frame may wait, input never.
     let mut user_input = false;
     while !application.should_quit {
+        let git_file_open = application.git_file_open;
         application.process_vfs_results();
+        input_arrived |= application.git_file_open != git_file_open;
         application.process_input_replacement();
         application.process_select_replacement();
         // Git commands need status from the start, not only once a file or the tree is open.

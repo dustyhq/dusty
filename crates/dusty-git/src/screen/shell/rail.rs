@@ -75,7 +75,14 @@ pub(super) fn paint(app: &mut GitScreen, frame: &mut Frame, pane: usize, rect: R
             .snapshot
             .iter()
             .flat_map(|snapshot| &snapshot.entries)
-            .filter_map(|entry| app.numstat.get(&entry.relative_path).copied().flatten())
+            .filter_map(|entry| {
+                app.path_numstat(
+                    &entry.relative_path,
+                    entry.status == GitFileStatus::Untracked,
+                )
+                .copied()
+                .flatten()
+            })
             .fold((0u32, 0u32), |(a, r), (x, y)| (a + x, r + y));
         if added > 0 || removed > 0 {
             count = format!("{count} · {}", diffstat(added, removed));
@@ -449,7 +456,14 @@ fn change_row(
         }
         let (added, removed) = below
             .iter()
-            .filter_map(|entry| app.numstat.get(&entry.relative_path).copied().flatten())
+            .filter_map(|entry| {
+                app.path_numstat(
+                    &entry.relative_path,
+                    entry.status == GitFileStatus::Untracked,
+                )
+                .copied()
+                .flatten()
+            })
             .fold((0, 0), |(a, r), (x, y)| (a + x, r + y));
         let mut name_right = right;
         if rect.w >= 30 && (added > 0 || removed > 0) {
@@ -544,7 +558,7 @@ fn change_row(
     }
     // Right 9: `+n −m`.
     let counts = (rect.w >= 30)
-        .then(|| app.numstat.get(&row.value))
+        .then(|| app.path_numstat(&row.value, untracked))
         .flatten();
     let mut path_right = right;
     if let Some(counts) = counts {
@@ -948,8 +962,6 @@ fn commit_files(app: &GitScreen, frame: &mut Frame, rect: Rect) {
     if rows.is_empty() {
         let text = if commit.filter.active() {
             "No matching files"
-        } else if commit.message == "Loading commit…" {
-            "Loading commit…"
         } else {
             "No changed files"
         };

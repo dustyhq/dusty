@@ -199,21 +199,6 @@ pub(super) fn tip_decorations(
 }
 
 impl Commit {
-    fn loading(id: String) -> Self {
-        Self {
-            id,
-            author: String::new(),
-            date: String::new(),
-            decorations: String::new(),
-            message: "Loading commit…".into(),
-            files: Vec::new(),
-            selected: 0,
-            cursor: 0,
-            filter: filter::ListFilter::default(),
-            collapsed: BTreeSet::new(),
-            rows_memo: memo::CommitMemo::default(),
-        }
-    }
     pub fn parse(text: &str, selected_ref: Option<&str>) -> Option<Self> {
         let mut parts = text.split('\0');
         let id = parts.next()?.to_owned();
@@ -325,17 +310,35 @@ impl Commit {
         }
     }
 }
+pub(super) fn commit_file_args(commit: &Commit) -> Option<Vec<std::ffi::OsString>> {
+    let file = commit.files.get(commit.selected)?;
+    Some(vec![
+        "--literal-pathspecs".into(),
+        "show".into(),
+        "--no-ext-diff".into(),
+        "--no-textconv".into(),
+        "--format=".into(),
+        "--first-parent".into(),
+        "--no-renames".into(),
+        "--patch".into(),
+        commit.id.clone().into(),
+        "--".into(),
+        file.path.clone().into_os_string(),
+    ])
+}
+
 impl GitScreen {
     pub(super) fn load_commit(&mut self, id: String) {
-        if self.commit.as_ref().is_some_and(|commit| commit.id == id) {
+        if self.commit_requested.as_ref() == Some(&id) && self.jobs.preview_loading()
+            || !self.jobs.preview_loading()
+                && self.commit.as_ref().is_some_and(|commit| commit.id == id)
+        {
             return;
         }
-        self.jobs.cancel_preview();
-        self.commit = Some(Commit::loading(id.clone()));
+        self.preview_started = Some(std::time::Instant::now());
+        self.commit_requested = Some(id.clone());
+        self.pending_commit = None;
         self.preview_args = None;
-        self.preview_cursor = None;
-        self.preview_anchor = None;
-        self.preview = "Loading commit…".into();
         let result = self.run(
             Request::CommitInfo,
             vec![
@@ -356,30 +359,22 @@ impl GitScreen {
                 "--".into(),
             ],
         );
-        self.report(result);
+        if result.is_err() {
+            self.commit_preview_failed();
+        }
     }
     pub(super) fn load_commit_file(&mut self) {
         self.clear_hunks();
-        self.jobs.cancel_preview();
-        self.preview_anchor = None;
-        let Some(commit) = &self.commit else { return };
-        let Some(file) = commit.files.get(commit.selected) else {
-            self.preview = "This commit has no file changes".into();
+        if self.commit_requested.is_some() {
             return;
-        };
-        self.load_git_preview(vec![
-            "--literal-pathspecs".into(),
-            "show".into(),
-            "--no-ext-diff".into(),
-            "--no-textconv".into(),
-            "--format=".into(),
-            "--first-parent".into(),
-            "--no-renames".into(),
-            "--patch".into(),
-            commit.id.clone().into(),
-            "--".into(),
-            file.path.clone().into_os_string(),
-        ]);
+        }
+        let Some(commit) = &self.commit else { return };
+        if let Some(args) = commit_file_args(commit) {
+            self.load_git_preview(args);
+        } else {
+            self.jobs.cancel_preview();
+            self.preview = "This commit has no file changes".into();
+        }
     }
     pub(super) fn message_key(&mut self, key: &KeyEvent) -> bool {
         let Some(offset) = self.message_scroll.as_mut() else {

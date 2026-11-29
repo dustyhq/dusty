@@ -1873,21 +1873,44 @@ impl App {
 }
 
 impl App {
-    /// Open a file at a 1-based line: Dusty Git's `e` on a diff line.
-    pub(in crate::app) fn edit_path_at(&mut self, path: PathBuf, line: usize) {
+    /// Open a Git target without handing focus to the editor before the file is ready.
+    pub(in crate::app) fn open_file_from_git(&mut self, path: PathBuf, line: Option<usize>) {
+        self.cancel_git_file_open();
         self.record_jump();
         let navigation = self
             .window_session
             .navigation_stamp(self.state.window_version(), self.state.active_view());
-        if let Err(e) = self.documents.request_open_at_line(
+        match self.documents.request_open_at_line(
             path,
             &self.state.workspace_root,
             &self.state.window_version(),
             self.workspace.version(),
             navigation,
-            Some(line.saturating_sub(1)),
+            line.map(|line| line.saturating_sub(1)),
         ) {
-            self.show_document_failure(e);
+            Ok(id) if self.git_screen_visible => {
+                self.git_file_open = Some(id);
+                if let Some(screen) = &mut self.git_screen {
+                    screen.begin_file_open();
+                }
+            }
+            Ok(_) => {}
+            Err(error) => {
+                if let Some(screen) = self.git_screen.as_mut().filter(|_| self.git_screen_visible) {
+                    screen.file_open_failed();
+                } else {
+                    self.show_document_failure(error);
+                }
+            }
+        }
+    }
+
+    pub(in crate::app) fn cancel_git_file_open(&mut self) {
+        if let Some(id) = self.git_file_open.take() {
+            self.documents.cancel_request(id);
+            if let Some(screen) = &mut self.git_screen {
+                screen.finish_file_open();
+            }
         }
     }
 
@@ -2623,6 +2646,14 @@ impl App {
 impl App {
     pub(in crate::app) fn process_file_reply(&mut self, reply: crate::app::documents::FileReply) {
         use crate::app::documents::DocumentChange;
+        let git_open = self.git_file_open == Some(reply.id());
+        if git_open {
+            self.git_file_open = None;
+            if let Some(screen) = &mut self.git_screen {
+                // Stay in Git if any part of applying this read fails.
+                screen.file_open_failed();
+            }
+        }
         let stage = self.input.take_stage_save(reply.id());
         let close_save = reply.close_save().cloned();
         if let Err(error) = self
@@ -2632,7 +2663,9 @@ impl App {
             if let Some(token) = &close_save {
                 self.window_session.fail_editor_close_save(token);
             }
-            self.show_error(error);
+            if !git_open {
+                self.show_error(error);
+            }
             return;
         }
         if let Err(error) = reply.check_save_destination(
@@ -2644,7 +2677,9 @@ impl App {
             if let Some(token) = &close_save {
                 self.window_session.fail_editor_close_save(token);
             }
-            self.show_document_failure(error);
+            if !git_open {
+                self.show_document_failure(error);
+            }
             return;
         }
         let current = self.state.version();
@@ -2664,7 +2699,9 @@ impl App {
                 if let Some(token) = &close_save {
                     self.window_session.fail_editor_close_save(token);
                 }
-                self.show_document_failure(e);
+                if !git_open {
+                    self.show_document_failure(e);
+                }
                 return;
             }
         };
@@ -2685,7 +2722,9 @@ impl App {
                     );
                 if activate {
                     if let Err(error) = candidate.open_document(text, path.clone()) {
-                        self.show_error(error);
+                        if !git_open {
+                            self.show_error(error);
+                        }
                         return;
                     }
                 } else {
@@ -2710,6 +2749,12 @@ impl App {
                         self.show_error(error);
                     }
                     self.ensure_cursor_visible();
+                }
+                if git_open && activate {
+                    if let Some(screen) = &mut self.git_screen {
+                        screen.finish_file_open();
+                    }
+                    self.git_screen_visible = false;
                 }
                 self.record_recent_file(path.clone());
             }

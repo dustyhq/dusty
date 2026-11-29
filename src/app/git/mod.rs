@@ -48,7 +48,7 @@ use crate::ui::UiGitSignKind;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 type SignSource = (
     u64,
@@ -103,6 +103,7 @@ pub(super) struct Git {
     branch_root: Option<(u64, PathBuf)>,
     branch_list_scope: Option<(PathBuf, u64)>,
     show_worktrees: bool,
+    worktree_removal: Option<(Instant, GitWorktreeTarget)>,
     /// The previewed whole-file replacement waiting for its confirmation. The plan is rebuilt
     /// when the answer arrives, so a plan previewed against one repository state is never applied
     /// to another.
@@ -2576,8 +2577,11 @@ impl App {
         let Some(repository) = self.git_repository() else {
             return;
         };
-        match self.git.review_worktree_removal(&repository, target) {
-            Ok(()) => self.show_worktree_check(),
+        match self
+            .git
+            .review_worktree_removal(&repository, target.clone())
+        {
+            Ok(()) => self.git.worktree_removal = Some((Instant::now(), target)),
             Err(error) => self.show_error(error),
         }
     }
@@ -2735,6 +2739,11 @@ impl App {
             self.show_error("Git status is not ready; is this a Git repository?");
             return;
         };
+        let target = match &action {
+            GitDestructiveAction::RemoveWorktree(reviewed) => {
+                reviewed.as_ref().map(|reviewed| reviewed.target().clone())
+            }
+        };
         let result = match action {
             GitDestructiveAction::RemoveWorktree(Some(reviewed)) => self.git.start_worktree_remove(
                 &self.state,
@@ -2749,7 +2758,7 @@ impl App {
         match result {
             Ok(()) => {
                 self.git.show_worktrees_after_change();
-                self.show_worktree_check();
+                self.git.worktree_removal = target.map(|target| (Instant::now(), target));
             }
             Err(error) => self.show_error(error),
         }
@@ -2759,25 +2768,43 @@ impl App {
 impl App {
     pub(in crate::app) fn process_git_branch_events(&mut self) {
         // One poll per handler call: the service is one shot.
-        let reviewing_removal = self
+        const CHECK_DELAY: Duration = Duration::from_millis(300);
+        let showing_check = self
             .input
             .prompt()
             .is_some_and(|prompt| prompt.kind == PromptKind::GitWorktreeCheck);
         let result = self
             .git
             .poll_branch_outcome(self.workspace.root_revision(), &self.state.workspace_root);
-        if reviewing_removal {
-            if self.git.removing_worktree() {
-                self.show_worktree_removing();
-            } else if !self.git.branches.removal_pending() {
+        let reviewing_removal = if self.git.branch_request_id.is_none() {
+            let tracked_removal = self.git.worktree_removal.take().is_some();
+            if showing_check {
                 self.close_prompt();
             }
-        }
+            tracked_removal
+        } else {
+            if self.git.worktree_removal.as_ref().is_some_and(|(started, target)| {
+                started.elapsed() >= CHECK_DELAY
+                    && matches!(self.search.selected_picker_payload(),
+                        Some(crate::app::picker::PickerPayload::GitWorktree { removal_target: Some(selected), .. })
+                            if selected == target)
+            }) {
+                if self.input.prompt().is_none() {
+                    self.show_worktree_check();
+                }
+                if self.git.removing_worktree() && self.input.prompt().is_some_and(|prompt| prompt.kind == PromptKind::GitWorktreeCheck) {
+                    self.show_worktree_removing();
+                }
+            }
+            false
+        };
         let outcome = match result {
             Ok(Some(outcome)) => Some(outcome),
             Ok(None) => None,
             Err(error) => {
-                self.show_error(error);
+                if !reviewing_removal || error != GitBranchError::Cancelled.to_string() {
+                    self.show_error(error);
+                }
                 None
             }
         };

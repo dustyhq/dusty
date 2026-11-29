@@ -125,13 +125,26 @@ fn repository(root: &Path) {
 }
 
 #[test]
+fn git_screen_matches_a_nested_workspace() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let nested = root.join("src");
+    fs::create_dir_all(&nested).unwrap();
+    repository(&root);
+    let screen = crate::git::screen::GitScreen::open(&nested).unwrap();
+
+    assert!(screen.is_worktree_at(&nested));
+    assert!(!screen.is_worktree_at(temp.path()));
+}
+
+#[test]
 fn git_tab_e_opens_the_line_in_a_buffer_and_esc_returns_to_the_editor_where_it_was() {
     let (_dirs, mut app) = app();
     let root = app.state.workspace_root.clone();
     repository(&root);
     app.handle_event(UiEvent::Resize(120, 36));
     // The editor has a buffer of its own, its cursor on line 10.
-    app.edit_path_at(root.join("a.txt"), 10);
+    app.open_file_from_git(root.join("a.txt"), Some(10));
     wait_vfs(&mut app);
     assert_eq!(cursor(&app), (root.join("a.txt"), 9));
 
@@ -154,12 +167,14 @@ fn git_tab_e_opens_the_line_in_a_buffer_and_esc_returns_to_the_editor_where_it_w
     // `0` focuses the reader. Its first code line is the hunk's first context line (27);
     // the deleted line opens at the line that took its place (30).
     key(&mut app, "0 e");
-    assert!(!app.git_screen_visible);
+    assert!(app.git_screen_visible);
+    assert_eq!(cursor(&app), (root.join("a.txt"), 9));
     assert!(
         app.git_screen.is_some(),
         "Dusty Git waits behind the buffer"
     );
     wait_vfs(&mut app);
+    assert!(!app.git_screen_visible);
     assert_eq!(cursor(&app), (root.join("a.txt"), 26));
 
     key(&mut app, "space g g");

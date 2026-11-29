@@ -368,7 +368,7 @@ impl App {
         match effect {
             AppEffect::GitScreenOpen => {
                 if let Some(screen) = &mut self.git_screen
-                    && (screen.in_tutor() || screen.root() == self.state.workspace_root)
+                    && (screen.in_tutor() || screen.is_worktree_at(&self.state.workspace_root))
                 {
                     screen.set_icon_mode(self.configuration.settings().ui.explorer.icon_mode);
                     screen.configure_input(self.configuration.settings());
@@ -377,6 +377,7 @@ impl App {
                 } else {
                     match crate::git::screen::GitScreen::open(&self.state.workspace_root) {
                         Ok(mut screen) => {
+                            self.cancel_git_file_open();
                             screen
                                 .set_icon_mode(self.configuration.settings().ui.explorer.icon_mode);
                             screen.configure_input(self.configuration.settings());

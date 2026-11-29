@@ -573,6 +573,7 @@ impl App {
             git: crate::app::git::Git::default(),
             git_screen: None,
             git_screen_visible: false,
+            git_file_open: None,
             host_focused: true,
             dashboard_logo_epoch: std::time::Instant::now(),
             clipboard: crate::app::editing::clipboard::Clipboard::default(),

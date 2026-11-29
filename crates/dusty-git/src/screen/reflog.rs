@@ -15,7 +15,7 @@ impl GitScreen {
         let message = self
             .commit
             .as_ref()
-            .filter(|commit| commit.id == id && commit.message != "Loading commit…")
+            .filter(|commit| commit.id == id)
             .and_then(|commit| commit.message.lines().next())
             .filter(|message| !message.is_empty())
             .unwrap_or(&event)

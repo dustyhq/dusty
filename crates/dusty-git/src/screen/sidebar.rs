@@ -404,7 +404,7 @@ impl GitScreen {
             deadline: GitBranchRequest::REMOVAL_STATUS_TIMEOUT,
         });
         match result {
-            Ok(_) => self.show_removal_check(),
+            Ok(_) => self.start_removal_check(),
             Err(error) => self.notice = error.to_string(),
         }
     }

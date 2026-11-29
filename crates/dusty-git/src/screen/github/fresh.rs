@@ -85,8 +85,6 @@ pub(super) struct Fresh {
     warmed: Option<WarmScope>,
     idle_since: Option<Instant>,
     sweep: Instant,
-    /// Row identities that changed in the last merge; highlighted for one repaint.
-    pub(super) flash: HashSet<String>,
     prefetched: HashSet<Key>,
     rest: (usize, usize, Instant),
     /// The cursor moved to the row in `rest` from another row of the same list.
@@ -137,7 +135,6 @@ impl Fresh {
             warmed: None,
             idle_since: None,
             sweep: Instant::now(),
-            flash: HashSet::new(),
             prefetched: HashSet::new(),
             rest: (0, usize::MAX, Instant::now()),
             moving: false,
@@ -181,7 +178,6 @@ impl Fresh {
         self.remote = None;
         self.rows = Default::default();
         self.prefetched.clear();
-        self.flash.clear();
         self.live = None;
         self.live_key = None;
         self.undo.clear();
@@ -916,8 +912,6 @@ impl Workspace {
                 row
             },
         );
-        self.fresh.flash.extend(merged.changed);
-        self.fresh.flash.extend(merged.inserted);
         let value = Value::Array(merged.rows);
         Reply {
             text: value.to_string(),

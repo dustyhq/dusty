@@ -71,6 +71,7 @@ fn control_direction(key: &KeyEvent) -> Option<SpatialDirection> {
 
 /// History's first read, in commits (lazygit's is also 300).
 const HISTORY_PAGE: usize = 300;
+const LOADING_DELAY: Duration = Duration::from_millis(300);
 /// History's `git log` format (`shell::parse_history` reads it).
 const HISTORY_FORMAT: &str = "--format=%H%x09%P%x09%an%x09%ad%x09%D%x09%s";
 
@@ -483,7 +484,10 @@ pub struct GitScreen {
     /// `End` asked for the whole log: the cursor goes to its last row when it lands.
     history_to_end: bool,
     /// `+added −removed` per changed path; `None` for binary files.
-    numstat: std::collections::HashMap<PathBuf, Option<(u32, u32)>>,
+    numstat: shell::Numstat,
+    untracked_numstat: shell::Numstat,
+    untracked_job: Option<std::thread::JoinHandle<shell::Numstat>>,
+    untracked_next: Option<Vec<PathBuf>>,
     /// Index against HEAD, for the commit sheet.
     staged_numstat: std::collections::HashMap<PathBuf, Option<(u32, u32)>>,
     staged_patch: String,
@@ -498,7 +502,9 @@ pub struct GitScreen {
     reflog_error: Option<String>,
     /// Keep identity-bound recovery/reference forms until the worker accepts the effect.
     reflog_submitting: bool,
+    // The published target labels the visible rows, not the read in flight.
     history_target: Option<(PathBuf, OsString)>,
+    history_requested: Option<(PathBuf, OsString)>,
     stashes: Option<Vec<StashEntry>>,
     tags: Option<Vec<String>>,
     remotes: Option<Vec<String>>,
@@ -515,6 +521,14 @@ pub struct GitScreen {
     file_selection: selection::FileSelection,
     preview: Preview,
     preview_args: Option<Vec<OsString>>,
+    preview_reset: bool,
+    preview_wait_shown: bool,
+    preview_started: Option<std::time::Instant>,
+    file_open_started: Option<std::time::Instant>,
+    file_open_wait_shown: bool,
+    preview_title: Vec<shell::chrome::Span>,
+    commit_requested: Option<String>,
+    pending_commit: Option<commit::Commit>,
     ref_preview_target: Option<String>,
     /// `ref_preview_target`'s log as it arrived, one entry per reader row (the reader paints
     /// them as History does); read only while that target is set.
@@ -558,6 +572,7 @@ pub struct GitScreen {
     help: bool,
     busy: bool,
     branch_mutation: bool,
+    removal_started: Option<std::time::Instant>,
     refreshing: bool,
     refs_loading: bool,
     refresh_started: Instant,
@@ -610,6 +625,13 @@ impl GitScreen {
                     .to_string_lossy()
                     .into_owned()
             });
+        let operation_bar = crate::read_operation_state(&root).ok().and_then(|state| {
+            let mut bar = GitOperationBar::of(&state)?;
+            // Reserve the banner without claiming to know the conflict state.
+            bar.phase.clear();
+            bar.actions.clear();
+            Some(bar)
+        });
         let mut screen = Self {
             project,
             icon_mode: crate::config::ExplorerIconMode::Unicode,
@@ -620,7 +642,7 @@ impl GitScreen {
             layout_mode: shell::layout::Mode::Narrow,
             status: GitStatusWorker::default(),
             snapshot: None,
-            operation_bar: None,
+            operation_bar,
             branches: GitBranchWorker::default(),
             refs: None,
             mutation: GitMutationWorker::default(),
@@ -642,6 +664,9 @@ impl GitScreen {
             history_more: false,
             history_to_end: false,
             numstat: std::collections::HashMap::new(),
+            untracked_numstat: std::collections::HashMap::new(),
+            untracked_job: None,
+            untracked_next: None,
             staged_numstat: std::collections::HashMap::new(),
             staged_patch: String::new(),
             commit_options: [false; 3],
@@ -652,6 +677,7 @@ impl GitScreen {
             reflog_error: None,
             reflog_submitting: false,
             history_target: None,
+            history_requested: None,
             stashes: None,
             tags: None,
             remotes: None,
@@ -668,6 +694,14 @@ impl GitScreen {
             file_selection: selection::FileSelection::default(),
             preview: Preview::default(),
             preview_args: None,
+            preview_reset: false,
+            preview_wait_shown: false,
+            preview_started: None,
+            file_open_started: None,
+            file_open_wait_shown: false,
+            preview_title: Vec::new(),
+            commit_requested: None,
+            pending_commit: None,
             ref_preview_target: None,
             ref_log: Vec::new(),
             ref_preview: None,
@@ -703,6 +737,7 @@ impl GitScreen {
             help: false,
             busy: false,
             branch_mutation: false,
+            removal_started: None,
             refreshing: false,
             refs_loading: false,
             refresh_started: Instant::now(),
@@ -730,6 +765,39 @@ impl GitScreen {
     }
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// Check the discovered worktree, including when the editor is open in a subfolder.
+    pub fn is_worktree_at(&self, path: &Path) -> bool {
+        if path == self.root {
+            return true;
+        }
+        git2::Repository::discover(path)
+            .ok()
+            .and_then(|repo| repo.workdir().map(native_path))
+            .is_some_and(|root| root == self.root)
+    }
+
+    /// Keep Git visible while the host loads the requested file.
+    pub fn begin_file_open(&mut self) {
+        self.notice.clear();
+        self.file_open_started = Some(std::time::Instant::now());
+        self.file_open_wait_shown = false;
+    }
+
+    /// Clear the pending file notice when the host no longer waits for the file.
+    pub fn finish_file_open(&mut self) {
+        self.file_open_started = None;
+        self.file_open_wait_shown = false;
+        if self.notice == "Couldn't open the file" {
+            self.notice.clear();
+        }
+    }
+
+    /// Report a failed handoff without closing the Git screen.
+    pub fn file_open_failed(&mut self) {
+        self.finish_file_open();
+        self.notice = "Couldn't open the file".into();
     }
     pub fn set_icon_mode(&mut self, mode: crate::config::ExplorerIconMode) {
         self.icon_mode = mode;
@@ -950,14 +1018,18 @@ impl GitScreen {
     }
     fn refresh(&mut self) -> Result<(), String> {
         if self
-            .history_target
+            .history_requested
             .as_ref()
             .is_some_and(|(root, _)| root != &self.root && !root.is_dir())
         {
-            self.history_target = None;
+            self.history_requested = None;
+            self.history_limit = HISTORY_PAGE;
+            self.history_to_end = false;
         }
         self.jobs.cancel_reads();
         self.refresh_started = Instant::now();
+        self.pending_commit = None;
+        self.commit_requested = None;
         self.ref_preview = None;
         self.refreshing = true;
         self.status
@@ -1109,7 +1181,15 @@ impl GitScreen {
         };
         self.refresh_conflicts();
         self.reconcile_file_selection();
-        self.count_untracked();
+        self.untracked_next = self.snapshot.as_ref().map(|snapshot| {
+            snapshot
+                .entries
+                .iter()
+                .filter(|entry| entry.status == GitFileStatus::Untracked)
+                .take(256)
+                .map(|entry| entry.relative_path.clone())
+                .collect()
+        });
         self.refreshing = false;
         if !self.refs_loading {
             self.refreshing_after_write = false;
@@ -1124,6 +1204,21 @@ impl GitScreen {
                     .map(|row| row.value.clone())
             })
             .collect::<Vec<_>>();
+        let stash_selection = selections[3].as_ref().and_then(|reference| {
+            let selected = self
+                .stashes
+                .iter()
+                .flatten()
+                .find(|stash| Path::new(&stash.reference) == reference)?;
+            let occurrence = self
+                .stashes
+                .iter()
+                .flatten()
+                .rev()
+                .filter(|stash| stash.id == selected.id)
+                .position(|stash| stash.reference == selected.reference)?;
+            Some((selected.id.clone(), occurrence))
+        });
         let github_changed = self.github.poll();
         // A deep link's `#n` that turned out to be an issue moves the tab.
         if let Some(page) = self.github.take_link_page() {
@@ -1147,7 +1242,8 @@ impl GitScreen {
         };
         let mut changed = false;
         let mut reload_preview = false;
-        let history_was_loading = self.history_loading;
+        let mut history_selection_reset = false;
+        let mut stashes_reloaded = false;
         // A big status's Changes rows are built on a thread; the status shows with them.
         let mut arrived = None;
         match self.status.poll() {
@@ -1198,22 +1294,19 @@ impl GitScreen {
             reload_preview = self.last_list == 0;
             changed = true;
         }
-        let reviewing_removal = self.form.as_ref().is_some_and(|form| {
+        let removal_progress = self.form.as_ref().is_some_and(|form| {
             matches!(
                 form.action,
                 FormAction::ActionMessage {
                     checking_removal: true,
                     ..
-                }
+                } | FormAction::RemovingWorktree
             )
         });
-        let removal_progress = reviewing_removal
-            || self
-                .form
-                .as_ref()
-                .is_some_and(|form| matches!(form.action, FormAction::RemovingWorktree));
         let branch_reply = self.branches.poll();
-        if removal_progress && !matches!(&branch_reply, Ok(None)) {
+        let reviewing_removal =
+            !matches!(&branch_reply, Ok(None)) && self.removal_started.take().is_some();
+        if removal_progress && reviewing_removal {
             self.form = None;
         }
         match branch_reply {
@@ -1233,7 +1326,7 @@ impl GitScreen {
                 let (reviewed, change) = (reviewed.clone(), change.clone());
                 self.branch_mutation = false;
                 self.busy = false;
-                if reviewing_removal {
+                if reviewing_removal && self.form.is_none() {
                     self.confirm_sidebar_worktree_remove(reviewed, change);
                 }
                 changed = true;
@@ -1267,14 +1360,30 @@ impl GitScreen {
                     self.busy = false;
                     self.branch_mutation = false;
                 }
-                self.notice = e.to_string();
+                if !(reviewing_removal && e == crate::GitBranchError::Cancelled) {
+                    self.notice = e.to_string();
+                }
                 changed = true;
             }
             _ => {}
         }
-        if reviewing_removal && self.branches.removing_worktree() {
-            self.show_removing_worktree();
-            changed = true;
+        if self
+            .removal_started
+            .is_some_and(|start| start.elapsed() >= LOADING_DELAY)
+        {
+            if self.branches.removing_worktree()
+                && (self.form.is_none()
+                    || removal_progress
+                        && self.form.as_ref().is_some_and(|form| {
+                            !matches!(form.action, FormAction::RemovingWorktree)
+                        }))
+            {
+                self.show_removing_worktree();
+                changed = true;
+            } else if self.form.is_none() && self.branches.removal_pending() {
+                self.show_removal_check();
+                changed = true;
+            }
         }
         match self.hunks.poll() {
             Ok(Some(snapshot)) => {
@@ -1298,7 +1407,7 @@ impl GitScreen {
                     self.preview_args = None;
                     self.preview_cursor = None;
                     self.preview_anchor = None;
-                    self.preview = "Loading…".into();
+                    self.preview = Preview::default();
                     "Discarded unstaged changes. Staged changes were kept.".into()
                 } else {
                     self.stage_notice.take().unwrap_or_default()
@@ -1342,19 +1451,29 @@ impl GitScreen {
                         self.ref_log = entries;
                         preview
                     } else {
+                        self.ref_log.clear();
                         Preview::git(&text, path.as_deref())
                     };
-                    self.update_preview(preview);
-                    self.preview_anchor = None;
+                    if let Some(commit) = self.pending_commit.take() {
+                        self.commit = Some(commit);
+                    } else if self.last_list != 2 {
+                        self.commit = None;
+                    }
+                    self.commit_requested = None;
+                    self.publish_git_preview(preview);
                     if self.notice == DIFF_REFRESHING {
                         self.notice.clear();
                     }
                 }
-                (Request::Preview, Err(error)) => {
-                    if !self.preview.patch {
-                        self.preview = error.clone().into();
+                (Request::Preview, Err(_)) => {
+                    if let Some(commit) = self.pending_commit.take() {
+                        self.commit = Some(commit);
+                    } else if self.last_list != 2 {
+                        self.commit = None;
                     }
-                    self.notice = error;
+                    self.commit_requested = None;
+                    self.ref_log.clear();
+                    self.publish_git_preview("Couldn't load the preview".into());
                 }
                 (Request::CommitInfo, Ok(text)) => {
                     let selected_ref = self
@@ -1363,20 +1482,24 @@ impl GitScreen {
                         .and_then(|(_, reference)| reference.to_str())
                         .map(crate::history::ref_label);
                     if let Some(commit) = commit::Commit::parse(&text, selected_ref)
-                        && self.last_list == 2
-                        && self
-                            .commit
-                            .as_ref()
-                            .is_some_and(|current| current.id == commit.id)
+                        && self.commit_requested.as_ref() == Some(&commit.id)
                     {
-                        self.commit = Some(commit);
-                        self.load_commit_file();
+                        if let Some(args) = commit::commit_file_args(&commit) {
+                            self.pending_commit = Some(commit);
+                            self.load_git_preview(args);
+                        } else {
+                            self.commit = Some(commit);
+                            self.commit_requested = None;
+                            self.ref_log.clear();
+                            self.preview_reset = true;
+                            self.publish_git_preview("This commit has no file changes".into());
+                        }
+                    } else {
+                        self.commit_preview_failed();
                     }
                 }
-                (Request::CommitInfo, Err(error)) => {
-                    if self.last_list == 2 {
-                        self.preview = error.into();
-                    }
+                (Request::CommitInfo, Err(_)) => {
+                    self.commit_preview_failed();
                 }
                 (Request::Write, mut result) => {
                     // A sheet with a second command (an amend's autosquash) runs it now.
@@ -1422,9 +1545,20 @@ impl GitScreen {
                     let (history, info) = shell::parse_history(&text);
                     self.history_more =
                         self.history_limit != usize::MAX && history.len() >= self.history_limit;
-                    if std::mem::take(&mut self.history_to_end) && self.history_view == 0 {
-                        self.selected[5] = history.len().saturating_sub(1);
+                    let to_end = std::mem::take(&mut self.history_to_end);
+                    history_selection_reset =
+                        self.history_target != self.history_requested || to_end;
+                    if history_selection_reset {
+                        self.selected[5] = if to_end {
+                            history.len().saturating_sub(1)
+                        } else {
+                            0
+                        };
+                        if self.history_view == 0 {
+                            self.offsets[2] = 0;
+                        }
                     }
+                    self.history_target.clone_from(&self.history_requested);
                     if self.history_target.is_none() {
                         self.warm_history = warm::history_head(&text);
                     }
@@ -1449,7 +1583,6 @@ impl GitScreen {
                 }
                 (Request::Numstat, Ok(text)) => {
                     self.numstat = shell::parse_numstat(&text);
-                    self.count_untracked();
                 }
                 (Request::Numstat, Err(_)) => self.numstat.clear(),
                 (Request::StagedNumstat, Ok(text)) => {
@@ -1460,6 +1593,7 @@ impl GitScreen {
                 (Request::StagedPatch, Err(_)) => self.staged_patch.clear(),
                 (Request::Stashes, Ok(text)) => {
                     self.stashes = Some(text.lines().filter_map(StashEntry::parse).collect());
+                    stashes_reloaded = true;
                     reload_preview |= self.last_list == 3;
                 }
                 (Request::Files, Ok(text)) => {
@@ -1489,10 +1623,13 @@ impl GitScreen {
                 {
                     self.history_loading = false;
                     self.set_history(Vec::new(), Vec::new());
+                    self.history_target.clone_from(&self.history_requested);
+                    self.history_to_end = false;
                 }
-                (Request::History, Err(error)) => {
+                (Request::History, Err(_)) => {
                     self.history_loading = false;
-                    self.notice = error;
+                    self.history_to_end = false;
+                    self.notice = "Couldn't load history".into();
                 }
                 (_, Err(e)) => self.notice = e,
             }
@@ -1507,11 +1644,28 @@ impl GitScreen {
         }
         if changed {
             for (pane, value) in selections.iter().enumerate() {
-                if pane == 2 && history_was_loading && self.history_view == 0 {
+                if pane == 2 && history_selection_reset && self.history_view == 0 {
                     continue;
                 }
+                let value = if pane == 3 && stashes_reloaded {
+                    stash_selection.as_ref().and_then(|(id, occurrence)| {
+                        let matching = || {
+                            self.stashes
+                                .iter()
+                                .flatten()
+                                .rev()
+                                .filter(|stash| &stash.id == id)
+                        };
+                        matching()
+                            .nth(*occurrence)
+                            .or_else(|| matching().next())
+                            .map(|stash| Path::new(&stash.reference))
+                    })
+                } else {
+                    value.as_deref()
+                };
                 if let Some(value) = value
-                    && let Some(index) = self.rows(pane).iter().position(|row| &row.value == value)
+                    && let Some(index) = self.rows(pane).iter().position(|row| row.value == value)
                 {
                     let slot = self.slot(pane);
                     self.selected[slot] = index;
@@ -1524,6 +1678,18 @@ impl GitScreen {
             // as moving onto it would (select_history does nothing elsewhere or if unchanged).
             self.select_history();
             self.load_preview();
+        }
+        changed |= self.poll_untracked_counts();
+        let preview_wait_shown = self.preview_delayed();
+        changed |= self.preview_wait_shown != preview_wait_shown;
+        self.preview_wait_shown = preview_wait_shown;
+        if !self.file_open_wait_shown
+            && self
+                .file_open_started
+                .is_some_and(|start| start.elapsed() >= LOADING_DELAY)
+        {
+            self.file_open_wait_shown = true;
+            changed = true;
         }
         changed |= self.poll_checkout();
         changed |= self.poll_conflict_continue();
@@ -1615,21 +1781,47 @@ impl GitScreen {
             self.notice = self.rewrite_diagnostic.clone().unwrap_or(e);
         }
     }
-    fn load_git_preview(&mut self, args: Vec<OsString>) {
-        if self.preview_args.as_ref() != Some(&args) {
-            self.ref_log.clear();
-            self.preview = "Loading…".into();
+    fn commit_preview_failed(&mut self) {
+        self.commit_requested = None;
+        self.commit = None;
+        self.ref_log.clear();
+        self.preview_reset = true;
+        self.publish_git_preview("Couldn't load the commit".into());
+    }
+
+    fn publish_git_preview(&mut self, preview: Preview) {
+        if std::mem::take(&mut self.preview_reset) {
             self.preview_cursor = None;
-            self.preview_anchor = None;
             self.preview_offset = 0;
             self.preview_column = 0;
         }
-        self.preview_args = Some(args.clone());
-        let result = self.run(Request::Preview, args);
-        if let Err(error) = &result {
-            self.preview = error.clone().into();
+        self.update_preview(preview);
+        self.preview_anchor = None;
+    }
+
+    fn preview_delayed(&self) -> bool {
+        self.jobs.preview_loading()
+            && self
+                .preview_started
+                .is_some_and(|start| start.elapsed() >= LOADING_DELAY)
+    }
+
+    fn load_git_preview(&mut self, args: Vec<OsString>) {
+        if self.commit_requested.is_none() {
+            self.preview_started = Some(std::time::Instant::now());
         }
-        self.report(result);
+        self.preview_reset |= self.preview_args.as_ref() != Some(&args);
+        self.preview_args = Some(args.clone());
+        if self.run(Request::Preview, args).is_err() {
+            if let Some(commit) = self.pending_commit.take() {
+                self.commit = Some(commit);
+            } else if self.last_list != 2 {
+                self.commit = None;
+            }
+            self.commit_requested = None;
+            self.ref_log.clear();
+            self.publish_git_preview("Couldn't load the preview".into());
+        }
     }
     fn load_preview(&mut self) {
         self.ref_preview_target = None;
@@ -1654,6 +1846,8 @@ impl GitScreen {
                 }
             } else {
                 self.commit = None;
+                self.commit_requested = None;
+                self.pending_commit = None;
                 self.jobs.cancel_preview();
                 self.preview_args = None;
                 self.preview_cursor = None;
@@ -1674,9 +1868,11 @@ impl GitScreen {
             }
             return;
         }
-        self.commit = None;
+        self.commit_requested = None;
+        self.pending_commit = None;
         self.jobs.cancel_preview();
         let Some(row) = self.selected_row() else {
+            self.commit = None;
             self.preview_args = None;
             self.preview_cursor = None;
             self.preview = if !self.rail_read(self.last_list).0 {
@@ -1704,12 +1900,14 @@ impl GitScreen {
             return;
         };
         if self.last_list == 0 && self.files_view == 2 {
+            self.commit = None;
             self.preview_args = None;
             self.preview_cursor = None;
             self.submodule_preview(&row.value);
             return;
         }
         if self.last_list == 1 && self.subview == 2 && !self.remote_branch(&row) {
+            self.commit = None;
             self.preview_args = None;
             self.preview_cursor = None;
             self.preview = self
@@ -1728,6 +1926,7 @@ impl GitScreen {
             return;
         }
         if row.directory {
+            self.commit = None;
             self.preview_args = None;
             self.preview_cursor = None;
             self.preview = format!(
@@ -1755,6 +1954,7 @@ impl GitScreen {
                 let untracked = entry.is_some_and(|e| e.status == GitFileStatus::Untracked);
                 let conflicted = entry.is_some_and(|e| e.status == GitFileStatus::Conflicted);
                 if self.all_files || (untracked || conflicted) && !self.preview_staged() {
+                    self.commit = None;
                     self.preview_args = None;
                     if !std::fs::symlink_metadata(self.root.join(&row.value))
                         .is_ok_and(|m| m.file_type().is_file())
@@ -1846,6 +2046,9 @@ impl GitScreen {
     /// `e` in the reader: the line under the cursor in the editor. The
     /// tutor's practice files stay in the tutor: it only says where.
     pub(super) fn open_line(&mut self) -> Option<ScreenOutcome> {
+        if self.jobs.preview_loading() {
+            return None;
+        }
         self.normalize_preview_cursor();
         match self
             .preview_cursor
@@ -1880,13 +2083,18 @@ impl GitScreen {
     }
     fn reload_history(&mut self) -> Result<(), String> {
         let (root, reference) = self
-            .history_target
+            .history_requested
             .clone()
             .unwrap_or_else(|| (self.root.clone(), "HEAD".into()));
         // No commits yet: an empty History, not `fatal: bad revision 'HEAD'`.
         let unborn = reference == "HEAD" && root == self.root && self.unborn();
         if unborn && !self.any_branch() {
+            self.jobs.cancel_history();
             self.set_history(Vec::new(), Vec::new());
+            self.history_target.clone_from(&self.history_requested);
+            self.selected[5] = 0;
+            self.history_more = false;
+            self.history_to_end = false;
             self.history_loading = false;
             return Ok(());
         }
@@ -1933,11 +2141,12 @@ impl GitScreen {
         } else {
             return;
         };
-        if self.history_target.as_ref() == Some(&target) {
+        if self.history_requested.as_ref() == Some(&target)
+            && (self.history_loading || self.history_target.as_ref() == Some(&target))
+        {
             return;
         }
-        self.history_target = Some(target);
-        self.selected[5] = 0;
+        self.history_requested = Some(target);
         self.history_limit = HISTORY_PAGE;
         self.history_to_end = false;
         let result = self.reload_history();
@@ -2160,9 +2369,14 @@ impl GitScreen {
         );
     }
 
-    fn show_removal_check(&mut self) {
+    fn start_removal_check(&mut self) {
         self.busy = true;
         self.branch_mutation = true;
+        self.removal_started = Some(std::time::Instant::now());
+        self.form = None;
+    }
+
+    fn show_removal_check(&mut self) {
         self.form(
             "Checking worktree",
             FormAction::ActionMessage {
@@ -2560,7 +2774,7 @@ impl GitScreen {
                         deadline: GitBranchRequest::REMOVAL_STATUS_TIMEOUT,
                     })
                     .map_err(|error| error.to_string())?;
-                self.show_removal_check();
+                self.start_removal_check();
                 return Ok(());
             }
             FormAction::Reference(action) => self.submit_reference(action.clone(), &values)?,
@@ -3077,6 +3291,13 @@ impl GitScreen {
                 }
             }
             UiEvent::Key { key, kind } if kind != KeyInputKind::Release => {
+                if key.code == KeyCode::Escape
+                    && self.form.is_none()
+                    && self.removal_started.is_some()
+                {
+                    self.branches.cancel_removal_check();
+                    return ScreenOutcome::Continue;
+                }
                 if self.message_key(&key) {
                     return ScreenOutcome::Continue;
                 }
@@ -3705,8 +3926,6 @@ impl GitScreen {
                 }
                 if previous != (self.last_list, self.subview, self.selected, self.staged) {
                     self.select_history();
-                    self.preview_offset = 0;
-                    self.preview_column = 0;
                     self.load_preview();
                 }
             }
@@ -3768,7 +3987,10 @@ impl GitScreen {
     /// comes within a third of a page of the end, and the whole log on `End`. Each read
     /// starts over from the tip (Git's walk with a commit-graph is cheap; the parse is ours).
     fn more_history(&mut self, to_end: bool) {
-        if !self.history_more || self.history_limit == usize::MAX {
+        if !self.history_more
+            || self.history_limit == usize::MAX
+            || self.history_target != self.history_requested
+        {
             return;
         }
         if !to_end
@@ -3932,6 +4154,19 @@ impl GitScreen {
                 inner
             }
         };
+        if self.page != 0
+            && self.form.is_none()
+            && !self.help
+            && !self.input_suspended
+            && (self.file_open_wait_shown || self.notice == "Couldn't open the file")
+        {
+            let (text, severity) = if self.file_open_wait_shown {
+                ("Opening file…", FooterSeverity::Info)
+            } else {
+                (self.notice.as_str(), FooterSeverity::Error)
+            };
+            shell::paint_file_open(&mut frame, text, severity);
+        }
         if self.message_scroll.is_some() {
             commit::message(&mut frame, self, width, height);
         }
@@ -4895,6 +5130,11 @@ mod context_tests {
                 crate::branches::RemovalCheckpoint::BeforeDelete,
             )
             .unwrap();
+        screen.start_removal_check();
+        assert!(
+            screen.form.is_none(),
+            "a pending check does not replace the current pane"
+        );
         screen.show_removal_check();
         deleting.recv_timeout(Duration::from_secs(20)).unwrap();
 

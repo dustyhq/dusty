@@ -586,7 +586,6 @@ fn list(
     state_row(frame, workspace, x, y, right, mode);
     y += 1;
     // Records.
-    let flash = std::mem::take(&mut workspace.fresh.flash);
     let mut entries = Vec::new();
     let rows_owned: Vec<Value>;
     match live {
@@ -860,7 +859,6 @@ fn list(
         }
         let record = list_record(value);
         let gone = value["dustyGone"].as_str();
-        let flashed = flash.contains(&workspace.row_identity(value));
         let (mark, tone) = if gone.is_some() {
             ("✕", GitRole::Muted)
         } else {
@@ -880,8 +878,6 @@ fn list(
         let title_style = Style::Git {
             role: if gone.is_some() {
                 GitRole::Muted
-            } else if flashed {
-                GitRole::Modified
             } else {
                 GitRole::Text
             },

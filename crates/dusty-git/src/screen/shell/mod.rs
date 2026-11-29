@@ -15,7 +15,9 @@ use chrome::{FooterSeverity, Tab, TopBar, bold, st};
 use glyphs::Glyph;
 use layout::{Mode, Rect};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+pub(super) type Numstat = HashMap<PathBuf, Option<(u32, u32)>>;
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct HistoryInfo {
@@ -58,7 +60,7 @@ pub(super) fn parse_history(text: &str) -> (Vec<(String, String)>, Vec<HistoryIn
 }
 
 /// `git diff --numstat`: `added<TAB>removed<TAB>path`, `-` for binary files.
-pub(super) fn parse_numstat(text: &str) -> HashMap<PathBuf, Option<(u32, u32)>> {
+pub(super) fn parse_numstat(text: &str) -> Numstat {
     text.lines()
         .filter_map(|line| {
             let mut fields = line.splitn(3, '\t');
@@ -82,39 +84,85 @@ impl GitScreen {
                 .is_none_or(|snapshot| snapshot.entries.len() <= 40)
     }
 
-    /// Untracked files have no numstat; count their lines as an all-added patch.
-    pub(super) fn count_untracked(&mut self) {
-        let Some(snapshot) = &self.snapshot else {
-            return;
-        };
-        let missing = snapshot
-            .entries
-            .iter()
-            .filter(|entry| entry.status == crate::GitFileStatus::Untracked)
-            .map(|entry| entry.relative_path.clone())
-            .filter(|path| !self.numstat.contains_key(path))
-            .take(256)
-            .collect::<Vec<_>>();
-        for path in missing {
-            use std::io::Read;
-            let mut bytes = Vec::new();
-            let read = std::fs::File::open(self.root.join(&path))
-                .and_then(|file| file.take(1 << 20).read_to_end(&mut bytes));
-            let counts = match read {
-                Ok(_) if bytes.contains(&0) => None,
-                Ok(_) => {
-                    let lines = bytes.iter().filter(|&&byte| byte == b'\n').count()
-                        + usize::from(bytes.last().is_some_and(|&byte| byte != b'\n'));
-                    Some((lines as u32, 0))
-                }
-                Err(_) => continue,
-            };
-            self.numstat.insert(path, counts);
+    pub(super) fn path_numstat(&self, path: &Path, untracked: bool) -> Option<&Option<(u32, u32)>> {
+        if untracked {
+            self.untracked_numstat
+                .get(path)
+                .or_else(|| self.numstat.get(path))
+        } else {
+            self.numstat.get(path)
         }
+    }
+
+    /// Only one batch reads files at a time. A newer status replaces the queued paths.
+    pub(super) fn poll_untracked_counts(&mut self) -> bool {
+        if self
+            .untracked_job
+            .as_ref()
+            .is_some_and(|job| !job.is_finished())
+        {
+            return false;
+        }
+        let completed = self.untracked_job.take().and_then(|job| job.join().ok());
+        if let Some(paths) = self.untracked_next.take() {
+            if paths.is_empty() {
+                self.untracked_numstat.clear();
+            } else {
+                let root = self.root.clone();
+                self.untracked_job = std::thread::Builder::new()
+                    .name("dusty-git-untracked-stats".into())
+                    .spawn(move || count_untracked(&root, paths))
+                    .ok();
+            }
+            return self.untracked_job.is_none();
+        }
+        if let Some(counts) = completed {
+            self.untracked_numstat = counts;
+            return true;
+        }
+        false
     }
 
     /// Top tabs in display order, mapped to `page` numbers.
     pub(super) const TAB_PAGES: [usize; 5] = [0, 2, 1, 3, 4];
+}
+
+fn count_untracked(root: &Path, paths: Vec<PathBuf>) -> Numstat {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    paths
+        .into_iter()
+        .filter_map(|path| {
+            let absolute = root.join(&path);
+            if !std::fs::symlink_metadata(&absolute).ok()?.is_file() {
+                return None;
+            }
+            bytes.clear();
+            std::fs::File::open(absolute)
+                .ok()?
+                .take(1 << 20)
+                .read_to_end(&mut bytes)
+                .ok()?;
+            let counts = (!bytes.contains(&0)).then(|| {
+                let lines = bytes.iter().filter(|&&byte| byte == b'\n').count()
+                    + usize::from(bytes.last().is_some_and(|&byte| byte != b'\n'));
+                (lines as u32, 0)
+            });
+            Some((path, counts))
+        })
+        .collect()
+}
+
+pub(super) fn paint_file_open(frame: &mut Frame, text: &str, severity: FooterSeverity) {
+    let width = frame.grid.width();
+    let height = frame.grid.height();
+    chrome::footer_with_notice(
+        &mut frame.grid,
+        Rect::new(0, height.saturating_sub(1), width, 1),
+        &[],
+        "",
+        Some((text, severity)),
+    );
 }
 
 /// Row 0, shared by every top-level tab.
@@ -407,8 +455,10 @@ fn banner(app: &GitScreen, grid: &mut CellGrid, rect: Rect) {
                 st(GitRole::Text, surface),
             ));
         }
-        spans.push(("  │  ".into(), st(GitRole::Border, surface)));
-        spans.push((phase, bold(GitRole::Text, surface)));
+        if !phase.is_empty() {
+            spans.push(("  │  ".into(), st(GitRole::Border, surface)));
+            spans.push((phase, bold(GitRole::Text, surface)));
+        }
         spans.push(("  │  ".into(), st(GitRole::Border, surface)));
         spans.push(("Current ".into(), st(GitRole::Muted, surface)));
         spans.push((
@@ -416,7 +466,7 @@ fn banner(app: &GitScreen, grid: &mut CellGrid, rect: Rect) {
             st(GitRole::Hash, surface),
         ));
         spans.push((format!(" {}", replay.subject), st(GitRole::Text, surface)));
-    } else {
+    } else if !phase.is_empty() {
         spans.push(("  │  ".into(), st(GitRole::Border, surface)));
         spans.push((phase, bold(GitRole::Text, surface)));
     }
@@ -565,7 +615,9 @@ fn footer(app: &GitScreen, frame: &mut Frame, rect: Rect) {
         chrome::footer_with_notice(grid, rect, &hints, "", message);
         return;
     }
-    let message = if app.busy {
+    let message = if app.file_open_wait_shown {
+        Some(("Opening file…", FooterSeverity::Info))
+    } else if app.busy && app.removal_started.is_none() {
         Some((app.busy_line(), FooterSeverity::Info))
     } else if !app.notice.is_empty() {
         // Ordinary screen notices keep their legacy presentation. The outcome
@@ -736,7 +788,7 @@ fn footer(app: &GitScreen, frame: &mut Frame, rect: Rect) {
 fn looks_like_error(text: &str) -> bool {
     let lower = text.to_lowercase();
     [
-        "error", "fatal", "cannot", "failed", "refuse", "invalid", "not ", "nothing",
+        "error", "fatal", "cannot", "couldn't", "failed", "refuse", "invalid", "not ", "nothing",
     ]
     .iter()
     .any(|word| lower.contains(word))

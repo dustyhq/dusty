@@ -110,7 +110,14 @@ pub(super) fn paint(app: &mut GitScreen, frame: &mut Frame, rect: Rect) {
             ));
         }
     }
-    let right_label = if app.last_list == 1
+    if app.jobs.preview_loading() {
+        title.clone_from(&app.preview_title);
+    } else {
+        app.preview_title.clone_from(&title);
+    }
+    let right_label = if app.preview_delayed() {
+        "Loading…".into()
+    } else if app.last_list == 1
         && let Some(context) = app
             .ref_preview
             .as_ref()
@@ -128,8 +135,6 @@ pub(super) fn paint(app: &mut GitScreen, frame: &mut Frame, rect: Rect) {
             .filter(|row| row.marker.is_none() && row.text.starts_with("@@"))
             .count();
         format!("Hunk {index} of {hunks}")
-    } else if app.jobs.preview_loading() || app.refreshing {
-        "updating…".into()
     } else {
         String::new()
     };

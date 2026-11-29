@@ -94,9 +94,7 @@ impl Jobs {
     }
 
     pub fn preview_loading(&self) -> bool {
-        self.pending
-            .values()
-            .any(|pending| matches!(pending.request, Request::Preview | Request::CommitInfo))
+        self.preview.is_some()
     }
 
     pub fn cancel_reads(&mut self) {
@@ -110,6 +108,22 @@ impl Jobs {
             self.pending.remove(&id);
         }
         self.preview = None;
+        self.count();
+    }
+
+    pub fn cancel_history(&mut self) {
+        self.cancel_request(Request::History);
+    }
+
+    fn cancel_request(&mut self, request: Request) {
+        self.pending.retain(|id, pending| {
+            if pending.request == request {
+                let _ = self.supervisor.cancel(*id);
+                false
+            } else {
+                true
+            }
+        });
         self.count();
     }
 
@@ -176,7 +190,8 @@ impl Jobs {
         stdin: Option<Vec<u8>>,
         write: Option<WriteOptions>,
     ) -> Result<(), String> {
-        if request == Request::Preview {
+        let preview = matches!(request, Request::Preview | Request::CommitInfo);
+        if preview {
             self.cancel_preview();
         }
         if matches!(
@@ -188,17 +203,8 @@ impl Jobs {
                 | Request::Reflog
                 | Request::Stashes
                 | Request::Files
-                | Request::CommitInfo
         ) {
-            let ids = self
-                .pending
-                .iter()
-                .filter_map(|(id, pending)| (pending.request == request).then_some(*id))
-                .collect::<Vec<_>>();
-            for id in ids {
-                let _ = self.supervisor.cancel(id);
-                self.pending.remove(&id);
-            }
+            self.cancel_request(request);
         }
         let mut arguments: Vec<OsString> = [
             "--no-pager",
@@ -298,7 +304,7 @@ impl Jobs {
                 abandoned: AbandonedStreams::default(),
             },
         );
-        if request == Request::Preview {
+        if preview {
             self.preview = Some(id);
         }
         self.count();
@@ -408,6 +414,12 @@ impl Jobs {
                 }
                 JobEvent::Started { .. } => {}
             }
+        }
+        if self
+            .preview
+            .is_some_and(|id| !self.pending.contains_key(&id))
+        {
+            self.preview = None;
         }
         self.count();
         replies

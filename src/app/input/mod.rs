@@ -2421,6 +2421,7 @@ impl App {
                         == crate::config::GitPlacement::Float
                         && self.focus_surface(direction)
                     {
+                        self.cancel_git_file_open();
                         self.git_screen_visible = false;
                         if let UiEvent::Key { key, kind } = &event
                             && *kind != KeyInputKind::Release
@@ -2430,20 +2431,20 @@ impl App {
                     }
                 }
                 crate::git::screen::ScreenOutcome::Close => {
+                    self.cancel_git_file_open();
                     self.git_screen = None;
                     self.git_screen_visible = false;
                 }
                 crate::git::screen::ScreenOutcome::OpenFile(path) => {
-                    self.git_screen_visible = false;
-                    self.edit_path(path);
+                    self.open_file_from_git(path, None);
                 }
                 // `e` on a diff line: the buffer opens at that line, and Dusty Git waits
                 // behind it (the same command brings it back where it was).
                 crate::git::screen::ScreenOutcome::OpenFileAt(path, line) => {
-                    self.git_screen_visible = false;
-                    self.edit_path_at(path, line);
+                    self.open_file_from_git(path, Some(line));
                 }
                 crate::git::screen::ScreenOutcome::OpenRepository(path) => {
+                    self.cancel_git_file_open();
                     self.git_screen = None;
                     self.git_screen_visible = false;
                     self.switch_workspace_root(path);

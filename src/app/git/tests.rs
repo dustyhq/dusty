@@ -2039,10 +2039,9 @@ fn clean_worktree_removal_runs_through_the_editor_confirmation() {
     app.input
         .select_confirmation(crate::ui::ConfirmationChoice::Yes);
     app.submit_prompt();
-    assert_eq!(
-        app.input.prompt().unwrap().kind,
-        crate::ui::PromptKind::GitWorktreeCheck,
-        "confirmation starts a cancellable recheck"
+    assert!(
+        app.input.prompt().is_none(),
+        "a quick recheck does not open a progress prompt"
     );
     drain_worktree_requests(&mut app);
     assert!(app.input.prompt().is_none());

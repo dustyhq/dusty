@@ -232,6 +232,7 @@ impl Documents {
         navigation: NavigationStamp,
     ) -> Result<(), DocumentFailure> {
         self.request_open_at_line(path, base, editor, workspace, navigation, None)
+            .map(|_| ())
     }
     pub(in crate::app) fn request_open_at_line(
         &mut self,
@@ -241,7 +242,7 @@ impl Documents {
         workspace: WorkspaceVersion,
         navigation: NavigationStamp,
         line: Option<usize>,
-    ) -> Result<(), DocumentFailure> {
+    ) -> Result<RequestId, DocumentFailure> {
         self.check_file_capacity(editor)?;
         let path = if path.is_absolute() {
             path
@@ -274,7 +275,7 @@ impl Documents {
                 },
             },
         );
-        Ok(())
+        Ok(id)
     }
     pub(in crate::app) fn request_reload(
         &mut self,
