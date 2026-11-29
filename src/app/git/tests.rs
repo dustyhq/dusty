@@ -263,7 +263,7 @@ fn own_staging_is_not_an_outside_change_that_drops_an_open_reset() {
     let (_app_dirs, mut app, repo, path) = near_changes_fixture();
     // The disk check has seen the repository before Dusty stages anything.
     app.next_disk_check = None;
-    app.process_disk_changes();
+    crate::app::tests::wait_disk_check(&mut app);
     app.process_effect(AppEffect::GitHunkNavigate(1));
     settle_git_work(&mut app);
     app.process_effect(AppEffect::GitHunkStage);
@@ -274,7 +274,7 @@ fn own_staging_is_not_an_outside_change_that_drops_an_open_reset() {
     settle_git_work(&mut app);
     // The next disk check comes while the reset prompt is open.
     app.next_disk_check = None;
-    app.process_disk_changes();
+    crate::app::tests::wait_disk_check(&mut app);
     settle_git_work(&mut app);
     app.confirm_reset_selected_git_hunk("reset this hunk".into());
     settle_git_work(&mut app);

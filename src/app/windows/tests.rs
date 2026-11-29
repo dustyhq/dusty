@@ -1060,6 +1060,9 @@ fn exact_dirty_window_close_rejects_stale_focus_then_discards_only_its_target() 
 #[test]
 fn tab_close_reviews_every_last_dirty_reference_before_one_publication() {
     let (_app_dirs, mut app) = app();
+    let mut fixture = app.configuration.fixture_snapshot();
+    fixture.settings.editor.final_newline = crate::config::FinalNewlinePolicy::Insert;
+    app.configuration.install_fixture(fixture);
     let keeper = app.state.workspace_root.join("keeper.txt");
     std::fs::write(&keeper, "keeper\n").unwrap();
     app.state
@@ -1121,7 +1124,7 @@ fn tab_close_reviews_every_last_dirty_reference_before_one_publication() {
     );
     app.state.buffers[first]
         .text
-        .restore_text("first saved\n")
+        .restore_text("first saved")
         .unwrap();
     app.state.set_buffer_dirty(first, true);
     app.state.buffers[second]

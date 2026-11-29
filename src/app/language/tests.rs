@@ -2423,13 +2423,14 @@ fn code_actions_wait_for_every_server_and_list_them_together() {
         line: 0,
         character: 0,
     };
-    app.request_lsp(crate::language::lsp::LspFeature::CodeAction {
+    let feature = crate::language::lsp::LspFeature::CodeAction {
         range: crate::language::lsp::LspRange {
             start: position.clone(),
             end: position,
         },
         diagnostics: Vec::new(),
-    });
+    };
+    app.request_lsp(feature.clone());
     assert!(matches!(
         first.requested_feature(),
         Some(crate::language::lsp::LspFeature::CodeAction { .. })
@@ -2438,7 +2439,10 @@ fn code_actions_wait_for_every_server_and_list_them_together() {
         second.requested_feature(),
         Some(crate::language::lsp::LspFeature::CodeAction { .. })
     ));
+    let superseded = app.language.request_id();
+    app.request_lsp(feature);
     let request_id = app.language.request_id();
+    assert_ne!(superseded, request_id);
     first.publish_result(
         request_id,
         "textDocument/codeAction",
@@ -2448,6 +2452,16 @@ fn code_actions_wait_for_every_server_and_list_them_together() {
     app.process_lsp_events();
     assert!(app.ui.picker.is_none());
     assert!(app.language.request_pending(request_id));
+    app.handle_lsp_request_failure(
+        "linter".into(),
+        superseded,
+        "textDocument/codeAction".into(),
+        "late failure".into(),
+    );
+    assert!(
+        app.ui.picker.is_none(),
+        "the old failure must not show partial results"
+    );
     second.publish_result(
         request_id,
         "textDocument/codeAction",
@@ -5403,7 +5417,7 @@ fn tool_manager_probes_require_trust_and_follow_category_changes() {
         assert_eq!(
             app.observed_tool_version(&definition, LspRuntimeSource::Path, Some(&echo))
                 .0,
-            "detecting…"
+            "unknown"
         );
         assert!(app.tooling.version(&key).is_none());
         prepare_trust_identity(&mut app);
@@ -5421,7 +5435,7 @@ fn tool_manager_probes_require_trust_and_follow_category_changes() {
             assert_eq!(
                 app.observed_tool_version(&definition, LspRuntimeSource::Path, Some(&echo))
                     .0,
-                "detecting…"
+                "unknown"
             );
             assert!(app.tooling.version(&key).is_none());
         } else {
@@ -5484,14 +5498,14 @@ fn lsp_tool_menu_reports_real_path_version_executable_and_lifecycle() {
     assert_eq!(
         app.observed_tool_version(&definition, LspRuntimeSource::Path, Some(&echo))
             .0,
-        "detecting…",
+        "unknown",
         "opening the tool menu must not probe an untrusted workspace"
     );
     app.queue_tool_version_probe(&definition, LspRuntimeSource::Path, echo.clone());
     assert_eq!(
         app.observed_tool_version(&definition, LspRuntimeSource::Path, Some(&echo))
             .0,
-        "detecting…",
+        "unknown",
         "individual probes must also respect workspace trust"
     );
     prepare_trust_identity(&mut app);
@@ -5504,18 +5518,22 @@ fn lsp_tool_menu_reports_real_path_version_executable_and_lifecycle() {
     assert_eq!(
         app.observed_tool_version(&definition, LspRuntimeSource::Path, Some(&echo))
             .0,
-        "detecting…",
+        "unknown",
         "safe mode must not run probes even in a trusted workspace"
     );
     app.workspace.fixture_safe_mode(false);
     app.reconcile_workspace_trust();
     assert!(app.workspace.execution_allowed().is_ok());
     app.open_tool_menu("lsp".into());
+    assert_eq!(
+        app.ui.tool_menu.as_ref().expect("menu").rows[0].version,
+        "—"
+    );
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         app.process_tool_version_results();
         let row = &app.ui.tool_menu.as_ref().expect("menu").rows[0];
-        if row.version != "probing…" {
+        if !matches!(row.version.as_str(), "—" | "probing…") {
             assert_eq!(row.version, "path-1.2.3");
             assert_eq!(row.runtime, "PATH");
             assert_eq!(row.executable, echo.display().to_string());

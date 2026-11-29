@@ -2037,6 +2037,19 @@ impl App {
             }
             return;
         }
+        if let Some(PickerPayload::RegistrySummary(summary)) =
+            self.selected_picker_payload().cloned()
+        {
+            self.request_registry(
+                RegistryRequest::Show {
+                    publisher: summary.publisher,
+                    name: summary.name,
+                    version: summary.version,
+                },
+                false,
+            );
+            return;
+        }
         let review_line = if self.search.picker_surface() == PickerSurfaceKind::Changes {
             self.git_review_line()
         } else {
@@ -2281,14 +2294,6 @@ impl App {
             Some(PickerPayload::PersistedLocation(location)) => {
                 self.navigate_persisted_location(location)
             }
-            Some(PickerPayload::RegistrySummary(summary)) => self.request_registry(
-                RegistryRequest::Show {
-                    publisher: summary.publisher,
-                    name: summary.name,
-                    version: summary.version,
-                },
-                false,
-            ),
             Some(PickerPayload::RegistryMetadata(metadata)) => {
                 self.request_registry(RegistryRequest::Fetch { metadata }, true)
             }

@@ -276,8 +276,6 @@ impl Configuration {
             return Ok(None);
         }
         self.reload_id = result.reload_id;
-        // Even a rejected reload invalidates pending key sequences.
-        self.binding_revision = self.binding_revision.saturating_add(1);
         Ok(Some(result))
     }
     pub(in crate::app) fn retain_watch(&self) {

@@ -2348,6 +2348,7 @@ pub(in crate::app) mod commands;
 
 use crate::app::App;
 use crate::app::TrustedAction;
+use crate::app::notifications::ProgressNotice;
 use crate::app::picker::{PickerOrigin, PickerPayload};
 use crate::editor::text::PositionCodec;
 use crate::editor::text::PositionEncoding;
@@ -2445,8 +2446,10 @@ impl App {
             &self.state,
         ) {
             Ok(Some(name)) => {
-                self.notify_message(self.message("dap_started", &[("adapter", name)]), false);
-                self.notices.mark_current_passing();
+                self.start_progress_notice(
+                    ProgressNotice::Debugger,
+                    self.message("dap_started", &[("adapter", name)]),
+                );
             }
             Ok(None) => {}
             // A launch cancelled by revoked trust says how to get trust back, as tasks do.
@@ -2501,12 +2504,11 @@ impl App {
                 // "Starting" is over, and it would cover the variables the stop just filled in.
                 // Keys go back to the source, or F10 would go to the program's terminal.
                 DapEvent::Stopped { .. } => {
-                    self.notices.clear_passing();
-                    self.project_notice();
+                    self.finish_progress_notice(ProgressNotice::Debugger);
                     self.set_terminal_focus(false);
                 }
-                // The panes and the execution sign show these.
-                DapEvent::Running { .. } | DapEvent::Output { .. } => {}
+                DapEvent::Running { .. } => self.finish_progress_notice(ProgressNotice::Debugger),
+                DapEvent::Output { .. } => {}
                 DapEvent::Response {
                     response: DapResponse::Disconnected { .. },
                     ..
@@ -2700,6 +2702,10 @@ impl App {
                     ));
                 }
             }
+        }
+
+        if !self.debugger_session.is_running() {
+            self.finish_progress_notice(ProgressNotice::Debugger);
         }
 
         // The arrangement APPEARS when the session does: the panes are projected on every pump, so

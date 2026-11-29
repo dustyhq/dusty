@@ -1785,7 +1785,7 @@ impl App {
                 .lsp_asked
                 .as_ref()
                 .is_some_and(|feature| feature.method() == method);
-        if current_asked {
+        if current_asked && method != "textDocument/codeAction" {
             self.ui.lsp_loading = None;
         }
         // Colours are background work, and a second server failing a completion
@@ -1798,13 +1798,36 @@ impl App {
                     .is_some_and(|active| *active != server));
         // A server that fails code actions must not hide what the others offered.
         if method == "textDocument/codeAction" {
-            self.language.forget_request(&server, request_id);
+            self.refresh_lsp_projection_owner();
+            let Some((_, document)) = self.active_lsp_document_without_text() else {
+                return;
+            };
+            if !self.language.accept_result(
+                &server,
+                request_id,
+                &method,
+                &document.uri(),
+                document.version,
+                self.state
+                    .active_view()
+                    .and_then(|id| self.state.views.get(id))
+                    .map_or(ByteOffset(0), |view| view.cursor),
+            ) {
+                return;
+            }
             let main = self
                 .language
                 .active()
                 .is_some_and(|active| *active == server);
             let label = self.lsp_server_label(&server);
-            if main {
+            if self.language.request_pending(request_id) {
+                self.append_lsp_log(format!("{label}: {method} failed: {message}"));
+                return;
+            }
+            if current_asked {
+                self.ui.lsp_loading = None;
+            }
+            if main && !self.language.has_offered_actions() {
                 self.show_error(self.message(
                     "lsp_request_failed",
                     &[
@@ -1815,10 +1838,6 @@ impl App {
                 ));
             } else {
                 self.append_lsp_log(format!("{label}: {method} failed: {message}"));
-            }
-            if !self.language.request_pending(request_id)
-                && (!main || self.language.has_offered_actions())
-            {
                 self.open_lsp_code_actions_picker(&server);
             }
             return;

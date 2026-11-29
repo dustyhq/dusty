@@ -453,6 +453,7 @@ impl Windows {
     pub(in crate::app) fn finish_editor_close_save(
         &mut self,
         token: &EditorCloseSave,
+        saved: &crate::editor::text::TextVersion,
         source: &EditorTopology<'_>,
     ) -> Result<EditorCloseStep, String> {
         let intent = self
@@ -474,7 +475,7 @@ impl Windows {
         if source
             .buffers()
             .get(token.buffer)
-            .is_none_or(|buffer| buffer.dirty || buffer.text.source_version() != token.text)
+            .is_none_or(|buffer| buffer.dirty || buffer.text.source_version() != *saved)
         {
             self.editor_close = None;
             return Err("dirty close save acknowledgement no longer matches its text".into());
@@ -942,7 +943,7 @@ mod tests {
             .unwrap();
         assert!(
             windows
-                .finish_editor_close_save(&token, &(&state).into())
+                .finish_editor_close_save(&token, &token.text, &(&state).into())
                 .is_err()
         );
         assert_eq!(state.buffers[a].text.to_string(), "new edits");

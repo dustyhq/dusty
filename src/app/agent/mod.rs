@@ -229,6 +229,8 @@ struct AgentSession {
     id: Option<String>,
     /// Questions asked before the session was ready, sent in order.
     queued: VecDeque<Vec<PromptPart>>,
+    /// When startup may first be shown in the tab and panel.
+    show_starting_at: Option<std::time::Instant>,
     /// When the agent created the session.
     created: Option<std::time::Instant>,
     /// The agent's last stderr line, shown if it exits.
@@ -437,6 +439,8 @@ impl AgentSession {
         self.earlier = self.id.take().or_else(|| self.earlier.take());
         self.process = Some(process);
         self.phase = phase;
+        self.show_starting_at =
+            Some(crate::clock::monotonic() + crate::app::notifications::PROGRESS_NOTICE_DELAY);
         self.options.clear();
         self.requests.clear();
         self.preferred = preferred;
@@ -452,6 +456,12 @@ impl AgentSession {
                     | Phase::Rejoining(_)
                     | Phase::Prompting(_)
             )
+    }
+
+    fn show_working(&self, now: std::time::Instant) -> bool {
+        self.working()
+            && (matches!(self.phase, Phase::Prompting(_))
+                || self.show_starting_at.is_none_or(|due| now >= due))
     }
 
     /// The tab's title: its number and agent, or a subagent's task.
@@ -1563,6 +1573,7 @@ impl App {
             turn_result: None,
             id: None,
             queued: VecDeque::new(),
+            show_starting_at: None,
             created: None,
             last_log: String::new(),
             entries,
@@ -2866,6 +2877,7 @@ impl App {
     /// The tab line, the subagent list and the spinner, which change without the
     /// transcript changing.
     fn sync_agent_chrome(&mut self) {
+        let now = crate::clock::monotonic();
         let frames = SPINNER_FRAMES;
         let millis = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -2892,7 +2904,7 @@ impl App {
             .enumerate()
             .map(|(index, tab)| {
                 let mark = match tab.status(self.agent_waiting(tab.number)) {
-                    "working" | "starting" => format!(" {spinner}"),
+                    "working" | "starting" if tab.show_working(now) => format!(" {spinner}"),
                     "waiting for you" | "sign-in needed" => " ?".into(),
                     "stopped" => " ✗".into(),
                     _ => String::new(),
@@ -2905,7 +2917,7 @@ impl App {
         }
         let (busy, family) = match self.active_agent() {
             Some(session) => {
-                let busy = match (session.working(), session.phase) {
+                let busy = match (session.show_working(now), session.phase) {
                     (false, _) => String::new(),
                     (true, Phase::Prompting(_)) if self.agent.normal => {
                         if self.agent.overlay.is_some() {
@@ -2941,8 +2953,8 @@ impl App {
                             },
                             task: member.task.clone(),
                             status: match (member.working(), member.parent, member.phase) {
-                                (true, ..) => spinner.to_owned(),
-                                (false, None, _) => String::new(),
+                                (true, ..) if member.show_working(now) => spinner.to_owned(),
+                                (true, ..) | (false, None, _) => String::new(),
                                 (false, Some(_), Phase::Stopped) => "✗".into(),
                                 (false, Some(_), _) => "✓".into(),
                             },

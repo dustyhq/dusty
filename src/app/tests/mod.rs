@@ -195,6 +195,16 @@ pub(in crate::app) fn write_plugin_manifest(
     .expect("manifest");
 }
 
+pub(in crate::app) fn wait_disk_check(app: &mut App) {
+    app.process_disk_changes();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while app.disk_observation.is_some() {
+        app.process_disk_changes();
+        assert!(Instant::now() < deadline, "disk check timed out");
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
 pub(in crate::app) fn wait_vfs(app: &mut App) {
     let deadline = Instant::now() + Duration::from_secs(20);
     while app.documents.has_work() || app.workspace_edits.preparing() {

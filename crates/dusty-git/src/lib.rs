@@ -40,6 +40,7 @@ pub use conflict::{read_conflict_state, read_operation_state};
 mod status;
 pub use status::GitChangeSource;
 pub use status::GitChangeSources;
+pub use status::GitDiskStamp;
 pub use status::GitFileStatus;
 pub use status::GitLineCounts;
 pub use status::GitRepositoryId;

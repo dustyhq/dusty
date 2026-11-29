@@ -852,8 +852,12 @@ fn prompt_directory_replies_merge_and_deduplicate_open_buffer_matches() {
         input.prompt().unwrap().completions[0].label,
         "src/needle.rs"
     );
+    input.prompt_complete(1);
     assert!(input.accept_prompt_paths(&request.key, vec![root.join("needle.txt")], root, &policy));
     assert_eq!(input.prompt().unwrap().completions.len(), 2);
+    assert_eq!(input.prompt().unwrap().selected_completion, Some(1));
+    assert!(input.accept_completion(&policy));
+    assert_eq!(input.prompt().unwrap().input, "e src/needle.rs");
 
     input.open_prompt(PromptKind::Command, "e src/needle".into(), None);
     let request = input

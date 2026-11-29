@@ -496,13 +496,7 @@ impl App {
             self.notify_message("Saved".into(), false);
         }
         if let Some(close) = pending.close {
-            match self
-                .window_session
-                .finish_editor_close_save(&close, &(&*self.state).into())
-            {
-                Ok(step) => self.handle_editor_close_step(step),
-                Err(error) => self.show_error(error),
-            }
+            self.finish_saved_editor_close(&close, Some(&pending.source));
         }
         if pending.quit
             && self

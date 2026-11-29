@@ -5,20 +5,28 @@ use std::collections::VecDeque;
 use std::time::Duration;
 use std::time::Instant;
 
+pub(in crate::app) const PROGRESS_NOTICE_DELAY: Duration = Duration::from_millis(300);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::app) enum ProgressNotice {
+    OpenFile,
+    ReloadFile,
+    Debugger,
+    Registry,
+}
+
 /// Owns notification insertion, expiry, history and telemetry writers.
 /// The renderer receives a projection, never this owner's mutable state.
 pub(super) struct Notifications {
     current: Option<(bool, String)>,
-    /// A notice to take down when what it announced is over.
-    passing: Option<String>,
+    pending_progress: Vec<(ProgressNotice, Instant, String)>,
+    visible_progress: Option<ProgressNotice>,
     /// The current notice is a warning: something degraded, but the work went on.
     warning: bool,
     history: VecDeque<(bool, String)>,
     deadline: Option<Instant>,
-    /// The work that usually finishes at once, such as opening a file, that has been going on
-    /// since when, and whether its notice is up. Work done within a moment never shows one,
-    /// so the notice can't flash up and vanish.
-    progress: Option<(&'static str, Instant, bool)>,
+    /// File progress is driven by pending reads instead of explicit start and end calls.
+    file_progress: Option<ProgressNotice>,
     replacement: Option<std::sync::mpsc::SyncSender<NoticeRequest>>,
     replaced: bool,
 }
@@ -62,11 +70,12 @@ impl Notifications {
     pub(in crate::app) fn new() -> Self {
         Self {
             current: None,
-            passing: None,
+            pending_progress: Vec::new(),
+            visible_progress: None,
             warning: false,
             history: VecDeque::new(),
             deadline: None,
-            progress: None,
+            file_progress: None,
             replacement: None,
             replaced: false,
         }
@@ -107,6 +116,7 @@ impl Notifications {
             self.deadline = (!timeout.is_zero()).then_some(now + timeout);
         }
         self.present(&message, error, false, authority);
+        self.visible_progress = None;
         self.current = Some((error, message));
         self.warning = false;
     }
@@ -133,32 +143,13 @@ impl Notifications {
     pub(in crate::app) fn clear(&mut self) {
         self.current = None;
         self.deadline = None;
+        self.visible_progress = None;
     }
 
-    /// Takes down `message` if it is the notice on screen.
-    fn take_down(&mut self, message: &str) {
-        if self
-            .current
-            .as_ref()
-            .is_some_and(|(_, current)| current == message)
-        {
-            self.current = None;
-            self.deadline = None;
-        }
-    }
-
-    /// Remembers the current notice as one that stops being true, such as "starting".
-    pub(in crate::app) fn mark_current_passing(&mut self) {
-        self.passing = self.current.as_ref().map(|(_, message)| message.clone());
-    }
-
-    /// Takes down the passing notice once it has passed, unless another has replaced it.
-    pub(in crate::app) fn clear_passing(&mut self) {
-        if self.passing.take().is_some_and(|passing| {
-            self.current
-                .as_ref()
-                .is_some_and(|(_, current)| *current == passing)
-        }) {
+    fn finish_progress(&mut self, kind: ProgressNotice) {
+        self.pending_progress
+            .retain(|(pending, _, _)| *pending != kind);
+        if self.visible_progress == Some(kind) {
             self.clear();
         }
     }
@@ -186,37 +177,24 @@ impl Notifications {
 /// How long a notice stays on screen.
 const NOTICE_TIMEOUT: Duration = Duration::from_secs(4);
 
-/// How long opening or reloading a file may take before a notice says it is happening.
-const PROGRESS_NOTICE_DELAY: Duration = Duration::from_millis(300);
-
 impl App {
-    /// Says "opening file…" or "reloading…" while that work has gone on for more than a moment,
-    /// and takes the notice down when it is done. It follows the reads themselves, so a file
-    /// that opens at once never shows it and a finished one never keeps it.
-    fn update_progress_notice(&mut self, now: Instant) {
+    fn update_file_progress(&mut self) {
         let (opening, reloading) = self.documents.reading();
         let work = if opening || self.language.navigation_read_pending() {
-            Some("opening_file")
+            Some((ProgressNotice::OpenFile, "opening_file"))
         } else if reloading {
-            Some("reloading")
+            Some((ProgressNotice::ReloadFile, "reloading"))
         } else {
             None
         };
-        let previous = self.notices.progress;
-        match (work, previous) {
-            (Some(key), Some((shown_key, since, shown))) if key == shown_key => {
-                if !shown && now >= since + PROGRESS_NOTICE_DELAY {
-                    self.notices.progress = Some((key, since, true));
-                    self.notify_message(self.message(key, &[]), false);
-                }
+        let kind = work.map(|(kind, _)| kind);
+        if self.notices.file_progress != kind {
+            if let Some(previous) = self.notices.file_progress {
+                self.finish_progress_notice(previous);
             }
-            (work, previous) => {
-                if let Some((key, _, true)) = previous {
-                    let message = self.message(key, &[]);
-                    self.notices.take_down(&message);
-                    self.project_notice();
-                }
-                self.notices.progress = work.map(|key| (key, now, false));
+            self.notices.file_progress = kind;
+            if let Some((kind, key)) = work {
+                self.start_progress_notice(kind, self.message(key, &[]));
             }
         }
     }
@@ -270,12 +248,39 @@ impl App {
 }
 
 impl App {
+    pub(in crate::app) fn start_progress_notice(&mut self, kind: ProgressNotice, message: String) {
+        self.finish_progress_notice(kind);
+        let due = self.clock.monotonic() + PROGRESS_NOTICE_DELAY;
+        self.notices.pending_progress.push((kind, due, message));
+    }
+
+    pub(in crate::app) fn finish_progress_notice(&mut self, kind: ProgressNotice) {
+        let visible = self.notices.visible_progress == Some(kind);
+        self.notices.finish_progress(kind);
+        if visible {
+            self.project_notice();
+        }
+    }
+
     pub(in crate::app) fn update_notification_timer(&mut self) {
         let now = self.clock.monotonic();
         if self.notices.tick(now) {
             self.project_notice();
         }
-        self.update_progress_notice(now);
+        self.update_file_progress();
+        if !self.notices.current().is_some_and(|(error, _)| error)
+            && !self.notices.is_warning()
+            && self.notices.visible_progress.is_none()
+            && let Some(index) = self
+                .notices
+                .pending_progress
+                .iter()
+                .position(|(_, due, _)| now >= *due)
+        {
+            let (kind, _, message) = self.notices.pending_progress.remove(index);
+            self.notify_message(message, false);
+            self.notices.visible_progress = Some(kind);
+        }
     }
 }
 

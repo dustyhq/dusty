@@ -257,6 +257,27 @@ pub enum GitStatusLineCounts {
     Include,
 }
 
+/// The on-disk state used to tell whether a status snapshot needs a refresh.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct GitDiskStamp {
+    modified: [Option<std::time::SystemTime>; 2],
+    head: Option<crate::GitHeadId>,
+}
+
+impl GitDiskStamp {
+    /// Read the index and HEAD from disk. Call this on a worker.
+    #[must_use]
+    pub fn read(repository: &Path, git_dir: &Path) -> Option<Self> {
+        let head = crate::git_head_id(repository).ok()?;
+        let modified = ["index", "HEAD"].map(|name| {
+            std::fs::metadata(git_dir.join(name))
+                .and_then(|file| file.modified())
+                .ok()
+        });
+        Some(Self { modified, head })
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct GitStatusSnapshot {
     pub request_id: GitStatusRequestId,
@@ -264,6 +285,9 @@ pub struct GitStatusSnapshot {
     pub repository: PathBuf,
     /// The folder holding this checkout's index and HEAD.
     pub git_dir: PathBuf,
+    /// Timestamp and HEAD observed when the worker began this status read.
+    #[serde(skip)]
+    pub disk_stamp: Option<GitDiskStamp>,
     /// The parent repository's name when the scope is a linked worktree.
     pub worktree_repository: Option<String>,
     pub scope_root: PathBuf,
@@ -842,6 +866,7 @@ fn read_status_with_details(
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     workdir.hash(&mut hasher);
     let repository_id = GitRepositoryId(hasher.finish());
+    let disk_stamp = GitDiskStamp::read(&workdir, repo.path());
     let mut entries = BTreeMap::<PathBuf, GitStatusEntry>::new();
     let mut bytes = 0usize;
     let mut truncated = false;
@@ -1126,6 +1151,7 @@ fn read_status_with_details(
         root_revision: p.root_revision,
         repository: workdir,
         git_dir: repo.path().to_path_buf(),
+        disk_stamp,
         worktree_repository: crate::files::linked_worktree_repository(&root),
         scope_root: root,
         repository_id,

@@ -2343,6 +2343,25 @@ pub(in crate::app) fn the_settings_page_saves_and_reloads_user_configuration() {
     assert_eq!(row.key, "editor.tab_width");
     assert_eq!(row.value, SettingsValue::Number("2".into()));
     assert!(row.modified);
+
+    app.open_live_workspace_search();
+    app.picker_insert("keep my query");
+    let picker = app.search.picker_epoch().unwrap().clone();
+    let revision = app.configuration.binding_revision();
+    let reload_id = app.configuration.reload_id();
+    fs::write(crate::config::user_config_path(), "[editor\n").unwrap();
+    app.configuration.request_reload().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.configuration.reload_id() == reload_id {
+        app.process_configuration_result();
+        assert!(Instant::now() < deadline, "failed reload was not reported");
+        thread::sleep(Duration::from_millis(1));
+    }
+    app.process_theme_results();
+    assert_eq!(app.configuration.binding_revision(), revision);
+    assert!(app.search.owns_picker_epoch(&picker));
+    assert_eq!(app.search.picker().unwrap().query(), "keep my query");
+    assert!(app.ui.notification_error);
 }
 
 #[test]

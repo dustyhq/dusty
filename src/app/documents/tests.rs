@@ -293,7 +293,7 @@ fn soft_reset_refreshes_status_even_when_index_and_head_files_do_not_change() {
         thread::yield_now();
     }
     app.next_disk_check = None;
-    app.process_disk_changes();
+    crate::app::tests::wait_disk_check(&mut app);
     wait_vfs(&mut app);
     let stamp = |name| {
         fs::metadata(repo.path().join(name))
@@ -306,7 +306,7 @@ fn soft_reset_refreshes_status_even_when_index_and_head_files_do_not_change() {
         .unwrap();
     assert_eq!(before, (stamp("index"), stamp("HEAD")));
     app.next_disk_check = None;
-    app.process_disk_changes();
+    crate::app::tests::wait_disk_check(&mut app);
     assert!(app.git.status_pending());
     let deadline = Instant::now() + Duration::from_secs(30);
     while app.git.status_pending() {
@@ -2239,16 +2239,16 @@ fn disk_polling_retries_reloads_refused_by_document_capacity() {
         buffers.push((buffer, path));
     }
     app.next_disk_check = None;
-    app.process_disk_changes();
+    crate::app::tests::wait_disk_check(&mut app);
     wait_vfs(&mut app);
     for (_, path) in &buffers {
         fs::write(path, "new contents").unwrap();
     }
     app.next_disk_check = None;
-    app.process_disk_changes();
+    crate::app::tests::wait_disk_check(&mut app);
     wait_vfs(&mut app);
     app.next_disk_check = None;
-    app.process_disk_changes();
+    crate::app::tests::wait_disk_check(&mut app);
     wait_vfs(&mut app);
     assert!(
         buffers
@@ -2271,7 +2271,7 @@ fn a_save_replaces_a_disk_check_still_in_flight() {
         .unwrap();
     app.replace_with_recovered(buffer, "new\n".into()).unwrap();
     app.next_disk_check = None;
-    app.process_disk_changes();
+    crate::app::tests::wait_disk_check(&mut app);
     assert!(app.documents.has_work(), "the disk check is in flight");
     app.process_effect(AppEffect::Save {
         quit_after: false,
@@ -4985,7 +4985,7 @@ fn disk_poll_and_explicit_reload_do_not_follow_a_replaced_path() {
         app.clear_notice();
         if automatic {
             app.next_disk_check = None;
-            app.process_disk_changes();
+            crate::app::tests::wait_disk_check(&mut app);
         } else {
             app.start_reload(false);
         }

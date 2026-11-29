@@ -55,7 +55,7 @@ pub(in crate::app) enum ExtensionUpdate {
     Failed { operation: String, error: String },
 }
 pub(in crate::app) enum RegistryUpdate {
-    Present(Box<RegistryResult>, Option<crate::app::picker::PickerEpoch>),
+    Present(u64, Result<Box<RegistryResult>, String>),
     ValidateArtifact,
     Error(String),
 }
@@ -197,39 +197,42 @@ impl Plugins {
         &mut self,
         request: RegistryRequest,
         install: bool,
-        picker: Option<crate::app::picker::PickerEpoch>,
-    ) -> Result<(), String> {
+    ) -> Result<u64, String> {
         let id = self.registry.request(request).map_err(|e| e.to_string())?;
-        self.registry_intents.insert(id, (install, picker));
-        Ok(())
+        self.registry_intents.insert(id, install);
+        Ok(id)
     }
     fn accept_registry(&mut self, event: RegistryEvent) -> Option<RegistryUpdate> {
         // A stale workspace/request must not turn a late artifact into a new install.
-        let (install, picker) = self.registry_intents.remove(&event.id)?;
+        let install = self.registry_intents.remove(&event.id)?;
+        if !install {
+            return Some(RegistryUpdate::Present(
+                event.id,
+                event
+                    .result
+                    .map(Box::new)
+                    .map_err(|error| error.to_string()),
+            ));
+        }
         Some(match event.result {
-            Ok(RegistryResult::Show(metadata)) if install => match self.request_registry(
+            Ok(RegistryResult::Show(metadata)) => match self.request_registry(
                 RegistryRequest::Fetch {
                     metadata: Box::new(metadata),
                 },
                 true,
-                None,
             ) {
-                Ok(()) => return None,
+                Ok(_) => return None,
                 Err(error) => RegistryUpdate::Error(error),
             },
             Ok(RegistryResult::Artifact { metadata, bytes }) => {
-                if !install {
-                    RegistryUpdate::Error(
-                        "registry artifact was not requested for installation".into(),
-                    )
-                } else if self.pending_registry_artifact.is_some() {
+                if self.pending_registry_artifact.is_some() {
                     RegistryUpdate::Error("another registry artifact is awaiting validation".into())
                 } else {
                     self.pending_registry_artifact = Some((metadata, bytes));
                     RegistryUpdate::ValidateArtifact
                 }
             }
-            Ok(result) => RegistryUpdate::Present(Box::new(result), picker),
+            Ok(RegistryResult::Search(_)) => RegistryUpdate::Error("no package selected".into()),
             Err(error) => RegistryUpdate::Error(error.to_string()),
         })
     }
@@ -2816,18 +2819,18 @@ mod tests {
             automatic: false,
             candidate: Ok(with_user_keymaps(root.path(), broken, &["demo"])),
         });
-        let notice = app.ui.notification.as_deref().unwrap();
+        assert_eq!(
+            app.ui.notification.as_deref(),
+            Some("Couldn't reload settings. Previous settings are still in use.")
+        );
+        let detail = app.configuration.rejected_keymaps().unwrap();
         assert!(
-            notice.starts_with("keymaps.toml, line 1: keymap id `user.bad-context`"),
-            "{notice}"
+            detail.starts_with("keymaps.toml, line 1: keymap id `user.bad-context`"),
+            "{detail}"
         );
         assert!(
-            notice.contains("keymaps.toml, line 7: keymap id `user.bad-key`"),
-            "{notice}"
-        );
-        assert!(
-            notice.ends_with(". Kept previous settings and keys."),
-            "{notice}"
+            detail.contains("keymaps.toml, line 7: keymap id `user.bad-key`"),
+            "{detail}"
         );
         assert_eq!(app.configuration.binding_revision(), revision);
         assert_dashboard_user_keys(&app);
@@ -4083,70 +4086,6 @@ command = 'health.open'
     }
 
     #[test]
-    fn registry_presentations_keep_the_requesting_picker_epoch() {
-        use crate::app::picker::PickerContent;
-        use crate::app::picker::PickerOrigin;
-        use crate::app::search::Search;
-        use crate::app::workspace::Workspace;
-        let root = tempfile::tempdir().unwrap();
-        let registry =
-            RegistryWorker::start(Default::default(), root.path().join("cache")).unwrap();
-        let mut owner = Plugins::new(
-            root.path().join("storage"),
-            4,
-            root.path().join("packages"),
-            registry,
-        );
-        let identity = crate::files::RootIdentity::capture(root.path()).unwrap();
-        let workspace = Workspace::new(
-            crate::workspace::WorkspaceState::new(
-                crate::workspace::WorkspaceId(1),
-                [("root".into(), identity)],
-            )
-            .unwrap(),
-            root.path().join("trust"),
-            1,
-            false,
-            false,
-            1,
-        );
-        let mut search = Search::default();
-        let content = |title: &str| PickerContent {
-            surface: crate::ui::PickerSurfaceKind::Generic,
-            origin: PickerOrigin::General,
-            title: title.into(),
-            items: Vec::new(),
-            query: String::new(),
-            complete: true,
-        };
-        let epoch = search
-            .install_picker(content("registry"), 100, workspace.version(), 1)
-            .unwrap();
-        owner.registry_intents.insert(1, (false, Some(epoch)));
-        let Some(RegistryUpdate::Present(_, Some(epoch))) = owner.accept_registry(RegistryEvent {
-            id: 1,
-            result: Ok(RegistryResult::Search(
-                crate::tools::RegistrySearchResponse {
-                    schema: 1,
-                    packages: Vec::new(),
-                },
-            )),
-        }) else {
-            panic!("search must preserve its picker owner")
-        };
-        assert!(search.owns_picker_epoch(&epoch));
-        search
-            .install_picker(content("files"), 100, workspace.version(), 1)
-            .unwrap();
-        search.picker_insert("my query");
-        assert!(
-            !search.owns_picker_epoch(&epoch),
-            "a late registry result cannot replace the file picker"
-        );
-        assert_eq!(search.picker().unwrap().query(), "my query");
-    }
-
-    #[test]
     fn package_activation_respects_safe_mode_and_disabled_plugins() {
         let root = tempfile::tempdir().unwrap();
         let registry =
@@ -4416,19 +4355,19 @@ command = 'health.open'
         };
         // Synthetic registry responses; no network or installation is performed.
         assert!(owner.accept_registry(event(1, vec![1])).is_none());
-        owner.registry_intents.insert(1, (false, None));
+        owner.registry_intents.insert(1, false);
         assert!(matches!(
             owner.accept_registry(event(1, vec![1])),
-            Some(RegistryUpdate::Error(_))
+            Some(RegistryUpdate::Present(1, _))
         ));
         assert!(owner.pending_registry_artifact.is_none());
-        owner.registry_intents.insert(2, (true, None));
+        owner.registry_intents.insert(2, true);
         assert!(matches!(
             owner.accept_registry(event(2, vec![2])),
             Some(RegistryUpdate::ValidateArtifact)
         ));
         assert!(owner.accept_registry(event(2, vec![3])).is_none());
-        owner.registry_intents.insert(3, (true, None));
+        owner.registry_intents.insert(3, true);
         assert!(matches!(
             owner.accept_registry(event(3, vec![3])),
             Some(RegistryUpdate::Error(_))
@@ -4448,7 +4387,7 @@ command = 'health.open'
             );
             std::thread::yield_now();
         }
-        owner.registry_intents.insert(4, (true, None));
+        owner.registry_intents.insert(4, true);
         owner.cancel_pending_packages();
         assert!(owner.accept_registry(event(4, vec![4])).is_none());
         assert!(owner.pending_registry_artifact.is_none());

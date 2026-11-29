@@ -44,7 +44,7 @@ pub(super) struct Tools {
     version_service: ToolVersionWorker,
     probe_directory: RefCell<Option<PathBuf>>,
     probe_cancelled: Arc<AtomicBool>,
-    version_pending: BTreeSet<String>,
+    version_pending: BTreeMap<String, Option<Instant>>,
     version_queued: VecDeque<ToolVersionRequest>,
     versions: BTreeMap<String, Result<String, String>>,
 }
@@ -127,18 +127,18 @@ impl Tools {
         let key = self.tool_version_key(definition, LspRuntimeSource::Path, Some(&executable));
         self.forget_probe(&key);
         self.queue_tool_version_probe(definition, LspRuntimeSource::Path, executable.clone());
-        assert!(self.version_pending.contains(&key));
+        assert!(self.version_pending.contains_key(&key));
         assert_eq!(
             self.observed_tool_version(definition, LspRuntimeSource::Path, Some(&executable))
                 .0,
-            "probing…"
+            "unknown"
         );
         self.replace_probe_worker();
-        assert!(!self.version_pending.contains(&key));
+        assert!(!self.version_pending.contains_key(&key));
         assert_eq!(
             self.observed_tool_version(definition, LspRuntimeSource::Path, Some(&executable))
                 .0,
-            "detecting…"
+            "unknown"
         );
     }
 }
@@ -169,7 +169,7 @@ impl Tools {
             version_service: ToolVersionWorker::start(),
             probe_directory: RefCell::new(None),
             probe_cancelled: Arc::new(AtomicBool::new(false)),
-            version_pending: BTreeSet::new(),
+            version_pending: BTreeMap::new(),
             version_queued: VecDeque::new(),
             versions: BTreeMap::new(),
         }
@@ -256,6 +256,13 @@ impl Tools {
         } else {
             for request in self.version_queued.drain(..) {
                 self.version_pending.remove(&request.id);
+                changed = true;
+            }
+        }
+        let now = Instant::now();
+        for due in self.version_pending.values_mut() {
+            if due.is_some_and(|due| now >= due) {
+                *due = None;
                 changed = true;
             }
         }
@@ -704,12 +711,10 @@ impl Tools {
         executable: Option<&PathBuf>,
     ) -> (String, Option<String>) {
         let key = self.tool_version_key(definition, source, executable);
-        if self.version_pending.contains(&key) {
-            return ("probing…".into(), None);
-        }
         match self.versions.get(&key) {
             Some(Ok(version)) => (Self::compact_tool_version(definition, version), None),
             Some(Err(error)) => ("probe failed".into(), Some(error.clone())),
+            None if self.version_pending.get(&key) == Some(&None) => ("probing…".into(), None),
             None if source == LspRuntimeSource::Managed => (
                 definition
                     .version
@@ -727,7 +732,7 @@ impl Tools {
             None if executable.is_some() && definition.probe_args.is_empty() => {
                 ("version unavailable".into(), None)
             }
-            None => ("detecting…".into(), None),
+            None => ("unknown".into(), None),
         }
     }
 
@@ -745,7 +750,7 @@ impl Tools {
             return;
         }
         let key = self.tool_version_key(definition, source, Some(&executable));
-        if self.version_pending.contains(&key) || self.versions.contains_key(&key) {
+        if self.version_pending.contains_key(&key) || self.versions.contains_key(&key) {
             return;
         }
         let (arguments, environment, current_directory, timeout) = (
@@ -764,7 +769,10 @@ impl Tools {
             self.probe_directory.borrow().clone(),
             Duration::from_secs(2),
         );
-        self.version_pending.insert(key.clone());
+        self.version_pending.insert(
+            key.clone(),
+            Some(Instant::now() + crate::app::notifications::PROGRESS_NOTICE_DELAY),
+        );
         self.version_queued.push_back(ToolVersionRequest {
             id: key,
             executable,
@@ -1499,7 +1507,7 @@ impl App {
         let path_version_reported = path_error.is_none()
             && !matches!(
                 path_version.as_str(),
-                "probing…" | "detecting…" | "version unavailable" | "probe failed"
+                "probing…" | "unknown" | "version unavailable" | "probe failed"
             );
         let rustup_bundled = definition.id == "rust-analyzer"
             && path
@@ -1831,7 +1839,7 @@ impl App {
                 let path_version_reported = probe_error.is_none()
                     && !matches!(
                         reported_version.as_str(),
-                        "probing…" | "detecting…" | "version unavailable" | "probe failed"
+                        "probing…" | "unknown" | "version unavailable" | "probe failed"
                     );
                 let path_presentation = (source == LspRuntimeSource::Path
                     && definition.id == "rust-analyzer"

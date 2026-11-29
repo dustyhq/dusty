@@ -477,6 +477,23 @@ impl App {
 }
 
 impl App {
+    pub(in crate::app) fn finish_saved_editor_close(
+        &mut self,
+        token: &EditorCloseSave,
+        saved: Option<&crate::editor::text::TextVersion>,
+    ) {
+        if let Some(saved) = saved
+            && let Ok(step) =
+                self.window_session
+                    .finish_editor_close_save(token, saved, &(&*self.state).into())
+        {
+            self.handle_editor_close_step(step);
+        } else {
+            self.window_session.fail_editor_close_save(token);
+            self.show_error("Saved the file, but couldn't close the window");
+        }
+    }
+
     pub(in crate::app) fn handle_editor_close_step(&mut self, step: EditorCloseStep) {
         match step {
             EditorCloseStep::Prompt { title, message } => self.open_confirmation_actions(

@@ -3034,7 +3034,7 @@ fn vimmulti_r14_disk_reload_retires_multi_insert_before_normal_dot() {
 
     fs::write(&path, "abcd").unwrap();
     app.next_disk_check = None;
-    app.process_disk_changes();
+    crate::app::tests::wait_disk_check(&mut app);
     wait_vfs(&mut app);
     assert_eq!(app.state.active_view(), Some(view));
     assert_eq!(app.state.active_buffer_id(), Some(buffer));
@@ -3485,7 +3485,7 @@ fn the_first_disk_poll_detects_changes_since_opening() {
     let buffer = app.state.active_buffer_id().unwrap();
     fs::write(&path, "after opening\n").unwrap();
     app.next_disk_check = None;
-    app.process_disk_changes();
+    crate::app::tests::wait_disk_check(&mut app);
     assert!(app.documents.file_work_pending());
     assert_eq!(app.state.buffers[buffer].text.to_string(), "before\n");
     wait_vfs(&mut app);
@@ -3509,14 +3509,14 @@ fn disk_checks_preserve_unsaved_edits_and_warn_only_when_disk_contents_differ() 
     let source = app.state.buffers[buffer].text.source_version();
     app.clear_notice();
     app.next_disk_check = None;
-    app.process_disk_changes();
+    crate::app::tests::wait_disk_check(&mut app);
     wait_vfs(&mut app);
     assert!(app.ui.notification.is_none());
     assert_eq!(app.state.buffers[buffer].text.source_version(), source);
     assert!(app.state.buffers[buffer].dirty);
     fs::write(&path, "different disk contents\n").unwrap();
     app.next_disk_check = None;
-    app.process_disk_changes();
+    crate::app::tests::wait_disk_check(&mut app);
     wait_vfs(&mut app);
     assert_eq!(app.state.buffers[buffer].text.to_string(), "unsaved\n");
     assert_eq!(app.state.buffers[buffer].text.source_version(), source);
@@ -3573,21 +3573,21 @@ fn clean_buffers_follow_the_disk_and_changed_ones_keep_their_text() {
     let buffer = app.state.active_buffer_id().expect("buffer");
     let source = app.state.buffers[buffer].text.source_version();
     app.next_disk_check = None;
-    app.process_disk_changes();
+    crate::app::tests::wait_disk_check(&mut app);
     wait_vfs(&mut app);
     assert_eq!(app.state.buffers[buffer].text.source_version(), source);
 
     // Longer content, so the length differs even if the clock did not tick.
     fs::write(&path, b"from outside\n").expect("rewrite");
     app.next_disk_check = None;
-    app.process_disk_changes();
+    crate::app::tests::wait_disk_check(&mut app);
     wait_vfs(&mut app);
     assert_eq!(app.state.buffers[buffer].text.to_string(), "from outside\n");
 
     app.state.buffers[buffer].dirty = true;
     fs::write(&path, b"outside again and longer\n").expect("rewrite");
     app.next_disk_check = None;
-    app.process_disk_changes();
+    crate::app::tests::wait_disk_check(&mut app);
     wait_vfs(&mut app);
     assert_eq!(
         app.state.buffers[buffer].text.to_string(),

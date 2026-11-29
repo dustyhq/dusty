@@ -3458,7 +3458,6 @@ impl App {
 
 impl App {
     pub(in crate::app) fn start_git_status_refresh_with_feedback(&mut self, report_errors: bool) {
-        self.note_git_stamp();
         let root = self
             .workspace
             .active_root()

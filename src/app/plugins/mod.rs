@@ -88,7 +88,7 @@ pub(super) struct Plugins {
     rejected_plugin_loads: BTreeSet<(String, PluginLoadId)>,
     packages: PackageWorker,
     registry: RegistryWorker,
-    registry_intents: HashMap<u64, (bool, Option<crate::app::picker::PickerEpoch>)>,
+    registry_intents: HashMap<u64, bool>,
     pending_registry_artifact: Option<(RegistryPackageMetadata, Vec<u8>)>,
     package_preparing: BTreeSet<u64>,
     package_aborts: BTreeSet<u64>,

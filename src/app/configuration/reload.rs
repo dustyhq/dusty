@@ -12,8 +12,8 @@ impl App {
         let result = match self.configuration.next_result() {
             Ok(Some(result)) => result,
             Ok(None) => return,
-            Err(error) => {
-                self.show_error(error);
+            Err(_) => {
+                self.show_configuration_reload_error();
                 return;
             }
         };
@@ -33,34 +33,30 @@ impl App {
             Ok(()) => self.configuration.note_rejected_keymaps(None),
             Err(diagnostic) => {
                 self.retain_configuration_watch();
-                let message = match diagnostic {
-                    ConfigurationCandidateError::Keymaps(detail) => {
-                        // Keep the source and line visible even when the message is clipped.
-                        let message = format!(
-                            "{}. Kept previous settings and keys.",
-                            detail.trim_end_matches('.')
-                        );
-                        self.configuration.note_rejected_keymaps(Some(detail));
-                        message
-                    }
-                    ConfigurationCandidateError::Other(detail) => {
-                        self.configuration.note_rejected_keymaps(None);
-                        let template = if automatic {
-                            "auto_reload_rejected"
-                        } else {
-                            "reload_rejected"
-                        };
-                        self.message(template, &[("diagnostic", detail)])
-                    }
-                };
-                self.settings_status(message.clone(), true);
-                self.show_error(message);
+                self.configuration.note_rejected_keymaps(match diagnostic {
+                    ConfigurationCandidateError::Keymaps(detail) => Some(detail),
+                    ConfigurationCandidateError::Other(_) => None,
+                });
+                self.show_configuration_reload_error();
             }
         }
     }
 }
 
 impl App {
+    pub(super) fn show_configuration_reload_error(&mut self) {
+        self.input.cancel_mapping();
+        let message = self.message("reload_rejected", &[]);
+        if self.ui.picker.is_none()
+            && self.input.prompt().is_none()
+            && self.ui.settings.as_ref().is_some_and(|page| page.saving)
+        {
+            self.settings_status(message, true);
+        } else {
+            self.show_error(message);
+        }
+    }
+
     pub(in crate::app) fn retain_configuration_watch(&self) {
         self.configuration.retain_watch();
     }

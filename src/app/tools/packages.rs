@@ -2,7 +2,10 @@
 
 use crate::app::App;
 use crate::app::TrustedAction;
+use crate::app::notifications::ProgressNotice;
 use crate::app::picker::PickerPayload;
+use crate::app::windows::NavigationStamp;
+use crate::app::workspace::WorkspaceVersion;
 use crate::telemetry::LogLevel;
 use crate::tools::PackageOperation;
 use crate::tools::RegistryRequest;
@@ -48,34 +51,82 @@ impl App {
     }
 }
 
+pub(in crate::app) struct RegistryPresentation {
+    id: u64,
+    workspace: WorkspaceVersion,
+    settings: u64,
+    navigation: NavigationStamp,
+    capture: std::sync::Arc<()>,
+}
+
 impl App {
+    pub(in crate::app) fn cancel_registry_presentation(&mut self) {
+        if self.registry_presentation.take().is_some() {
+            self.finish_progress_notice(ProgressNotice::Registry);
+        }
+    }
+
     pub(in crate::app) fn request_registry(&mut self, request: RegistryRequest, install: bool) {
-        let picker = if install {
-            None
-        } else {
-            let title = match &request {
-                RegistryRequest::Search { .. } => "package_registry_search_title",
-                _ => "package_registry_show_title",
-            };
-            self.install_picker(self.message(title, &[]), Vec::new());
-            self.search.picker_epoch().cloned()
-        };
-        if let Err(error) = self.extension.request_registry(request, install, picker) {
-            self.show_error(error);
+        self.cancel_registry_presentation();
+        match self.extension.request_registry(request, install) {
+            Ok(id) if !install => {
+                self.registry_presentation = Some(RegistryPresentation {
+                    id,
+                    workspace: self.workspace.version(),
+                    settings: self.configuration.binding_revision(),
+                    navigation: self
+                        .window_session
+                        .navigation_stamp(self.state.window_version(), self.state.active_view()),
+                    capture: self.input.capture_epoch(),
+                });
+                self.start_progress_notice(
+                    ProgressNotice::Registry,
+                    self.message("package_registry_loading", &[]),
+                );
+            }
+            Ok(_) => {}
+            Err(_) => self.show_error(self.message("package_registry_failed", &[])),
         }
     }
 }
 
 impl App {
     pub(in crate::app) fn process_registry_events(&mut self) {
-        use crate::app::plugins::RegistryUpdate;
+        if self.registry_presentation.as_ref().is_some_and(|pending| {
+            pending.workspace != self.workspace.version()
+                || pending.settings != self.configuration.binding_revision()
+                || !self.input.capture_current(&pending.capture)
+                || !self.window_session.navigation_current(
+                    &pending.navigation,
+                    &self.state.window_version(),
+                    self.state.active_view(),
+                )
+        }) {
+            self.cancel_registry_presentation();
+        }
         for update in self.extension.poll_registry() {
-            match update {
-                RegistryUpdate::Present(_, ref picker)
-                    if !picker
-                        .as_ref()
-                        .is_some_and(|epoch| self.search.owns_picker_epoch(epoch)) => {}
-                RegistryUpdate::Present(result, _) => match *result {
+            self.apply_registry_update(update);
+        }
+    }
+
+    fn apply_registry_update(&mut self, update: crate::app::plugins::RegistryUpdate) {
+        use crate::app::plugins::RegistryUpdate;
+        match update {
+            RegistryUpdate::Present(id, result) => {
+                if self
+                    .registry_presentation
+                    .as_ref()
+                    .map(|pending| pending.id)
+                    != Some(id)
+                {
+                    return;
+                }
+                self.cancel_registry_presentation();
+                let Ok(result) = result else {
+                    self.show_error(self.message("package_registry_failed", &[]));
+                    return;
+                };
+                match *result {
                     RegistryResult::Search(result) => {
                         let items = result
                             .packages
@@ -127,17 +178,26 @@ impl App {
                             )],
                         );
                     }
-                    RegistryResult::Artifact { .. } => self.show_error("unowned registry artifact"),
-                },
-                RegistryUpdate::ValidateArtifact => match self.workspace.execution_allowed() {
-                    Ok(()) => self.run_trusted(TrustedAction::PrepareRegistryArtifact),
-                    Err(failure) => {
-                        self.show_workspace_failure(failure);
-                        self.extension.discard_artifact();
+                    RegistryResult::Artifact { .. } => {
+                        self.show_error(self.message("package_registry_failed", &[]));
                     }
-                },
-                RegistryUpdate::Error(error) => self
-                    .show_error(self.message("package_registry_failed", &[("diagnostic", error)])),
+                }
+            }
+            RegistryUpdate::ValidateArtifact => match self.workspace.execution_allowed() {
+                Ok(()) => self.run_trusted(TrustedAction::PrepareRegistryArtifact),
+                Err(failure) => {
+                    self.show_workspace_failure(failure);
+                    self.extension.discard_artifact();
+                }
+            },
+            RegistryUpdate::Error(error) => {
+                self.health.record(
+                    LogLevel::Error,
+                    "packages",
+                    "registry-request-failed",
+                    BTreeMap::from([("error".into(), error)]),
+                );
+                self.show_error(self.message("package_registry_failed", &[]));
             }
         }
     }
@@ -234,5 +294,45 @@ impl App {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::plugins::RegistryUpdate;
+    use crate::app::tests::app;
+
+    #[test]
+    fn registry_keeps_the_picker_until_the_current_reply_arrives() {
+        let (_dirs, mut app) = app();
+        app.install_picker("Keep this picker".into(), Vec::new());
+        let picker = app.search.picker_epoch().unwrap().clone();
+        // An empty query is rejected before making a network request.
+        let request = || RegistryRequest::Search {
+            query: String::new(),
+        };
+        app.request_registry(request(), false);
+        let old_id = app.registry_presentation.as_ref().unwrap().id;
+        app.request_registry(request(), false);
+        let current_id = app.registry_presentation.as_ref().unwrap().id;
+        let empty_result = || {
+            Ok(Box::new(RegistryResult::Search(
+                crate::tools::RegistrySearchResponse {
+                    schema: 1,
+                    packages: Vec::new(),
+                },
+            )))
+        };
+        app.apply_registry_update(RegistryUpdate::Present(old_id, empty_result()));
+        assert!(app.search.owns_picker_epoch(&picker));
+        assert!(app.ui.notification.is_none());
+
+        app.apply_registry_update(RegistryUpdate::Present(current_id, empty_result()));
+        assert!(!app.search.owns_picker_epoch(&picker));
+        assert_eq!(
+            app.ui.picker.as_ref().unwrap().title,
+            "Official package registry"
+        );
     }
 }

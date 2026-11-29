@@ -1184,6 +1184,10 @@ impl InputState {
         {
             return false;
         }
+        let selected = prompt
+            .selected_completion
+            .and_then(|index| prompt.completions.get(index))
+            .cloned();
         let prefix = &request.prefix;
         let detail = &policy.command_labels["file.open"];
         let mut candidates = prompt
@@ -1212,7 +1216,21 @@ impl InputState {
                 detail,
             })
             .collect();
-        prompt.selected_completion = None;
+        prompt.selected_completion = selected.map(|item| {
+            if let Some(index) = prompt
+                .completions
+                .iter()
+                .position(|row| row.label == item.label)
+            {
+                index
+            } else {
+                // Keep the highlighted path even if the directory results filled the list.
+                prompt.completions.pop();
+                let index = prompt.completions.len();
+                prompt.completions.push(item);
+                index
+            }
+        });
         true
     }
     pub(in crate::app) fn search_origin(
@@ -2359,6 +2377,15 @@ impl App {
         if self.suppress_handoff_repeat(&event) {
             return;
         }
+        if matches!(
+            event,
+            UiEvent::Key {
+                kind: KeyInputKind::Press | KeyInputKind::Repeat,
+                ..
+            } | UiEvent::Paste(_)
+        ) {
+            self.cancel_registry_presentation();
+        }
         if self.input.command_pending() && !matches!(event, UiEvent::Resize(_, _)) {
             self.input
                 .held_input
@@ -2508,6 +2535,13 @@ impl App {
                 self.handle_key_in_context("focus", KeyEvent::focus_lost());
             }
             UiEvent::Mouse { key, column, row } => {
+                use crate::editor::input::TerminalMouseInput as Mouse;
+                if !matches!(
+                    key.terminal_mouse(),
+                    Some(Mouse::Move | Mouse::LeftUp | Mouse::RightUp | Mouse::MiddleUp)
+                ) {
+                    self.cancel_registry_presentation();
+                }
                 self.input.observe_mouse(column, row);
                 // Captured drags don't depend on the surface under the pointer.
                 // The initial press still goes through the usual border and tab hit tests.

@@ -2189,68 +2189,36 @@ impl App {
     }
 }
 
-impl App {
-    /// When the index and HEAD were last modified and what HEAD names, in the repository the
-    /// last status came from.
-    #[allow(clippy::type_complexity)]
-    fn read_git_stamp(
-        &mut self,
-    ) -> Option<(
-        [Option<std::time::SystemTime>; 2],
-        Option<crate::git::GitHeadId>,
-    )> {
-        if let Some(status) = self.git.status() {
-            self.git_stamp_dirs = Some((status.repository.clone(), status.git_dir.clone()));
-        }
-        let (repository, git_dir) = self.git_stamp_dirs.as_ref()?;
-        let head = crate::git::git_head_id(repository).ok()?;
-        let metadata = ["index", "HEAD"].map(|name| {
-            std::fs::metadata(git_dir.join(name))
-                .and_then(|file| file.modified())
-                .ok()
-        });
-        Some((metadata, head))
-    }
-
-    /// A commit or stage made outside Dusty, such as in its terminal, moves the index or HEAD.
-    fn follow_outside_git_changes(&mut self) {
-        if self.git.status().is_none() {
-            return;
-        }
-        let Some(stamp) = self.read_git_stamp() else {
-            return;
-        };
-        if self
-            .git_stamp
-            .replace(stamp)
-            .is_some_and(|previous| previous != stamp)
-        {
-            self.start_git_status_refresh_with_feedback(false);
-        }
-    }
-
-    /// A status read that Dusty starts sees the index and HEAD as they are now, so they are no
-    /// news to the next disk check. Otherwise Dusty's own stage, unstage or commit looked like
-    /// an outside change up to a second later, and that refresh dropped the hunks just read
-    /// for the next action: a reset confirmed then said "Git hunk target changed".
-    pub(in crate::app) fn note_git_stamp(&mut self) {
-        if let Some(stamp) = self.read_git_stamp() {
-            self.git_stamp = Some(stamp);
-        }
-    }
+pub(in crate::app) type DiskStamp = (Option<std::time::SystemTime>, u64);
+pub(in crate::app) struct DiskObservation {
+    workspace: crate::app::workspace::WorkspaceVersion,
+    files: Vec<(BufferId, PathBuf, DiskStamp)>,
+    git: Option<(crate::git::GitStatusRequestId, crate::git::GitDiskStamp)>,
 }
 
 impl App {
-    /// Once a second, notice open files that changed outside Dusty: lazygit, a hunk reset, a
-    /// formatter. A clean buffer takes the new text; a changed one keeps its text and says so.
+    /// Once a second, notice changes made outside Dusty without blocking the editor.
     pub(in crate::app) fn process_disk_changes(&mut self) {
+        if self.documents.file_work_pending() {
+            return;
+        }
+        if let Some(receiver) = &self.disk_observation {
+            match receiver.try_recv() {
+                Ok(observation) => {
+                    self.disk_observation = None;
+                    self.apply_disk_observation(observation);
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.disk_observation = None,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+            return;
+        }
         let now = self.clock.monotonic();
-        if self.next_disk_check.is_some_and(|next| now < next) || self.documents.file_work_pending()
-        {
+        if self.next_disk_check.is_some_and(|next| now < next) {
             return;
         }
         self.next_disk_check = Some(now + std::time::Duration::from_secs(1));
-        self.follow_outside_git_changes();
+        let workspace = self.workspace.version();
         let open: Vec<_> = self
             .state
             .buffers
@@ -2259,16 +2227,69 @@ impl App {
             .filter_map(|(id, buffer)| Some((id, buffer.path.clone()?)))
             .collect();
         self.disk_stamps
-            .retain(|id, _| open.iter().any(|(open, _)| open == id));
-        for (id, path) in open {
-            let Ok(metadata) = std::fs::metadata(&path) else {
-                continue;
-            };
-            let stamp = (metadata.modified().ok(), metadata.len());
-            if !metadata.is_file() {
-                continue;
-            }
-            if self.disk_stamps.get(&id) == Some(&stamp) {
+            .retain(|id, _| self.state.buffers.contains_key(*id));
+        let git = self.git.status().map(|status| {
+            (
+                status.request_id,
+                status.repository.clone(),
+                status.git_dir.clone(),
+            )
+        });
+        if open.is_empty() && git.is_none() {
+            return;
+        }
+
+        // Only one scan may be in flight. A slow mount cannot queue more scans or block input.
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        if std::thread::Builder::new()
+            .name("dust-disk-check".into())
+            .spawn(move || {
+                let files = open
+                    .into_iter()
+                    .filter_map(|(id, path)| {
+                        let metadata = std::fs::metadata(&path).ok()?;
+                        metadata
+                            .is_file()
+                            .then(|| (id, path, (metadata.modified().ok(), metadata.len())))
+                    })
+                    .collect();
+                let git = git.and_then(|(request, repository, git_dir)| {
+                    Some((
+                        request,
+                        crate::git::GitDiskStamp::read(&repository, &git_dir)?,
+                    ))
+                });
+                let _ = sender.send(DiskObservation {
+                    workspace,
+                    files,
+                    git,
+                });
+            })
+            .is_ok()
+        {
+            self.disk_observation = Some(receiver);
+        }
+    }
+
+    fn apply_disk_observation(&mut self, observation: DiskObservation) {
+        if observation.workspace != self.workspace.version() {
+            return;
+        }
+        if let Some((request, stamp)) = observation.git
+            && self.git.status().is_some_and(|status| {
+                status.request_id == request && status.disk_stamp.is_some_and(|old| old != stamp)
+            })
+        {
+            self.start_git_status_refresh_with_feedback(false);
+        }
+        for (id, path, stamp) in observation.files {
+            if self
+                .state
+                .buffers
+                .get(id)
+                .is_none_or(|buffer| buffer.path.as_ref() != Some(&path))
+                || self.disk_stamps.get(&id) == Some(&stamp)
+            {
                 continue;
             }
             if matches!(
@@ -2768,6 +2789,11 @@ impl App {
                 close,
                 formatter_refusal,
             } => {
+                let save_source_current = self
+                    .state
+                    .buffers
+                    .get(buffer)
+                    .is_some_and(|buffer| buffer.text.source_version() == text);
                 let mut candidate = self.state.draft();
                 if !candidate.save_document(buffer, &text, revision, bytes, path.clone(), *snapshot)
                 {
@@ -2795,6 +2821,8 @@ impl App {
                     buffer_state.cache_persisted_recovery_base(base);
                 }
                 let still_dirty = buffer_state.dirty;
+                let close_version = (close.is_some() && save_source_current && !still_dirty)
+                    .then(|| buffer_state.text.source_version());
                 if let (Some(directory), false) = (&self.state.undo_directory, still_dirty) {
                     self.persistence.track_undo_save(
                         path.clone(),
@@ -2883,20 +2911,7 @@ impl App {
                     self.start_git_status_refresh_with_feedback(false);
                 }
                 if let Some(token) = close {
-                    if still_dirty {
-                        self.window_session.fail_editor_close_save(&token);
-                        self.show_error(
-                            "document changed while its close save was pending; close was cancelled",
-                        );
-                    } else {
-                        match self
-                            .window_session
-                            .finish_editor_close_save(&token, &(&*self.state).into())
-                        {
-                            Ok(step) => self.handle_editor_close_step(step),
-                            Err(error) => self.show_error(error),
-                        }
-                    }
+                    self.finish_saved_editor_close(&token, close_version.as_ref());
                 }
                 if quit_after && !still_dirty {
                     if self

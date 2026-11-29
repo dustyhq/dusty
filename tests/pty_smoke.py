@@ -1785,7 +1785,7 @@ arguments = { force = false }
             stage_actions={3: lambda: config_path.write_text("[ui\n", encoding="utf-8")},
             stage_expectations={
                 3: lambda screen: "configuration reloaded" in screen,
-                4: lambda screen: "reload rejected" in screen,
+                4: lambda screen: "Couldn't reload settings" in screen,
             },
         )
         assert code == 0
@@ -1794,7 +1794,7 @@ arguments = { force = false }
         reloaded = terminal_screen(snapshots[3])
         rejected = terminal_screen(snapshots[4])
         assert "configuration reloaded" in reloaded, repr(reloaded)
-        assert "reload rejected" in rejected, repr(rejected)
+        assert "Couldn't reload settings" in rejected, repr(rejected)
         assert "OPS CONSOLE" in terminal_screen(snapshots[5])
         assert b"38;5;201" in output
         assert_restored(output)
@@ -1910,7 +1910,7 @@ arguments = { force = false }
                 1: lambda screen: "WATCH-NEW" in screen,
                 2: lambda screen: "WATCH-THEME2" in screen,
                 4: lambda screen: "WATCH-THEME2" in screen
-                and "automatic configuration reload rejected" in screen,
+                and "Couldn't reload settings" in screen,
             },
         )
         assert code == 0
@@ -1918,7 +1918,7 @@ arguments = { force = false }
         assert "WATCH-NEW" in terminal_screen(snapshots[1])
         assert "WATCH-THEME2" in terminal_screen(snapshots[2])
         retained = terminal_screen(snapshots[4])
-        assert "WATCH-THEME2" in retained and "automatic configuration reload rejected" in retained
+        assert "WATCH-THEME2" in retained and "Couldn't reload settings" in retained
         assert "WATCHED DASHBOARD" in terminal_screen(snapshots[5])
         assert b"38;5;203" in output
         assert b"38;5;205" in output
