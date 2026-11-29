@@ -377,6 +377,21 @@ impl Preview {
         rows
     }
 
+    pub fn row_at(&self, offset: usize, split: bool, pinned: Option<usize>) -> Option<usize> {
+        if split {
+            let row = self
+                .split
+                .iter()
+                .filter(|row| pinned.is_none() || row.heading != pinned)
+                .nth(offset)?;
+            row.heading.or(row.new).or(row.old)
+        } else {
+            (0..self.rows.len())
+                .filter(|row| Some(*row) != pinned)
+                .nth(offset)
+        }
+    }
+
     pub fn display_position(
         &self,
         index: usize,

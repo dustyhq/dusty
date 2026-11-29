@@ -20,6 +20,7 @@ pub(in crate::app) enum ProgressNotice {
     WorkspaceEdit,
     ExplorerMutation,
     WorkspaceSearch,
+    GitAbort,
 }
 
 /// Owns notification insertion, expiry, history and telemetry writers.

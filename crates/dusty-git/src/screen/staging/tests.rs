@@ -726,6 +726,7 @@ fn staging_conflict_markers_requires_a_deliberate_confirmation() {
     wait(&mut screen);
     let stage = KeyCode::Char('s');
     press(&mut screen, stage.clone());
+    wait(&mut screen);
     let form = screen.form.as_ref().unwrap();
     assert_eq!(
         form.title,
@@ -742,6 +743,7 @@ fn staging_conflict_markers_requires_a_deliberate_confirmation() {
         assert!(!screen.busy);
         assert_eq!(index_id(root, CONFLICT, 2), conflict, "Ctrl: {control}");
         press(&mut screen, stage.clone());
+        wait(&mut screen);
     }
 
     press(&mut screen, KeyCode::Tab);
@@ -766,6 +768,7 @@ fn staging_conflict_sheet_wraps_the_full_path_and_selects_cancel() {
     let mut screen = GitScreen::open(root).unwrap();
     wait(&mut screen);
     press(&mut screen, KeyCode::Char('s'));
+    wait(&mut screen);
     let frame = screen.frame(100, 30);
     let rows: Vec<_> = (0..frame.grid.height())
         .map(|row| frame.grid.row_text(row))

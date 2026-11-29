@@ -23,6 +23,18 @@ pub(super) fn paint(app: &mut GitScreen, frame: &mut Frame, rect: Rect) {
     let path = selected.as_ref().map(|row| row.value.display().to_string());
     let pinned = app.pinned_preview_heading();
     let split = app.split_diff && app.preview.patch && rect.w >= 100;
+    if app.preview_split != split {
+        let anchor = app.preview_cursor.or_else(|| {
+            app.preview
+                .row_at(app.preview_offset, app.preview_split, pinned)
+        });
+        if let Some(row) = anchor
+            && let Some(before) = app.preview.display_position(row, app.preview_split, pinned)
+            && let Some(after) = app.preview.display_position(row, split, pinned)
+        {
+            app.preview_offset = after.saturating_sub(before.saturating_sub(app.preview_offset));
+        }
+    }
     app.preview_split = split;
     app.normalize_preview_cursor();
     let active_hunk = if focused

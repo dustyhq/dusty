@@ -248,7 +248,7 @@ fn accepting_a_disk_diagnostic_opens_its_file_and_validates_the_range() {
 }
 
 #[test]
-fn operation_state_read_failure_is_reported_as_unavailable_not_idle() {
+fn operation_bar_uses_the_status_workers_snapshot() {
     let (_app_dirs, mut app) = app();
     let repo = git2::Repository::init(&app.state.workspace_root).unwrap();
     let git_dir = repo.path().to_path_buf();
@@ -264,15 +264,10 @@ fn operation_state_read_failure_is_reported_as_unavailable_not_idle() {
     assert!(app.ui.operation_bar.is_none());
     fs::write(git_dir.join("index"), b"invalid index").unwrap();
     app.project_operation_bar();
-    let bar = app.ui.operation_bar.as_ref().unwrap();
-    assert_eq!(bar.phase, "operation state unavailable");
-    assert!(bar.actions.is_empty());
-    assert!(bar.abort_binding.is_none());
-    assert!(app.ui.notification_error);
-    assert!(app.ui.notification.is_some());
-    fs::remove_file(git_dir.join("index")).unwrap();
-    app.project_operation_bar();
-    assert!(app.ui.operation_bar.is_none());
+    assert!(
+        app.ui.operation_bar.is_none(),
+        "render the last status without reopening the index"
+    );
 }
 
 #[test]

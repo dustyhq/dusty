@@ -39,8 +39,8 @@ pub struct WorkspaceEditDraft {
 pub struct ProposedFileEdit {
     pub canonical_path: PathBuf,
     pub base_revision: Option<BufferRevision>,
-    pub original_bytes: Vec<u8>,
-    pub proposed_bytes: Vec<u8>,
+    pub original_bytes: std::sync::Arc<Vec<u8>>,
+    pub proposed_bytes: std::sync::Arc<Vec<u8>>,
     pub selected: bool,
     pub edit_count: usize,
     pub edits: Vec<TextEdit>,
@@ -112,8 +112,8 @@ impl WorkspaceEditProposal {
             files.push(ProposedFileEdit {
                 canonical_path: snapshot.canonical_path.clone(),
                 base_revision: snapshot.revision,
-                original_bytes: snapshot.bytes.clone(),
-                proposed_bytes: text.to_bytes(),
+                original_bytes: snapshot.bytes.clone().into(),
+                proposed_bytes: text.to_bytes().into(),
                 selected: true,
                 edit_count: draft.edits.len(),
                 edits: draft.edits,

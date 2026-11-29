@@ -1250,7 +1250,10 @@ mod tests {
             }],
         )
         .unwrap();
-        assert_eq!(proposal.files[0].proposed_bytes, "aébx".as_bytes());
+        assert_eq!(
+            proposal.files[0].proposed_bytes.as_slice(),
+            "aébx".as_bytes()
+        );
         let transaction = LspEditSources::completion_transaction(
             LspWorkspaceEdit {
                 resources: vec![],

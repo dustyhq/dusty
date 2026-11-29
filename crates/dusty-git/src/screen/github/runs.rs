@@ -262,6 +262,34 @@ enum Node {
     File(u64, usize),
 }
 
+type RunRows = std::sync::Arc<Vec<Row>>;
+
+#[derive(PartialEq)]
+struct TreeKey {
+    scope: u64,
+    run: Option<u64>,
+    attempt: u32,
+    mode: ExplorerIconMode,
+    opened: BTreeSet<Node>,
+    closed: BTreeSet<Node>,
+    full: BTreeSet<u64>,
+    // Running timers and delayed notices still update on the next frame.
+    second: Option<u64>,
+}
+
+struct TreeLayout {
+    rows: RunRows,
+    width: u16,
+    wrap: bool,
+    finding: bool,
+    query: String,
+    digits: u16,
+    first_log: Option<usize>,
+    offsets: Vec<usize>,
+    parts: Vec<Vec<Range<usize>>>,
+    found: Vec<(usize, Range<usize>)>,
+}
+
 /// What the Actions tab shows and where its cursors are.
 #[derive(Default)]
 pub(super) struct View {
@@ -328,6 +356,8 @@ pub(super) struct View {
     log_memo: std::sync::Mutex<std::collections::HashMap<u64, Body>>,
     /// `v`/`V`: the log line a selection started on; the cursor is its other end.
     visual: Option<Node>,
+    tree_cache: std::cell::RefCell<Vec<(TreeKey, RunRows)>>,
+    tree_layout: Option<std::sync::Arc<TreeLayout>>,
 }
 
 // ------------------------------------------------------------------------------- states
@@ -1643,6 +1673,40 @@ impl Workspace {
                 }
             }
         }
+    }
+
+    pub(super) fn invalidate_run_tree(&mut self) {
+        self.actions.tree_cache.get_mut().clear();
+        self.actions.tree_layout = None;
+    }
+
+    fn cached_tree(&self, mode: ExplorerIconMode) -> RunRows {
+        let key = TreeKey {
+            scope: self.scope_epoch,
+            run: self.run_id,
+            attempt: self.attempt,
+            mode,
+            opened: self.actions.opened.clone(),
+            closed: self.actions.closed.clone(),
+            full: self.actions.full.clone(),
+            second: self
+                .run_detail()
+                .filter(|run| State::of(run) != State::Passed)
+                .map(|_| {
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs()
+                }),
+        };
+        let mut cache = self.actions.tree_cache.borrow_mut();
+        if let Some((_, rows)) = cache.iter().find(|(kept, _)| *kept == key) {
+            return rows.clone();
+        }
+        let rows = std::sync::Arc::new(self.tree(mode));
+        cache.retain(|(old, _)| old.mode != mode);
+        cache.push((key, rows.clone()));
+        rows
     }
 
     /// The run tree: jobs, their steps and open logs, then the run's artifacts.
@@ -2983,7 +3047,7 @@ impl Workspace {
         key: &KeyEvent,
         write_refusal: Option<&str>,
     ) -> Result<Option<Form>, String> {
-        let rows = self.tree(KEYS);
+        let rows = self.cached_tree(KEYS);
         let at = self.cursor_index(&rows);
         if key.modifiers.control {
             match key.code {
@@ -4717,9 +4781,9 @@ fn paint_run(
         Some(Ok(_)) => None,
     };
     let rows = if message.is_some() {
-        Vec::new()
+        RunRows::default()
     } else {
-        ws.tree(mode)
+        ws.cached_tree(mode)
     };
     if let Some((text, role)) = message.or_else(|| {
         rows.is_empty()
@@ -4843,49 +4907,107 @@ fn paint_attempts(frame: &mut Frame, ws: &Workspace, area: Rect, mode: ExplorerI
     }
 }
 
+impl TreeLayout {
+    #[allow(clippy::single_range_in_vec_init)] // A heading only needs one screen row.
+    fn new(rows: RunRows, width: u16, wrap: bool, query: String, finding: bool) -> Self {
+        let digits = rows
+            .iter()
+            .filter_map(|row| {
+                row.log
+                    .as_ref()
+                    .map(|(number, _)| number.ilog10() as u16 + 1)
+            })
+            .max()
+            .unwrap_or(2)
+            .max(2);
+        let first_log = rows.iter().position(|row| row.log.is_some());
+        let mut parts = Vec::with_capacity(rows.len());
+        let mut offsets = Vec::with_capacity(rows.len() + 1);
+        let mut found = Vec::new();
+        offsets.push(0);
+        for (index, row) in rows.iter().enumerate() {
+            let ranges = if let Some((_, line)) = &row.log {
+                if !query.is_empty() {
+                    found.extend(
+                        matches(&line.text, &query)
+                            .into_iter()
+                            .map(|range| (index, range)),
+                    );
+                }
+                line.parts(log_room(width, row.depth, digits), wrap, !finding, &query)
+            } else {
+                vec![0..0]
+            };
+            offsets.push(offsets[index] + ranges.len());
+            parts.push(ranges);
+        }
+        Self {
+            rows,
+            width,
+            wrap,
+            finding,
+            query,
+            digits,
+            first_log,
+            offsets,
+            parts,
+            found,
+        }
+    }
+}
+
+fn log_room(width: u16, depth: u16, digits: u16) -> usize {
+    usize::from(width.saturating_sub(depth * 2 + digits + 3))
+}
+
 /// The tree with its cursor, scroll, pan and find marks; returns the find's match count.
-#[allow(clippy::single_range_in_vec_init)] // a row that does not wrap is one range
 fn paint_tree(
     frame: &mut Frame,
     ws: &mut Workspace,
     area: Rect,
-    rows: &[Row],
+    rows: &RunRows,
     focused: bool,
     mode: ExplorerIconMode,
 ) -> usize {
     let cursor = ws.cursor_index(rows);
     let right = area.right().saturating_sub(1);
     let x0 = area.x + 1;
-    let digits = rows
-        .iter()
-        .filter_map(|row| row.log.as_ref().map(|(number, _)| number.to_string().len()))
-        .max()
-        .unwrap_or(2)
-        .max(2) as u16;
+    let wrap = !ws.actions.nowrap;
+    let query = &ws.actions.find.query;
+    let finding = ws.actions.find.active();
+    if ws.actions.tree_layout.as_ref().is_none_or(|kept| {
+        !std::sync::Arc::ptr_eq(&kept.rows, rows)
+            || kept.width != area.w
+            || kept.wrap != wrap
+            || kept.query != *query
+            || kept.finding != finding
+    }) {
+        ws.actions.tree_layout = Some(std::sync::Arc::new(TreeLayout::new(
+            rows.clone(),
+            area.w,
+            wrap,
+            query.clone(),
+            finding,
+        )));
+    }
+    let layout = ws
+        .actions
+        .tree_layout
+        .as_ref()
+        .expect("layout installed")
+        .clone();
+    let digits = layout.digits;
     let indent = |depth: u16| x0 + depth * 2;
     let text_x = |row: &Row| indent(row.depth) + digits + 1;
-    let room = |row: &Row| usize::from(right.saturating_sub(text_x(row)));
-    ws.detail_width = rows
-        .iter()
-        .find(|row| row.log.is_some())
-        .map_or(usize::from(area.w), room);
-    let wrap = !ws.actions.nowrap;
-    let whole = !ws.actions.find.active();
-    let finding = if whole {
-        String::new()
-    } else {
-        ws.actions.find.query.clone()
-    };
-    let chunks = |row: &Row| -> Vec<Range<usize>> {
-        let Some((_, line)) = &row.log else {
-            return vec![0..0];
-        };
-        line.parts(room(row), wrap, whole, &finding)
-    };
-    let heights = rows.iter().map(|row| chunks(row).len()).collect::<Vec<_>>();
-    let total: usize = heights.iter().sum();
+    let room = |row: &Row| log_room(area.w, row.depth, digits);
+    ws.detail_width = layout
+        .first_log
+        .map_or(usize::from(area.w), |at| room(&rows[at]));
+    let offsets = &layout.offsets;
+    let total = offsets[rows.len()];
     let height = usize::from(area.h);
-    let top: usize = heights[..cursor].iter().sum();
+    let top = offsets[cursor];
+    let cursor_height = layout.parts[cursor].len();
     let mut scroll = ws.actions.scroll;
     if ws.actions.auto {
         // The first error with its job and steps above it when they fit; else with its
@@ -4894,13 +5016,13 @@ fn paint_tree(
             .iter()
             .rposition(|row| matches!(row.node, Node::Job(_)))
             .unwrap_or(0);
-        let job_top: usize = heights[..job].iter().sum();
+        let job_top: usize = offsets[job];
         let step = rows[..=cursor]
             .iter()
             .rposition(|row| matches!(row.node, Node::Step(..)))
             .unwrap_or(job);
-        let step_top: usize = heights[..step].iter().sum();
-        let fits = |from: usize| top + heights[cursor] <= from + height * 3 / 4;
+        let step_top: usize = offsets[step];
+        let fits = |from: usize| top + cursor_height <= from + height * 3 / 4;
         scroll = if fits(job_top) {
             job_top
         } else if fits(step_top) {
@@ -4912,11 +5034,12 @@ fn paint_tree(
         scroll = top;
     } else {
         // An open node brings its first children into view with it (up to half the pane).
-        let mut span = heights[cursor];
+        let mut span = cursor_height;
         if rows[cursor].fold == Some(true) {
-            for (row, rows_high) in rows[cursor + 1..].iter().zip(&heights[cursor + 1..]) {
+            for (row, parts) in rows[cursor + 1..].iter().zip(&layout.parts[cursor + 1..]) {
+                let rows_high = parts.len();
                 if row.depth <= rows[cursor].depth
-                    || span + rows_high > (height / 2).max(heights[cursor])
+                    || span + rows_high > (height / 2).max(cursor_height)
                 {
                     break;
                 }
@@ -4939,18 +5062,7 @@ fn paint_tree(
     scroll = scroll.min(total.saturating_sub(height));
     ws.actions.scroll = scroll;
     ws.actions.rows = height;
-    // Find matches over the open logs.
-    let query = ws.actions.find.query.clone();
-    let found = rows
-        .iter()
-        .enumerate()
-        .filter_map(|(index, row)| row.log.as_ref().map(|(_, line)| (index, line)))
-        .flat_map(|(index, line)| {
-            matches(&line.text, &query)
-                .into_iter()
-                .map(move |range| (index, range))
-        })
-        .collect::<Vec<_>>();
+    let found = &layout.found;
     let current =
         (!found.is_empty()).then(|| found[ws.actions.find_current.min(found.len() - 1)].clone());
     // The current match stays in view at this frame's width (the pan was set at another).
@@ -4972,19 +5084,18 @@ fn paint_tree(
         .as_ref()
         .filter(|(line, _)| wrap && *line == cursor)
         .and_then(|(_, range)| {
-            chunks(&rows[cursor])
+            layout.parts[cursor]
                 .iter()
                 .position(|part| part.contains(&range.start))
         })
         .unwrap_or(0);
     let selection = ws.visual_range(rows, cursor);
-    let mut visual = 0usize;
-    for (index, row) in rows.iter().enumerate() {
-        let parts = chunks(row);
-        if visual + parts.len() <= scroll {
-            visual += parts.len();
-            continue;
-        }
+    let first = offsets
+        .partition_point(|&offset| offset <= scroll)
+        .saturating_sub(1);
+    let mut visual = offsets[first];
+    for (index, row) in rows.iter().enumerate().skip(first) {
+        let parts = &layout.parts[index];
         let selected = index == cursor || selection.as_ref().is_some_and(|r| r.contains(&index));
         let surface = if selected {
             if focused {
@@ -4995,7 +5106,7 @@ fn paint_tree(
         } else {
             PANE
         };
-        for (part, range) in parts.into_iter().enumerate() {
+        for (part, range) in parts.iter().cloned().enumerate() {
             if visual < scroll {
                 visual += 1;
                 continue;
@@ -5081,11 +5192,9 @@ fn paint_tree(
                     right,
                 );
             }
-            let line_matches = found
-                .iter()
-                .filter(|(at, _)| *at == index)
-                .map(|(_, range)| range.clone())
-                .collect::<Vec<_>>();
+            let start = found.partition_point(|(at, _)| *at < index);
+            let end = found.partition_point(|(at, _)| *at <= index);
+            let line_matches = &found[start..end];
             let style_at = |at: usize| -> Style {
                 if let Some((_, current_range)) =
                     current.as_ref().filter(|(line, _)| *line == index)
@@ -5093,7 +5202,7 @@ fn paint_tree(
                 {
                     return bold(GitRole::OnFocus, GitSurface::ChipActive);
                 }
-                if line_matches.iter().any(|range| range.contains(&at)) {
+                if line_matches.iter().any(|(_, range)| range.contains(&at)) {
                     return Style::Search;
                 }
                 let mut role = match line.tone {
@@ -5182,15 +5291,8 @@ fn paint_tree(
         }
     }
     // What is below the pane's edge is counted on its bottom border (A3-01).
-    let mut start = 0usize;
-    let below = heights
-        .iter()
-        .filter(|rows_high| {
-            let hidden = start >= scroll + height;
-            start += **rows_high;
-            hidden
-        })
-        .count();
+    let below =
+        rows.len() - offsets[..rows.len()].partition_point(|&start| start < scroll + height);
     if below > 0 && area.w > 16 {
         let cue = format!(" {} {below} more ", glyph(Glyph::FoldOpen, mode));
         let cue_x = area.right().saturating_sub(chrome::width(&cue) + 1);

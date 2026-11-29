@@ -60,7 +60,8 @@ pub(super) struct Live {
     pub(super) state: String,
     changed: Instant,
     sent: bool,
-    corpus: Option<Vec<Value>>,
+    corpus: Vec<Value>,
+    disk_added: bool,
 }
 
 pub(super) struct LiveRows {
@@ -68,6 +69,8 @@ pub(super) struct LiveRows {
     pub(super) remote: Vec<Value>,
     pub(super) divider: String,
 }
+
+type ListScan = (WarmScope, usize, std::sync::mpsc::Receiver<Vec<Value>>);
 
 type WarmScope = (String, String, u64, Option<AccountNamespace>);
 /// One optimistic change to a cached value.
@@ -102,6 +105,8 @@ pub(super) struct Fresh {
     pub(super) rows: super::row_checks::Rows,
     /// Disk reads for the rows the cursor passes over, off the UI thread.
     disk: super::disk::Disk,
+    list_scan: Option<ListScan>,
+    list_rows: [Option<(WarmScope, Vec<Value>)>; 2],
     /// Until when this turn (a key, a poll) may wait for the disk (`load_disk_soon`).
     pub(super) disk_until: Option<Instant>,
     /// Keys the disk had nothing for, in scope `.0`: not read again each time `ensure`
@@ -146,6 +151,8 @@ impl Fresh {
             undo: Vec::new(),
             rows: Default::default(),
             disk: Default::default(),
+            list_scan: None,
+            list_rows: [None, None],
             disk_until: None,
             disk_absent: Default::default(),
             warm_disk: Vec::new(),
@@ -358,7 +365,8 @@ impl Workspace {
     /// Fill a memory miss from disk on this thread, however long the disk takes: a live
     /// search, which asks the forge at once for whatever the disk lacks.
     /// Returns whether the key is now cached.
-    pub(super) fn load_disk_now(&mut self, key: &Key, op: &Op) -> bool {
+    #[cfg(test)]
+    fn load_disk_now(&mut self, key: &Key, op: &Op) -> bool {
         let Some((read, cache_key, cache)) = self.disk_entry(key, op) else {
             return self.cache.contains_key(key);
         };
@@ -1009,6 +1017,7 @@ impl Workspace {
             return false;
         }
         let mut changed = self.poll_disk();
+        changed |= self.poll_list_scan();
         while let Some(event) = self.fresh.warm.try_reply() {
             if event.request_id != self.fresh.warm_next {
                 continue;
@@ -1234,7 +1243,8 @@ impl Workspace {
                     state,
                     changed: Instant::now(),
                     sent: unchanged,
-                    corpus: None,
+                    corpus: self.corpus(self.page),
+                    disk_added: false,
                 });
             }
         }
@@ -1249,10 +1259,14 @@ impl Workspace {
             return false;
         }
         let (page, query, state) = (live.page, live.query.clone(), live.state.clone());
+        let key = self.list_key_at(page, &state, &query);
+        let op = self.list_read_at(page, &state, &query, LIST_BATCH);
+        let Some(cached) = self.load_disk_later(&key, &op) else {
+            return false;
+        };
         if let Some(live) = &mut self.fresh.live {
             live.sent = true;
         }
-        let key = self.list_key_at(page, &state, &query);
         if let Some(previous) = self.fresh.live_key.take()
             && previous != key
             && previous != self.list_key()
@@ -1262,9 +1276,7 @@ impl Workspace {
             self.fresh.implicit.remove(&previous);
             self.queue.retain(|request| request.key != previous);
         }
-        let op = self.list_read_at(page, &state, &query, LIST_BATCH);
         self.fresh.live_key = Some(key.clone());
-        let cached = self.load_disk_now(&key, &op);
         if (!cached || self.needs_check(&key)) && !self.pending(&key) {
             if cached {
                 self.fresh.implicit.insert(key.clone());
@@ -1301,22 +1313,91 @@ impl Workspace {
                     .for_each(&mut add);
             }
         }
-        if let (Some(cache), Some(account)) = (&self.fresh.cache, &self.account) {
-            let kind = kind_of(page);
-            for envelope in cache.scan::<Payload>(account, Some(&self.repo), "list") {
-                let listed = serde_json::from_str::<Read>(&envelope.key).is_ok_and(
-                    |read| matches!(read, Read::List { kind: listed, .. } if listed == kind),
-                );
-                if listed {
+        rows.into_values().rev().collect()
+    }
+
+    fn poll_list_scan(&mut self) -> bool {
+        let scope = (
+            self.host.clone(),
+            self.repo.clone(),
+            self.scope_epoch,
+            self.account.clone(),
+        );
+        if let Some((asked, page, reply)) = self.fresh.list_scan.take() {
+            match reply.try_recv() {
+                Ok(rows) if asked == scope => self.fresh.list_rows[page - 1] = Some((asked, rows)),
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    self.fresh.list_scan = Some((asked, page, reply));
+                }
+                _ => {}
+            }
+        }
+        let Some(live) = &mut self.fresh.live else {
+            return false;
+        };
+        if live.disk_added || live.page != self.page {
+            return false;
+        }
+        let page = live.page;
+        if let Some((_, rows)) = self.fresh.list_rows[page - 1]
+            .as_ref()
+            .filter(|(asked, _)| asked == &scope)
+        {
+            let mut merged = BTreeMap::<u64, Value>::new();
+            for row in live.corpus.drain(..).chain(rows.iter().cloned()) {
+                let id = number(&row, "number");
+                if id != 0
+                    && row.get("dustyGone").is_none()
+                    && merged
+                        .get(&id)
+                        .is_none_or(|old| string(old, "updatedAt") < string(&row, "updatedAt"))
+                {
+                    merged.insert(id, row);
+                }
+            }
+            live.corpus = merged.into_values().rev().collect();
+            live.disk_added = true;
+            return true;
+        }
+        if self.fresh.list_scan.is_none()
+            && let (Some(cache), Some(account)) = (&self.fresh.cache, &self.account)
+        {
+            let repo = self.repo.clone();
+            let account = account.clone();
+            let (send, reply) = std::sync::mpsc::sync_channel(1);
+            if self.fresh.disk.scan_lists(cache, move |cache| {
+                let kind = kind_of(page);
+                let mut rows = BTreeMap::<u64, Value>::new();
+                for envelope in cache.scan::<Payload>(&account, Some(&repo), "list") {
+                    if !serde_json::from_str::<Read>(&envelope.key).is_ok_and(
+                        |read| matches!(read, Read::List { kind: listed, .. } if listed == kind),
+                    ) {
+                        continue;
+                    }
                     let (value, _) = crate::forge::legacy::encode(
                         crate::forge::legacy::Shape::List(kind),
                         &envelope.data,
                     );
-                    value.as_array().into_iter().flatten().for_each(&mut add);
+                    if let Value::Array(list) = value {
+                        for row in list {
+                            let id = number(&row, "number");
+                            if id != 0
+                                && row.get("dustyGone").is_none()
+                                && rows.get(&id).is_none_or(|old| {
+                                    string(old, "updatedAt") < string(&row, "updatedAt")
+                                })
+                            {
+                                rows.insert(id, row);
+                            }
+                        }
+                    }
                 }
+                let _ = send.send(rows.into_values().rev().collect());
+            }) {
+                self.fresh.list_scan = Some((scope, page, reply));
             }
         }
-        rows.into_values().rev().collect()
+        false
     }
 
     /// Local hits for the live query, then the remote results below a divider.
@@ -1325,17 +1406,9 @@ impl Workspace {
         if live.page != self.page {
             return None;
         }
-        if live.corpus.is_none() {
-            let corpus = self.corpus(self.page);
-            if let Some(live) = &mut self.fresh.live {
-                live.corpus = Some(corpus);
-            }
-        }
-        let live = self.fresh.live.as_ref()?;
         let local = live
             .corpus
             .iter()
-            .flatten()
             .filter(|row| matches(row, &live.query, &live.state))
             .take(LOCAL_HITS)
             .cloned()

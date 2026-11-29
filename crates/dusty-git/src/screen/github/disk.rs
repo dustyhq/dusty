@@ -45,7 +45,7 @@ pub(super) struct Loaded {
     pub found: Found,
 }
 
-type Job = (Key, Read, CacheKey, u64);
+type Job = Box<dyn FnOnce(&Cache, &Sender<Loaded>) + Send>;
 
 #[derive(Default)]
 pub(super) struct Disk {
@@ -70,6 +70,39 @@ impl Disk {
         if self.loading.contains_key(&key) {
             return;
         }
+        if self.start(cache)
+            && let Some(jobs) = &self.jobs
+        {
+            let requested = key.clone();
+            let job: Job = Box::new(move |cache, sender| {
+                let found = read(cache, &requested, &cache_key);
+                let _ = sender.send(Loaded {
+                    key: requested,
+                    read: what,
+                    epoch,
+                    cache_key,
+                    found,
+                });
+            });
+            if jobs.send(job).is_ok() {
+                self.loading.insert(key, Instant::now());
+            }
+        }
+    }
+
+    pub(super) fn scan_lists(
+        &mut self,
+        cache: &Arc<Cache>,
+        scan: impl FnOnce(&Cache) + Send + 'static,
+    ) -> bool {
+        self.start(cache)
+            && self
+                .jobs
+                .as_ref()
+                .is_some_and(|jobs| jobs.send(Box::new(move |cache, _| scan(cache))).is_ok())
+    }
+
+    fn start(&mut self, cache: &Arc<Cache>) -> bool {
         if self.jobs.is_none() {
             let (jobs, inbox) = mpsc::channel::<Job>();
             let (sender, replies) = mpsc::channel();
@@ -77,31 +110,17 @@ impl Disk {
             let spawned = std::thread::Builder::new()
                 .name("dusty-forge-disk".into())
                 .spawn(move || {
-                    while let Ok((key, asked, cache_key, epoch)) = inbox.recv() {
-                        let found = read(&cache, &key, &cache_key);
-                        let answer = Loaded {
-                            key,
-                            read: asked,
-                            epoch,
-                            cache_key,
-                            found,
-                        };
-                        if sender.send(answer).is_err() {
-                            break;
-                        }
+                    while let Ok(job) = inbox.recv() {
+                        job(&cache, &sender);
                     }
                 });
             if spawned.is_err() {
-                return;
+                return false;
             }
             self.jobs = Some(jobs);
             self.replies = Some(replies);
         }
-        if let Some(jobs) = &self.jobs
-            && jobs.send((key.clone(), what, cache_key, epoch)).is_ok()
-        {
-            self.loading.insert(key, Instant::now());
-        }
+        true
     }
 
     /// `key`'s answer, if it lands before `until`. Others that land meanwhile are kept for

@@ -444,6 +444,64 @@ impl Form {
     }
 }
 
+type HistoryEntries = Vec<(String, String)>;
+
+struct PreparedHistory {
+    entries: HistoryEntries,
+    info: Vec<shell::HistoryInfo>,
+    graph: Vec<shell::graph::GraphRow>,
+    rows: Vec<Row>,
+    warm: String,
+}
+
+impl PreparedHistory {
+    fn new(text: &str) -> Self {
+        let (entries, info) = shell::parse_history(text);
+        let graph = history_graph(&entries, &info);
+        let rows = history_rows(&entries);
+        let warm = warm::history_head(text);
+        Self {
+            entries,
+            info,
+            graph,
+            rows,
+            warm,
+        }
+    }
+}
+
+fn history_graph(
+    history: &[(String, String)],
+    info: &[shell::HistoryInfo],
+) -> Vec<shell::graph::GraphRow> {
+    shell::graph::rows(
+        &info
+            .iter()
+            .zip(history)
+            .map(|(info, (id, _))| {
+                (
+                    id.as_str(),
+                    info.parents.iter().map(String::as_str).collect(),
+                )
+            })
+            .collect::<Vec<_>>(),
+    )
+}
+
+fn history_rows(entries: &[(String, String)]) -> Vec<Row> {
+    entries
+        .iter()
+        .enumerate()
+        .map(|(index, (sha, title))| Row {
+            history_index: Some(index),
+            ..Row::plain(
+                format!("{} {}", &sha[..sha.len().min(7)], title),
+                sha.into(),
+            )
+        })
+        .collect()
+}
+
 /// One controller and renderer, used in the editor and the standalone executable.
 pub struct GitScreen {
     root: PathBuf,
@@ -967,18 +1025,7 @@ impl GitScreen {
                 .iter()
                 .map(|entry| plain(entry.label.clone(), entry.key.clone()))
                 .collect(),
-            2 => self
-                .history
-                .iter()
-                .enumerate()
-                .map(|(index, (sha, title))| Row {
-                    history_index: Some(index),
-                    ..plain(
-                        format!("{} {}", &sha[..sha.len().min(7)], title),
-                        sha.into(),
-                    )
-                })
-                .collect(),
+            2 => history_rows(&self.history),
             _ => self
                 .stashes
                 .iter()
@@ -1002,6 +1049,22 @@ impl GitScreen {
             .get(self.selected[self.slot(self.last_list)])
             .cloned()
     }
+    fn confirm_stash(&mut self, action: &'static str, stash: &StashEntry) {
+        self.form(
+            &format!(
+                "{action} {} \"{}\"?",
+                stash.reference,
+                stash_parts(&stash.subject).1
+            ),
+            FormAction::ConfirmStash {
+                action,
+                reference: format!("refs/{}", stash.reference),
+                id: stash.id.clone(),
+            },
+            Vec::new(),
+        );
+    }
+
     fn stash_for_row(&self, row: &Row) -> Option<&StashEntry> {
         self.stashes
             .iter()
@@ -1027,20 +1090,10 @@ impl GitScreen {
             self.history_to_end = false;
         }
         self.jobs.cancel_reads();
-        self.refresh_started = Instant::now();
         self.pending_commit = None;
         self.commit_requested = None;
         self.ref_preview = None;
-        self.refreshing = true;
-        self.status
-            .start(GitStatusPolicy {
-                root: self.root.clone(),
-                root_revision: 0,
-                maximum_files: 100_000,
-                maximum_path_bytes: 16 * 1024 * 1024,
-                deadline: Duration::from_secs(10),
-            })
-            .map_err(|e| e.to_string())?;
+        self.start_status_refresh()?;
         let refs = self
             .branches
             .start(GitBranchRequest::List(GitBranchListRequest {
@@ -1066,6 +1119,42 @@ impl GitScreen {
         if self.history_view == 1 {
             self.reload_reflog()?;
         }
+        self.reload_change_counts()?;
+        self.staged_patch.clear();
+        self.run(Request::Tags, ["tag", "--list"].map(Into::into).into())?;
+        self.run(Request::Remotes, ["remote", "-v"].map(Into::into).into())?;
+        self.reload_stashes()
+    }
+
+    fn start_status_refresh(&mut self) -> Result<(), String> {
+        self.refresh_started = Instant::now();
+        self.refreshing = true;
+        self.status
+            .start(GitStatusPolicy {
+                root: self.root.clone(),
+                root_revision: 0,
+                maximum_files: 100_000,
+                maximum_path_bytes: 16 * 1024 * 1024,
+                deadline: Duration::from_secs(10),
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    fn refresh_changes(&mut self) -> Result<(), String> {
+        for request in [
+            Request::Numstat,
+            Request::StagedNumstat,
+            Request::StagedPatch,
+        ] {
+            self.jobs.cancel_request(request);
+        }
+        self.staged_patch.clear();
+        self.start_status_refresh()?;
+        self.reload_change_counts()
+    }
+
+    fn reload_change_counts(&mut self) -> Result<(), String> {
         // Before the first commit every change is against nothing: the index's diff.
         let numstat = if self.unborn() {
             vec!["diff", "--numstat", "--no-renames", "--"]
@@ -1078,24 +1167,10 @@ impl GitScreen {
                 Request::StagedNumstat,
                 vec!["diff", "--cached", "--numstat", "--no-renames", "--"],
             ),
-            (
-                Request::StagedPatch,
-                vec![
-                    "diff",
-                    "--cached",
-                    "--no-color",
-                    "--no-ext-diff",
-                    "--no-renames",
-                    "-U1",
-                    "--",
-                ],
-            ),
-            (Request::Tags, vec!["tag", "--list"]),
-            (Request::Remotes, vec!["remote", "-v"]),
         ] {
             self.run(request, args.into_iter().map(Into::into).collect())?;
         }
-        self.reload_stashes()
+        Ok(())
     }
     fn reload_stashes(&mut self) -> Result<(), String> {
         self.run(
@@ -1134,21 +1209,10 @@ impl GitScreen {
                 .unwrap_or_default();
         }
     }
-    /// History's commits and their graph.
+    /// History's commits and their graph (warm and empty snapshots).
     fn set_history(&mut self, history: Vec<(String, String)>, info: Vec<shell::HistoryInfo>) {
         self.history_known = true;
-        self.history_graph = shell::graph::rows(
-            &info
-                .iter()
-                .zip(&history)
-                .map(|(info, (id, _))| {
-                    (
-                        id.as_str(),
-                        info.parents.iter().map(String::as_str).collect(),
-                    )
-                })
-                .collect::<Vec<_>>(),
-        );
+        self.history_graph = history_graph(&history, &info);
         self.history = std::sync::Arc::new(history);
         self.history_info = info;
     }
@@ -1191,9 +1255,7 @@ impl GitScreen {
                 .collect()
         });
         self.refreshing = false;
-        if !self.refs_loading {
-            self.refreshing_after_write = false;
-        }
+        self.refreshing_after_write = false;
     }
     /// Poll existing bounded workers; returns whether the screen needs repainting.
     pub fn poll(&mut self) -> bool {
@@ -1264,9 +1326,7 @@ impl GitScreen {
             Err(e) => {
                 self.notice = e.to_string();
                 self.refreshing = false;
-                if !self.refs_loading {
-                    self.refreshing_after_write = false;
-                }
+                self.refreshing_after_write = false;
                 changed = true;
             }
             _ => {}
@@ -1285,6 +1345,7 @@ impl GitScreen {
                 Err(_) => {
                     self.notice = "Cannot list the changes".into();
                     self.refreshing = false;
+                    self.refreshing_after_write = false;
                     changed = true;
                 }
             }
@@ -1412,7 +1473,7 @@ impl GitScreen {
                 } else {
                     self.stage_notice.take().unwrap_or_default()
                 };
-                let result = self.refresh();
+                let result = self.refresh_changes();
                 self.refreshing_after_write = result.is_ok();
                 self.report(result);
                 changed = true;
@@ -1432,15 +1493,12 @@ impl GitScreen {
             request,
             result,
             mut warning,
+            projection,
         } in self.jobs.poll()
         {
             changed = true;
             match (request, result) {
                 (Request::Preview, Ok(text)) => {
-                    let path = self
-                        .selected_row()
-                        .filter(|_| self.last_list == 0)
-                        .map(|row| row.value);
                     let preview = if let Some(reference) = &self.ref_preview_target {
                         let entries = commit::RefLogEntry::parse(&text);
                         self.ref_preview = entries.first().and_then(|entry| {
@@ -1452,7 +1510,10 @@ impl GitScreen {
                         preview
                     } else {
                         self.ref_log.clear();
-                        Preview::git(&text, path.as_deref())
+                        match projection {
+                            Some(jobs::Projection::Patch(preview)) => preview,
+                            _ => Preview::from(text),
+                        }
                     };
                     if let Some(commit) = self.pending_commit.take() {
                         self.commit = Some(commit);
@@ -1540,9 +1601,12 @@ impl GitScreen {
                     self.refreshing_after_write = result.is_ok();
                     self.report(result);
                 }
-                (Request::History, Ok(text)) => {
+                (Request::History, Ok(_)) => {
                     self.history_loading = false;
-                    let (history, info) = shell::parse_history(&text);
+                    let Some(jobs::Projection::History(prepared)) = projection else {
+                        continue;
+                    };
+                    let history = prepared.entries;
                     self.history_more =
                         self.history_limit != usize::MAX && history.len() >= self.history_limit;
                     let to_end = std::mem::take(&mut self.history_to_end);
@@ -1560,9 +1624,15 @@ impl GitScreen {
                     }
                     self.history_target.clone_from(&self.history_requested);
                     if self.history_target.is_none() {
-                        self.warm_history = warm::history_head(&text);
+                        self.warm_history = prepared.warm;
                     }
-                    self.set_history(history, info);
+                    self.history_known = true;
+                    self.history = std::sync::Arc::new(history);
+                    self.history_info = prepared.info;
+                    self.history_graph = prepared.graph;
+                    if !self.filters[5].active() {
+                        self.seed_rows(2, prepared.rows);
+                    }
                     reload_preview |= self.last_list == 2 && self.history_view == 0;
                 }
                 (Request::Reflog, Ok(text)) => {
@@ -2243,7 +2313,6 @@ impl GitScreen {
             None => entry.sources.staged && !entry.sources.unstaged,
         };
         let (repository_id, status_revision) = (snapshot.repository_id, snapshot.revision);
-        let expected_index = git_index_fingerprint(&self.root).map_err(|e| e.to_string())?;
         let kind = if unstage {
             GitMutationKind::UnstageFile
         } else {
@@ -2271,12 +2340,9 @@ impl GitScreen {
             hunk_id: None,
             selected: None,
             selected_lines: Vec::new(),
-            expected_index: Some(expected_index),
+            expected_index: None,
             expected_worktree: None,
-            expected_head: match git_head_id(&self.root).map_err(|e| e.to_string())? {
-                Some(id) => GitHeadExpectation::At(id),
-                None => GitHeadExpectation::Unborn,
-            },
+            expected_head: GitHeadExpectation::Uncaptured,
             expected_document_revision: None,
             unsaved_documents: Vec::new(),
             maximum_patch_bytes: 1024 * 1024,
@@ -2292,6 +2358,22 @@ impl GitScreen {
             self.notice = "Nothing staged · s stages the selected change".into();
             return;
         }
+        self.jobs.cancel_request(Request::StagedPatch);
+        self.staged_patch.clear();
+        let _ = self.run(
+            Request::StagedPatch,
+            [
+                "diff",
+                "--cached",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-renames",
+                "-U1",
+                "--",
+            ]
+            .map(Into::into)
+            .into(),
+        );
         self.commit_options = [false; 3];
         self.form(
             "Commit staged changes",
@@ -2794,6 +2876,9 @@ impl GitScreen {
                 reference,
                 id,
             } => {
+                if *action == "apply" {
+                    return self.apply_confirmed_stash(id.clone());
+                }
                 // Drop and pop need the reflog selector, not just the commit. Resolve
                 // the fully qualified selector again before any stash write.
                 let current = git2::Repository::open(&self.root).and_then(|repo| {
@@ -3563,14 +3648,6 @@ impl GitScreen {
                         }
                         KeyCode::Char('|') if self.focus == 4 => {
                             self.split_diff = !self.split_diff;
-                            self.preview_offset = 0;
-                            if self.preview.cursor_byte.is_none() {
-                                self.preview_cursor = None;
-                                self.preview_column = 0;
-                            }
-                            if self.preview_anchor.take().is_some() {
-                                self.notice.clear();
-                            }
                         }
                         // fugitive's and magit's keys: `s` stages, `u` unstages, `-` toggles.
                         KeyCode::Char('s' | 'u' | '-' | 'a' | 'V')
@@ -3802,27 +3879,19 @@ impl GitScreen {
                             ],
                         ),
                         KeyCode::Char('a' | 'p' | 'd') if self.focus == 3 => {
-                            if let Some(stash) =
-                                self.selected_row().and_then(|row| self.stash_for_row(&row))
+                            if let Some(stash) = self
+                                .selected_row()
+                                .and_then(|row| self.stash_for_row(&row))
+                                .cloned()
                             {
-                                let action = match key.code {
-                                    KeyCode::Char('a') => "apply",
-                                    KeyCode::Char('p') => "pop",
-                                    _ => "drop",
-                                };
-                                self.form(
-                                    &format!(
-                                        "{action} {} \"{}\"?",
-                                        stash.reference,
-                                        stash_parts(&stash.subject).1,
-                                    ),
-                                    FormAction::ConfirmStash {
-                                        action,
-                                        reference: format!("refs/{}", stash.reference),
-                                        id: stash.id.clone(),
-                                    },
-                                    Vec::new(),
-                                );
+                                match key.code {
+                                    KeyCode::Char('a') => {
+                                        let result = self.review_stash_apply(stash);
+                                        self.report(result);
+                                    }
+                                    KeyCode::Char('p') => self.confirm_stash("pop", &stash),
+                                    _ => self.confirm_stash("drop", &stash),
+                                }
                             }
                         }
                         KeyCode::Char('P') => {
@@ -3895,14 +3964,11 @@ impl GitScreen {
                                         Vec::new(),
                                     );
                                 } else if self.last_list == 1 && self.subview == 0 {
-                                    self.form(
-                                        &format!("Switch to {}?", row.value.display()),
-                                        FormAction::SwitchBranch(Box::new(ops::Checkout::branch(
-                                            row.value.into_os_string(),
-                                            false,
-                                        ))),
-                                        Vec::new(),
-                                    );
+                                    let result = self.switch_local_branch(ops::Checkout::branch(
+                                        row.value.into_os_string(),
+                                        false,
+                                    ));
+                                    self.report(result);
                                 } else {
                                     self.focus = 4
                                 }

@@ -826,7 +826,10 @@ fn new_file_text_uses_one_creation_snapshot_and_one_draft() {
         .unwrap();
     let (sources, proposal) = owner.approval(&workspace.version(), 1).unwrap();
     assert_eq!(proposal.files.len(), 1);
-    assert_eq!(proposal.files[0].proposed_bytes, b"fn main() {}\n");
+    assert_eq!(
+        proposal.files[0].proposed_bytes.as_slice(),
+        b"fn main() {}\n"
+    );
     let draft = crate::app::workspace::edits::prepare_workspace_edit(
         &editor,
         sources,

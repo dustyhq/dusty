@@ -1856,28 +1856,16 @@ impl App {
         }
         if let Some(PickerPayload::ProposalFile(index)) = self.selected_picker_payload() {
             let index = *index;
-            let preview = self.workspace_edits.proposal().and_then(|proposal| {
-                let file = proposal.files.get(index)?;
-                Some(crate::ui::PickerPreview {
-                    title: file
-                        .canonical_path
-                        .file_name()
-                        .map(|name| name.to_string_lossy().into_owned())
-                        .unwrap_or_default(),
-                    body: crate::ui::PickerPreviewBody::Diff(crate::app::git::text_diff_preview(
-                        &file.original_bytes,
-                        &file.proposed_bytes,
-                        "current -> proposed",
-                    )),
-                })
-            });
-            match preview {
-                Some(preview) => {
-                    if let Some(id) = self.search.set_preview(preview) {
-                        self.documents.cancel_request(id);
-                    }
-                }
-                None => self.clear_picker_preview(),
+            let (preview, loading) = self.workspace_edits.proposal_diff(index);
+            let cancelled = if let Some(preview) = preview {
+                self.search.set_preview(preview)
+            } else if let Some(title) = loading {
+                self.search.proposal_preview_loading(title)
+            } else {
+                None
+            };
+            if let Some(id) = cancelled {
+                self.documents.cancel_request(id);
             }
             return;
         }

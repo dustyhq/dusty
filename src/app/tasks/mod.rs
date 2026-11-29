@@ -1764,10 +1764,11 @@ impl App {
             self.ui.operation_bar = None;
             return;
         };
-        let repository = status.repository.clone();
-        let state = match crate::git::read_conflict_state(&repository) {
-            Ok(state) => state,
-            Err(error) => {
+        let state = match status.conflict_state.as_deref() {
+            None => return,
+            Some(Ok(state)) => state,
+            Some(Err(error)) => {
+                let error = error.clone();
                 self.ui.operation_bar = Some(crate::ui::OperationBarState {
                     operation: "Git".into(),
                     phase: "operation state unavailable".into(),
@@ -1780,7 +1781,7 @@ impl App {
             }
         };
         self.ui.operation_bar =
-            crate::git::GitOperationBar::of(&state).map(|bar| crate::ui::OperationBarState {
+            crate::git::GitOperationBar::of(state).map(|bar| crate::ui::OperationBarState {
                 operation: bar.operation,
                 phase: bar.phase,
                 blockers: bar.blockers,

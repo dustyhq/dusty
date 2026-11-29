@@ -138,6 +138,10 @@ pub(in crate::app) struct RejectedProposal {
     pub requests: Vec<RequestId>,
     pub origin: Option<OriginKey>,
 }
+type DiffKey = (ProposalId, usize);
+type ProposalPreview = crate::ui::PickerPreview;
+type DiffWorker = (DiffKey, std::thread::JoinHandle<ProposalPreview>);
+
 pub(in crate::app) struct WorkspaceEdits {
     owner: Arc<()>,
     next: u64,
@@ -145,6 +149,10 @@ pub(in crate::app) struct WorkspaceEdits {
     preview: Option<Preview>,
     approval: Option<Approval>,
     pending_approval: Option<PendingApproval>,
+    diff_worker: Option<DiffWorker>,
+    diff_cache: std::collections::VecDeque<(DiffKey, ProposalPreview)>,
+    shown_diff: Option<DiffKey>,
+    requested_diff: Option<DiffKey>,
     accepted: Vec<ResourceApplication>,
     applying: HashMap<RequestId, (Arc<()>, ResourceApplication)>,
 }
@@ -157,12 +165,80 @@ impl Default for WorkspaceEdits {
             preview: None,
             approval: None,
             pending_approval: None,
+            diff_worker: None,
+            diff_cache: Default::default(),
+            shown_diff: None,
+            requested_diff: None,
             accepted: Vec::new(),
             applying: HashMap::new(),
         }
     }
 }
 impl WorkspaceEdits {
+    pub(in crate::app) fn proposal_diff(
+        &mut self,
+        row: usize,
+    ) -> (Option<ProposalPreview>, Option<String>) {
+        let Some(proposal) = self.preview.as_ref().map(|preview| &preview.proposal) else {
+            return (None, None);
+        };
+        let Some(file) = proposal.files.get(row) else {
+            return (None, None);
+        };
+        let key = (proposal.id, row);
+        if self.shown_diff == Some(key) {
+            return (None, None);
+        }
+        if let Some((_, preview)) = self.diff_cache.iter().find(|(kept, _)| *kept == key) {
+            self.shown_diff = Some(key);
+            return (Some(preview.clone()), None);
+        }
+        let title = file
+            .canonical_path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if self.diff_worker.is_none() {
+            let original = Arc::clone(&file.original_bytes);
+            let proposed = Arc::clone(&file.proposed_bytes);
+            let title = title.clone();
+            self.diff_worker = Some((
+                key,
+                std::thread::spawn(move || ProposalPreview {
+                    title,
+                    body: crate::ui::PickerPreviewBody::Diff(crate::app::git::text_diff_preview(
+                        &original,
+                        &proposed,
+                        "current -> proposed",
+                    )),
+                }),
+            ));
+        }
+        let changed = self.requested_diff.replace(key) != Some(key);
+        self.shown_diff = None;
+        (None, changed.then_some(title))
+    }
+
+    pub(in crate::app) fn poll_proposal_diff(&mut self) -> bool {
+        if self
+            .diff_worker
+            .as_ref()
+            .is_some_and(|(_, worker)| worker.is_finished())
+            && let Some((key, worker)) = self.diff_worker.take()
+        {
+            if let Ok(preview) = worker.join()
+                && self.proposal().is_some_and(|proposal| proposal.id == key.0)
+            {
+                if self.diff_cache.len() == 4 {
+                    self.diff_cache.pop_front();
+                }
+                self.diff_cache.push_back((key, preview));
+            }
+            return true;
+        }
+        false
+    }
+
     pub(in crate::app) fn check_begin(&self) -> Result<(), String> {
         if self.preparing.is_some() || self.preview.is_some() {
             return Err(
@@ -1200,6 +1276,14 @@ impl App {
 
 impl App {
     pub(in crate::app) fn process_workspace_approval(&mut self) {
+        if self.workspace_edits.poll_proposal_diff()
+            && matches!(
+                self.selected_picker_payload(),
+                Some(PickerPayload::ProposalFile(_))
+            )
+        {
+            self.sync_picker_ui();
+        }
         let Some(result) = self.workspace_edits.poll_approval(
             &self.workspace.version(),
             self.configuration.binding_revision(),

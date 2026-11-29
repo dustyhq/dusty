@@ -708,6 +708,11 @@ impl GitContinueWorker {
         self.start_with(move || continue_operation(&repository, ""))
     }
 
+    /// Abort on the same serialized worker used to continue an operation.
+    pub fn start_abort(&mut self, repository: PathBuf) -> Result<(), &'static str> {
+        self.start_with(move || abort_operation(&repository))
+    }
+
     fn start_with(
         &mut self,
         run: impl FnOnce() -> Result<GitRecoveryOutcome, GitRecoveryRefusal> + Send + 'static,

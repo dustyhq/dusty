@@ -288,6 +288,10 @@ pub struct GitStatusSnapshot {
     /// Timestamp and HEAD observed when the worker began this status read.
     #[serde(skip)]
     pub disk_stamp: Option<GitDiskStamp>,
+    /// The paused operation and its conflicted index entries from the same refresh.
+    #[serde(skip)]
+    pub conflict_state:
+        Option<std::sync::Arc<Result<crate::GitConflictState, crate::GitConflictError>>>,
     /// The parent repository's name when the scope is a linked worktree.
     pub worktree_repository: Option<String>,
     pub scope_root: PathBuf,
@@ -1145,6 +1149,21 @@ fn read_status_with_details(
     } else {
         BTreeMap::new()
     };
+    let read_conflicts = truncated
+        || root != workdir
+        || entries
+            .values()
+            .any(|entry| entry.status == GitFileStatus::Conflicted);
+    let operation = crate::read_operation_state(&workdir);
+    let conflict_state = if read_conflicts
+        || operation
+            .as_ref()
+            .is_ok_and(crate::GitConflictState::is_paused)
+    {
+        crate::read_conflict_state(&workdir)
+    } else {
+        operation
+    };
     let entries = entries.into_values().collect();
     let mut snapshot = GitStatusSnapshot {
         request_id,
@@ -1152,6 +1171,7 @@ fn read_status_with_details(
         repository: workdir,
         git_dir: repo.path().to_path_buf(),
         disk_stamp,
+        conflict_state: Some(std::sync::Arc::new(conflict_state)),
         worktree_repository: crate::files::linked_worktree_repository(&root),
         scope_root: root,
         repository_id,

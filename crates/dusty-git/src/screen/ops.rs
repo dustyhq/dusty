@@ -86,6 +86,8 @@ pub(super) enum CheckoutOutcome {
     Finished(String),
     Collision(Box<OverwriteIgnored>),
     StashRecovery(String),
+    ConfirmBranch(Checkout),
+    ConfirmApply(StashEntry),
 }
 
 pub(super) type CheckoutReply = Receiver<Result<CheckoutOutcome, String>>;
@@ -146,6 +148,70 @@ fn output_message(output: &GitOutput) -> String {
         &output.stderr
     };
     String::from_utf8_lossy(stream).trim().into()
+}
+
+fn clean_checkout(repo: &git2::Repository) -> bool {
+    let mut options = git2::StatusOptions::new();
+    options.include_untracked(true);
+    repo.state() == git2::RepositoryState::Clean
+        && repo
+            .statuses(Some(&mut options))
+            .is_ok_and(|status| status.is_empty())
+}
+
+fn stash_applies_cleanly(root: &Path, id: &str) -> Option<()> {
+    let repo = git2::Repository::open(root).ok()?;
+    if !clean_checkout(&repo) {
+        return None;
+    }
+    let stash = repo.find_commit(git2::Oid::from_str(id).ok()?).ok()?;
+    // Stashes with captured untracked files need a separate check of those paths.
+    // Leave them on the confirmed path until we can prove they will all fit.
+    if stash.parent_count() != 2 {
+        return None;
+    }
+    let base = stash.parent(0).ok()?.tree().ok()?;
+    let head = repo.head().ok()?.peel_to_tree().ok()?;
+    let work = stash.tree().ok()?;
+    let merged = repo.merge_trees(&base, &head, &work, None).ok()?;
+    if merged.has_conflicts() {
+        return None;
+    }
+    // Ignored files are intentionally not in status. Do not write over them,
+    // including a symlink or ordinary file in place of a new path's directory.
+    for entry in merged.iter() {
+        let path = crate::conflict::git_path(&entry.path)?;
+        if head.get_path(&path).is_ok() {
+            continue;
+        }
+        for (index, ancestor) in path
+            .ancestors()
+            .filter(|p| !p.as_os_str().is_empty())
+            .enumerate()
+        {
+            match std::fs::symlink_metadata(root.join(ancestor)) {
+                Ok(meta) if index > 0 && meta.file_type().is_dir() => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                _ => return None,
+            }
+        }
+    }
+    Some(())
+}
+
+fn apply_stash(root: &Path, id: &str) -> Result<CheckoutOutcome, String> {
+    let output = supervised_git_output(
+        root,
+        &["stash".into(), "apply".into(), id.into()],
+        &[],
+        CHECKOUT_TIMEOUT,
+    )
+    .map_err(|_| "Couldn't apply the stash")?;
+    if output.success() {
+        Ok(CheckoutOutcome::Finished(String::new()))
+    } else {
+        Err("Couldn't apply the stash. Check Changes before trying again.".into())
+    }
 }
 
 fn attempt_checkout(root: &Path, checkout: Checkout) -> Result<CheckoutOutcome, String> {
@@ -788,6 +854,33 @@ impl GitScreen {
         self.start_runs(runs, timeout, done)
     }
 
+    pub(super) fn switch_local_branch(&mut self, checkout: Checkout) -> Result<(), String> {
+        self.start_checkout(move |root| {
+            let clean = git2::Repository::open(root).is_ok_and(|repo| clean_checkout(&repo));
+            if clean {
+                attempt_checkout(root, checkout)
+            } else {
+                Ok(CheckoutOutcome::ConfirmBranch(checkout))
+            }
+        })
+    }
+
+    pub(super) fn review_stash_apply(&mut self, stash: StashEntry) -> Result<(), String> {
+        self.start_checkout(move |root| {
+            if stash_applies_cleanly(root, &stash.id).is_some() {
+                apply_stash(root, &stash.id)
+            } else {
+                Ok(CheckoutOutcome::ConfirmApply(stash))
+            }
+        })
+    }
+
+    pub(super) fn apply_confirmed_stash(&mut self, id: String) -> Result<(), String> {
+        self.start_checkout(move |root| apply_stash(root, &id))?;
+        self.form = None;
+        Ok(())
+    }
+
     pub(super) fn submit_checkout(&mut self, checkout: Checkout) -> Result<(), String> {
         let detached = matches!(
             self.form.as_ref().map(|form| &form.action),
@@ -810,6 +903,7 @@ impl GitScreen {
         &mut self,
         operation: impl FnOnce(&Path) -> Result<CheckoutOutcome, String> + Send + 'static,
     ) -> Result<(), String> {
+        self.allow_write()?;
         let root = self.root.clone();
         let (tx, rx) = sync_channel(1);
         std::thread::Builder::new()
@@ -837,6 +931,18 @@ impl GitScreen {
         self.busy = false;
         self.finish_reflog_form(result.is_ok());
         match result {
+            Ok(CheckoutOutcome::ConfirmBranch(checkout)) => {
+                self.notice.clear();
+                self.form(
+                    &format!("Switch to {}?", checkout.target.to_string_lossy()),
+                    FormAction::SwitchBranch(Box::new(checkout)),
+                    Vec::new(),
+                );
+            }
+            Ok(CheckoutOutcome::ConfirmApply(stash)) => {
+                self.notice.clear();
+                self.confirm_stash("apply", &stash);
+            }
             Ok(CheckoutOutcome::Collision(plan)) => {
                 self.form(
                     if plan.can_replace() {

@@ -61,6 +61,9 @@ impl Drop for BulkStageWorker {
 enum BulkStageResult {
     NeedsConsent(BulkStage),
     Staged(Option<String>),
+    Unchanged(String),
+    StageFile(Box<GitChangePlanRequest>),
+    StageConflict(Box<GitChangePlanRequest>),
 }
 
 fn unmerged_paths(index: &git2::Index) -> Result<BTreeSet<PathBuf>, git2::Error> {
@@ -430,6 +433,181 @@ impl BulkStageRequest {
     }
 }
 
+fn prepare_bulk_stage(
+    root: &Path,
+    mut entries: Vec<(GitStatusEntry, bool)>,
+    modules: BTreeSet<PathBuf>,
+    scope: StageScope,
+    intent: Option<bool>,
+    cancel: &AtomicBool,
+) -> Result<BulkStageResult, String> {
+    let index_before = git_index_fingerprint(root).map_err(|_| CHECK_STAGE)?;
+    let head = git_head_id(root).map_err(|_| CHECK_STAGE)?;
+    let repository = git2::Repository::open(root).map_err(|_| CHECK_STAGE)?;
+    let index = repository.index().map_err(|_| CHECK_STAGE)?;
+    if index_fingerprint(&index) != index_before {
+        return Err(STAGE_CHANGED.into());
+    }
+    let selected = entries.len();
+    let conflicted = unmerged_paths(&index).map_err(|_| CHECK_STAGE)?;
+    let conflicts_with = |path: &Path| {
+        use std::ops::Bound::{Included, Unbounded};
+        path.ancestors()
+            .any(|ancestor| conflicted.contains(ancestor))
+            || conflicted
+                .range::<Path, _>((Included(path), Unbounded))
+                .next()
+                .is_some_and(|conflict| conflict.starts_with(path))
+    };
+    entries.retain(|(entry, _)| {
+        entry.status != GitFileStatus::Conflicted
+            && !conflicts_with(&entry.relative_path)
+            && entry
+                .original_path
+                .as_deref()
+                .is_none_or(|path| !conflicts_with(path))
+    });
+    let skipped = selected - entries.len();
+    let skip_notice = match skipped {
+        0 => String::new(),
+        1 => "1 file with conflicts was skipped: resolve it, then stage it on its own.".into(),
+        n => format!(
+            "{n} files with conflicts were skipped: resolve them, then stage them one at a time."
+        ),
+    };
+    if entries.is_empty() {
+        return Ok(BulkStageResult::Unchanged(skip_notice));
+    }
+    // Dirty submodules can look unstaged in a selection even when their pointer matches.
+    let fully_staged = |(entry, pointer_matches): &(GitStatusEntry, bool)| {
+        entry.sources.staged
+            && (!entry.sources.unstaged || (!matches!(scope, StageScope::All) && *pointer_matches))
+    };
+    // Conflicts aren't part of the write and must not determine which way it goes.
+    let all_staged = entries.iter().all(fully_staged);
+    let unstage = match intent {
+        Some(true) if all_staged => {
+            if skipped != 0 {
+                return Ok(BulkStageResult::Unchanged(skip_notice));
+            }
+            return Err("Already staged · u unstages them".into());
+        }
+        Some(true) => false,
+        Some(false) if !entries.iter().any(|(entry, _)| entry.sources.staged) => {
+            if skipped != 0 {
+                return Ok(BulkStageResult::Unchanged(skip_notice));
+            }
+            return Err("Nothing staged here · s stages them".into());
+        }
+        Some(false) => true,
+        None => all_staged,
+    };
+    let mut paths = BTreeSet::new();
+    let mut count = 0;
+    for item in entries {
+        let entry = &item.0;
+        let needs_change = if unstage {
+            entry.sources.staged
+        } else {
+            !fully_staged(&item)
+        };
+        if !needs_change {
+            continue;
+        }
+        count += 1;
+        paths.insert(entry.relative_path.clone());
+        if let Some(original) = &entry.original_path
+            && (unstage || index.get_path(original, 0).is_some())
+        {
+            // The source and destination together are the rename shown by this row.
+            paths.insert(original.clone());
+        }
+    }
+    let notice = (skipped != 0).then(|| {
+        let verb = if unstage { "Unstaged" } else { "Staged" };
+        let files = if count == 1 { "file" } else { "files" };
+        format!("{verb} {count} {files}. {skip_notice}")
+    });
+    if unstage {
+        crate::mutation::unstage_paths(
+            crate::mutation::GitMutationRequestId(0),
+            root,
+            &paths,
+            index_before,
+            head,
+            cancel,
+        )
+        .map_err(|error| error.to_string())?;
+        return Ok(BulkStageResult::Staged(notice));
+    }
+
+    check_stage_paths(root, &modules, &repository, &index, &paths, scope)?;
+    BulkStageRequest {
+        paths,
+        scope,
+        index: index_before,
+        head,
+        notice,
+        reviewed: None,
+    }
+    .apply(root, cancel)
+}
+
+fn check_stage_paths(
+    root: &Path,
+    modules: &BTreeSet<PathBuf>,
+    repo: &git2::Repository,
+    index: &git2::Index,
+    paths: &BTreeSet<PathBuf>,
+    scope: StageScope,
+) -> Result<(), String> {
+    let mut directories = Vec::new();
+    for path in paths {
+        // Adding a descendant also removes any tracked file it replaced.
+        if indexed_file_ancestors(index, path).any(|parent| !paths.contains(parent)) {
+            return Err(scope.replacement_refusal().into());
+        }
+        if !std::fs::symlink_metadata(root.join(path))
+            .is_ok_and(|metadata| metadata.file_type().is_dir())
+        {
+            continue;
+        }
+        let gitlink = index
+            .get_path(path, 0)
+            .is_some_and(|entry| entry.mode == 0o160000)
+            || modules.contains(path);
+        if !gitlink {
+            directories.push(path);
+        }
+    }
+    if directories.is_empty() {
+        return Ok(());
+    }
+
+    // A literal directory still recurses. Check the worktree rather than relying
+    // on the last status snapshot: untracked descendants may not be in it yet.
+    let mut options = git2::DiffOptions::new();
+    options
+        .disable_pathspec_match(true)
+        .include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .include_unreadable(true);
+    for directory in directories {
+        options.pathspec(directory);
+    }
+    let diff = repo
+        .diff_index_to_workdir(Some(index), Some(&mut options))
+        .map_err(|_| CHECK_STAGE)?;
+    for delta in diff.deltas() {
+        let file = delta.new_file();
+        let path = file.path().ok_or(CHECK_STAGE)?;
+        if !paths.contains(path) {
+            return Err(scope.replacement_refusal().into());
+        }
+    }
+    Ok(())
+}
+
 impl GitScreen {
     pub(super) fn stage_directory(&mut self, directory: &Path) -> Result<(), String> {
         self.allow_write()?;
@@ -501,137 +679,57 @@ impl GitScreen {
         self.allow_write()?;
         let toggle_all = matches!(scope, StageScope::All);
         let snapshot = self.snapshot.as_ref().ok_or("Status is loading")?;
-        let mut entries = selection
+        let entries = selection
             .iter()
             .filter_map(|path| memo::entry(&snapshot.entries, path))
             .collect::<Vec<_>>();
         if entries.is_empty() || entries.len() != selection.len() {
             return Err("The marked files changed; refresh and select them again".into());
         }
-        let (index_before, head) = self.bulk_stage_state()?;
-        let (repository, index) = self.stage_index()?;
-        let conflicted = unmerged_paths(&index).map_err(|_| CHECK_STAGE)?;
-        let conflicts_with = |path: &Path| {
-            use std::ops::Bound::{Included, Unbounded};
-            path.ancestors()
-                .any(|ancestor| conflicted.contains(ancestor))
-                || conflicted
-                    .range::<Path, _>((Included(path), Unbounded))
-                    .next()
-                    .is_some_and(|conflict| conflict.starts_with(path))
-        };
-        entries.retain(|entry| {
-            entry.status != GitFileStatus::Conflicted
-                && !conflicts_with(&entry.relative_path)
-                && entry
-                    .original_path
-                    .as_deref()
-                    .is_none_or(|path| !conflicts_with(path))
-        });
-        let skipped = selection.len() - entries.len();
-        let skip_notice = match skipped {
-            0 => String::new(),
-            1 => "1 file with conflicts was skipped: resolve it, then stage it on its own.".into(),
-            n => format!(
-                "{n} files with conflicts were skipped: resolve them, then stage them one at a time."
-            ),
-        };
-        if entries.is_empty() {
-            self.notice = skip_notice;
-            return Ok(());
-        }
-        // Dirty submodules can look unstaged in a selection even when their pointer matches.
-        let fully_staged = |entry: &GitStatusEntry| {
-            entry.sources.staged
-                && (!entry.sources.unstaged
-                    || (!toggle_all && self.submodule_pointer_matches_index(&entry.relative_path)))
-        };
-        // Conflicts aren't part of the write and must not determine which way it goes.
-        let all_staged = entries.iter().all(|entry| fully_staged(entry));
-        let unstage = match if toggle_all { None } else { self.stage_intent } {
-            Some(true) if all_staged => {
-                if skipped != 0 {
-                    self.notice = skip_notice;
-                    return Ok(());
-                }
-                return Err("Already staged · u unstages them".into());
-            }
-            Some(true) => false,
-            Some(false) if !entries.iter().any(|entry| entry.sources.staged) => {
-                if skipped != 0 {
-                    self.notice = skip_notice;
-                    return Ok(());
-                }
-                return Err("Nothing staged here · s stages them".into());
-            }
-            Some(false) => true,
-            None => all_staged,
-        };
-        let mut paths = BTreeSet::new();
-        let mut count = 0;
-        for entry in entries {
-            let needs_change = if unstage {
-                entry.sources.staged
-            } else {
-                !fully_staged(entry)
-            };
-            if !needs_change {
-                continue;
-            }
-            count += 1;
-            paths.insert(entry.relative_path.clone());
-            if let Some(original) = &entry.original_path
-                && (unstage || index.get_path(original, 0).is_some())
-            {
-                // The source and destination together are the rename shown by this row.
-                paths.insert(original.clone());
-            }
-        }
-        let notice = (skipped != 0).then(|| {
-            let verb = if unstage { "Unstaged" } else { "Staged" };
-            let files = if count == 1 { "file" } else { "files" };
-            format!("{verb} {count} {files}. {skip_notice}")
-        });
-        if unstage {
-            return self.unstage_paths(paths, index_before, head, notice);
-        }
-
-        self.check_stage_paths(&repository, &index, &paths, scope)?;
-        self.start_bulk_stage(BulkStageRequest {
-            paths,
-            scope,
-            index: index_before,
-            head,
-            notice,
-            reviewed: None,
+        let modules = self
+            .refs
+            .as_ref()
+            .and_then(|refs| refs.submodules.as_ref().ok());
+        let entries = entries
+            .into_iter()
+            .map(|entry| {
+                let pointer_matches = modules.is_some_and(|modules| {
+                    modules.iter().any(|module| {
+                        module.path == entry.relative_path
+                            && module.initialized
+                            && module.head == module.index
+                    })
+                });
+                (entry.clone(), pointer_matches)
+            })
+            .collect();
+        let modules = modules
+            .into_iter()
+            .flatten()
+            .map(|module| module.path.clone())
+            .collect();
+        let intent = if toggle_all { None } else { self.stage_intent };
+        self.start_bulk_stage(move |root, cancel| {
+            prepare_bulk_stage(root, entries, modules, scope, intent, cancel)
         })
     }
 
-    fn bulk_stage_state(&self) -> Result<(GitIndexFingerprint, Option<GitHeadId>), String> {
-        Ok((
-            git_index_fingerprint(&self.root).map_err(|_| CHECK_STAGE)?,
-            git_head_id(&self.root).map_err(|_| CHECK_STAGE)?,
-        ))
-    }
-
-    fn stage_index(&self) -> Result<(git2::Repository, git2::Index), String> {
-        let repo = git2::Repository::open(&self.root).map_err(|_| CHECK_STAGE)?;
-        let index = repo.index().map_err(|_| CHECK_STAGE)?;
-        Ok((repo, index))
-    }
-
     pub(super) fn stage_anyway(&mut self, plan: BulkStage) -> Result<(), String> {
-        self.start_bulk_stage(BulkStageRequest {
+        let request = BulkStageRequest {
             scope: plan.scope,
             paths: plan.paths,
             index: plan.index,
             head: plan.head,
             notice: plan.notice,
             reviewed: Some(plan.candidate),
-        })
+        };
+        self.start_bulk_stage(move |root, cancel| request.apply(root, cancel))
     }
 
-    fn start_bulk_stage(&mut self, request: BulkStageRequest) -> Result<(), String> {
+    fn start_bulk_stage(
+        &mut self,
+        apply: impl FnOnce(&Path, &AtomicBool) -> Result<BulkStageResult, String> + Send + 'static,
+    ) -> Result<(), String> {
         self.allow_write()?;
         if self.bulk_stage_worker.is_some() {
             // A decision is already waiting to be shown.
@@ -644,7 +742,7 @@ impl GitScreen {
         std::thread::Builder::new()
             .name("dusty-git-bulk-stage".into())
             .spawn(move || {
-                let _ = sender.send(request.apply(&root, &worker_cancel));
+                let _ = sender.send(apply(&root, &worker_cancel));
             })
             .map_err(|_| STAGE_FAILED)?;
         self.bulk_stage_worker = Some(BulkStageWorker {
@@ -695,10 +793,28 @@ impl GitScreen {
             Ok(BulkStageResult::Staged(notice)) => {
                 self.receipt = None;
                 self.notice = notice.unwrap_or_default();
-                let result = self.refresh();
+                let result = self.refresh_changes();
                 self.refreshing_after_write = result.is_ok();
                 self.report(result);
             }
+            Ok(BulkStageResult::StageFile(plan)) => {
+                let result = self.apply_stage_file(*plan);
+                self.report(result);
+            }
+            Ok(BulkStageResult::StageConflict(plan)) => {
+                self.form = Some(Form {
+                    title: format!("Conflict markers remain in {}.", plan.policy.file.display()),
+                    action: FormAction::StageConflict {
+                        plan,
+                        path_top: std::cell::Cell::new(0),
+                    },
+                    fields: Vec::new(),
+                    selected: 1, // Cancel.
+                    focus_moved: false,
+                });
+                self.notice.clear();
+            }
+            Ok(BulkStageResult::Unchanged(notice)) => self.notice = notice,
             Err(error) => {
                 self.receipt = None;
                 self.notice = error;
@@ -706,64 +822,6 @@ impl GitScreen {
         }
         self.bulk_stage_worker = None;
         true
-    }
-
-    fn check_stage_paths(
-        &self,
-        repo: &git2::Repository,
-        index: &git2::Index,
-        paths: &BTreeSet<PathBuf>,
-        scope: StageScope,
-    ) -> Result<(), String> {
-        let mut directories = Vec::new();
-        for path in paths {
-            // Adding a descendant also removes any tracked file it replaced.
-            if indexed_file_ancestors(index, path).any(|parent| !paths.contains(parent)) {
-                return Err(scope.replacement_refusal().into());
-            }
-            if !std::fs::symlink_metadata(self.root.join(path))
-                .is_ok_and(|metadata| metadata.file_type().is_dir())
-            {
-                continue;
-            }
-            let gitlink = index
-                .get_path(path, 0)
-                .is_some_and(|entry| entry.mode == 0o160000)
-                || self
-                    .refs
-                    .as_ref()
-                    .and_then(|refs| refs.submodules.as_ref().ok())
-                    .is_some_and(|modules| modules.iter().any(|module| &module.path == path));
-            if !gitlink {
-                directories.push(path);
-            }
-        }
-        if directories.is_empty() {
-            return Ok(());
-        }
-
-        // A literal directory still recurses. Check the worktree rather than relying
-        // on the last status snapshot: untracked descendants may not be in it yet.
-        let mut options = git2::DiffOptions::new();
-        options
-            .disable_pathspec_match(true)
-            .include_untracked(true)
-            .recurse_untracked_dirs(true)
-            .include_unreadable(true);
-        for directory in directories {
-            options.pathspec(directory);
-        }
-        let diff = repo
-            .diff_index_to_workdir(Some(index), Some(&mut options))
-            .map_err(|_| CHECK_STAGE)?;
-        for delta in diff.deltas() {
-            let file = delta.new_file();
-            let path = file.path().ok_or(CHECK_STAGE)?;
-            if !paths.contains(path) {
-                return Err(scope.replacement_refusal().into());
-            }
-        }
-        Ok(())
     }
 
     pub(super) fn unstage_paths(
@@ -784,47 +842,45 @@ impl GitScreen {
     }
 
     pub(super) fn stage_file(&mut self, mut plan: GitChangePlanRequest) -> Result<(), String> {
-        if plan.kind != GitMutationKind::StageFile {
-            return self.apply_stage_file(plan);
-        }
-        let path = &plan.policy.file;
-        let (repo, index) = self.stage_index()?;
-        let file = self.root.join(path);
-        if !(1..=3).any(|stage| index.get_path(path, stage).is_some())
-            || std::fs::symlink_metadata(&file)
-                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
-        {
-            return self.apply_stage_file(plan);
-        }
-        let (hash, bytes) =
-            worktree_hash(&file).map_err(|_| "Couldn't check for conflict markers")?;
-        let size = repo
-            .get_attr(
-                path,
-                "conflict-marker-size",
-                git2::AttrCheckFlags::default(),
-            )
-            .map_err(|_| "Couldn't check for conflict markers")?
-            .and_then(|value| value.parse::<usize>().ok())
-            .filter(|size| *size > 0);
-        // The staging worker must apply exactly the bytes checked here, even if
-        // the user decides to keep the markers.
-        plan.expected_worktree = Some(hash);
-        if conflicts::has_markers(&String::from_utf8_lossy(&bytes), size) {
-            self.form = Some(Form {
-                title: format!("Conflict markers remain in {}.", path.display()),
-                action: FormAction::StageConflict {
-                    plan: Box::new(plan),
-                    path_top: std::cell::Cell::new(0),
-                },
-                fields: Vec::new(),
-                selected: 1, // Cancel.
-                focus_moved: false,
-            });
-            self.notice.clear();
-            return Ok(());
-        }
-        self.apply_stage_file(plan)
+        self.start_bulk_stage(move |root, _| {
+            plan.expected_index = Some(git_index_fingerprint(root).map_err(|_| CHECK_STAGE)?);
+            plan.expected_head = match git_head_id(root).map_err(|_| CHECK_STAGE)? {
+                Some(id) => GitHeadExpectation::At(id),
+                None => GitHeadExpectation::Unborn,
+            };
+            if plan.kind != GitMutationKind::StageFile {
+                return Ok(BulkStageResult::StageFile(Box::new(plan)));
+            }
+            let path = &plan.policy.file;
+            let repo = git2::Repository::open(root).map_err(|_| CHECK_STAGE)?;
+            let index = repo.index().map_err(|_| CHECK_STAGE)?;
+            let file = root.join(path);
+            if !(1..=3).any(|stage| index.get_path(path, stage).is_some())
+                || std::fs::symlink_metadata(&file)
+                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+            {
+                return Ok(BulkStageResult::StageFile(Box::new(plan)));
+            }
+            let (hash, bytes) =
+                worktree_hash(&file).map_err(|_| "Couldn't check for conflict markers")?;
+            let size = repo
+                .get_attr(
+                    path,
+                    "conflict-marker-size",
+                    git2::AttrCheckFlags::default(),
+                )
+                .map_err(|_| "Couldn't check for conflict markers")?
+                .and_then(|value| value.parse::<usize>().ok())
+                .filter(|size| *size > 0);
+            // The staging worker must apply exactly the bytes checked here, even if
+            // the user decides to keep the markers.
+            plan.expected_worktree = Some(hash);
+            if conflicts::has_markers(&String::from_utf8_lossy(&bytes), size) {
+                Ok(BulkStageResult::StageConflict(Box::new(plan)))
+            } else {
+                Ok(BulkStageResult::StageFile(Box::new(plan)))
+            }
+        })
     }
 
     pub(super) fn apply_stage_file(&mut self, plan: GitChangePlanRequest) -> Result<(), String> {

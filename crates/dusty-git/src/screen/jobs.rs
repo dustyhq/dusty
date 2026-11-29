@@ -5,8 +5,9 @@ use crate::process::{
 };
 use std::collections::HashMap;
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 /// Git jobs in flight across the process; the forge's cache-warming worker waits while this
@@ -50,18 +51,32 @@ struct Pending {
     clipped: bool,
     stdout_clipped: bool,
     abandoned: AbandonedStreams,
+    patch: Option<Option<PathBuf>>,
 }
+
+pub(super) enum Projection {
+    History(super::PreparedHistory),
+    Patch(super::Preview),
+}
+
+type ReadToPrepare = (JobId, Pending);
+type Preparing = (JobId, Request, JoinHandle<Projection>);
 
 pub(super) struct Reply {
     pub request: Request,
     pub result: Result<String, String>,
     pub warning: Option<String>,
+    pub projection: Option<Projection>,
 }
 
 pub(super) struct Jobs {
     supervisor: JobSupervisor,
     pending: HashMap<JobId, Pending>,
     preview: Option<JobId>,
+    history: Option<(JobId, std::time::Instant)>,
+    preparing: Option<Preparing>,
+    prepare_patch: Option<ReadToPrepare>,
+    prepare_history: Option<ReadToPrepare>,
 }
 
 impl Default for Jobs {
@@ -70,6 +85,10 @@ impl Default for Jobs {
             supervisor: JobSupervisor::new(256),
             pending: HashMap::new(),
             preview: None,
+            history: None,
+            preparing: None,
+            prepare_patch: None,
+            prepare_history: None,
         }
     }
 }
@@ -87,6 +106,9 @@ impl Jobs {
     }
 
     pub fn read_started(&self, request: Request) -> Option<std::time::Instant> {
+        if request == Request::History {
+            return self.history.map(|(_, started)| started);
+        }
         self.pending
             .values()
             .find(|pending| pending.request == request)
@@ -108,6 +130,9 @@ impl Jobs {
             self.pending.remove(&id);
         }
         self.preview = None;
+        self.history = None;
+        self.prepare_patch = None;
+        self.prepare_history = None;
         self.count();
     }
 
@@ -115,7 +140,11 @@ impl Jobs {
         self.cancel_request(Request::History);
     }
 
-    fn cancel_request(&mut self, request: Request) {
+    pub fn cancel_request(&mut self, request: Request) {
+        if request == Request::History {
+            self.history = None;
+            self.prepare_history = None;
+        }
         self.pending.retain(|id, pending| {
             if pending.request == request {
                 let _ = self.supervisor.cancel(*id);
@@ -128,6 +157,7 @@ impl Jobs {
     }
 
     pub fn cancel_preview(&mut self) {
+        self.prepare_patch = None;
         if let Some(id) = self.preview.take() {
             let _ = self.supervisor.cancel(id);
             self.pending.remove(&id);
@@ -256,6 +286,12 @@ impl Jobs {
                 _ => "finish the Git action",
             },
         };
+        let patch = (request == Request::Preview && !args.first().is_some_and(|arg| arg == "log"))
+            .then(|| {
+                args.windows(2)
+                    .find(|pair| pair[0] == "--")
+                    .map(|pair| PathBuf::from(&pair[1]))
+            });
         arguments.extend(args);
         let mut environment = crate::command::environment();
         if request != Request::Write {
@@ -291,21 +327,26 @@ impl Jobs {
             None => self.supervisor.start(job),
         }
         .map_err(|e| e.to_string())?;
+        let started = std::time::Instant::now();
         self.pending.insert(
             id,
             Pending {
                 request,
-                started: std::time::Instant::now(),
+                started,
                 action,
                 stdout: Vec::new(),
                 stderr: Vec::new(),
                 clipped: false,
                 stdout_clipped: false,
                 abandoned: AbandonedStreams::default(),
+                patch,
             },
         );
         if preview {
             self.preview = Some(id);
+        }
+        if request == Request::History {
+            self.history = Some((id, started));
         }
         self.count();
         Ok(())
@@ -357,6 +398,20 @@ impl Jobs {
                                 (timed_out && completed_write)
                                     .then(|| "Some Git output may be missing".into())
                             });
+                        if code == Some(0)
+                            && !timed_out
+                            && !pending.abandoned.contains(JobStream::Stdout)
+                        {
+                            if pending.request == Request::History {
+                                self.prepare_history = Some((job, pending));
+                                continue;
+                            }
+                            if pending.patch.is_some() {
+                                self.prepare_patch = Some((job, pending));
+                                continue;
+                            }
+                        }
+                        self.finish_read(job, pending.request);
                         let result = if timed_out && !completed_write {
                             Err(format!(
                                 "Couldn't {}. Git took too long. Try again.",
@@ -400,15 +455,18 @@ impl Jobs {
                             request: pending.request,
                             result,
                             warning,
+                            projection: None,
                         });
                     }
                 }
                 JobEvent::Failed { job, message } => {
                     if let Some(pending) = self.pending.remove(&job) {
+                        self.finish_read(job, pending.request);
                         replies.push(Reply {
                             request: pending.request,
                             result: Err(message),
                             warning: None,
+                            projection: None,
                         });
                     }
                 }
@@ -416,13 +474,62 @@ impl Jobs {
             }
         }
         if self
-            .preview
-            .is_some_and(|id| !self.pending.contains_key(&id))
+            .preparing
+            .as_ref()
+            .is_some_and(|(_, _, worker)| worker.is_finished())
+            && let Some((id, request, worker)) = self.preparing.take()
         {
-            self.preview = None;
+            if self.finish_read(id, request) {
+                let projection = worker.join();
+                replies.push(Reply {
+                    request,
+                    result: projection
+                        .as_ref()
+                        .map(|_| String::new())
+                        .map_err(|_| "Couldn't prepare the Git view".into()),
+                    warning: None,
+                    projection: projection.ok(),
+                });
+            }
+        }
+        if self.preparing.is_none()
+            && let Some((id, pending)) = self
+                .prepare_patch
+                .take()
+                .or_else(|| self.prepare_history.take())
+        {
+            let request = pending.request;
+            self.preparing = Some((
+                id,
+                request,
+                std::thread::spawn(move || {
+                    let mut text = String::from_utf8_lossy(&pending.stdout).into_owned();
+                    if pending.stdout_clipped {
+                        text.push_str("\n[output truncated]\n");
+                    }
+                    match pending.patch {
+                        Some(path) => {
+                            Projection::Patch(super::Preview::git(&text, path.as_deref()))
+                        }
+                        None => Projection::History(super::PreparedHistory::new(&text)),
+                    }
+                }),
+            ));
         }
         self.count();
         replies
+    }
+
+    fn finish_read(&mut self, id: JobId, request: Request) -> bool {
+        if request == Request::History && self.history.is_some_and(|(active, _)| active == id) {
+            self.history = None;
+            true
+        } else if self.preview == Some(id) {
+            self.preview = None;
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -459,8 +566,9 @@ fn output_limit(request: Request) -> usize {
 mod tests {
     use super::{Jobs, Request};
     use std::fs::{self, File};
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::process::Command;
+    use std::thread::JoinHandle;
     use std::time::{Duration, Instant, UNIX_EPOCH};
 
     #[test]

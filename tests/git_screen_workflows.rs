@@ -442,8 +442,8 @@ fn branch_filter_restores_original_identity_after_cancel_clear_and_refresh() {
     wait(&mut screen, |screen| !view(screen).contains("updating…"));
     assert!(selected(&mut screen).contains("branch-19"));
     key(&mut screen, KeyCode::Enter);
-    assert!(view(&mut screen).contains("Switch to branch-19?"));
-    key(&mut screen, KeyCode::Escape);
+    wait(&mut screen, |screen| !screen.busy());
+    assert_eq!(git(root, &["branch", "--show-current"]), "branch-19");
     key(&mut screen, KeyCode::Escape);
     assert!(selected(&mut screen).contains("branch-06"));
     key(&mut screen, KeyCode::Char('/'));

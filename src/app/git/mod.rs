@@ -97,6 +97,7 @@ pub(super) struct Git {
     mutation: GitMutationWorker,
     continue_worker: crate::git::GitContinueWorker,
     continue_root_revision: Option<u64>,
+    aborting_conflict: bool,
     mutation_request_id: Option<GitMutationRequestId>,
     branches: GitBranchWorker,
     branch_request_id: Option<GitBranchRequestId>,
@@ -3942,12 +3943,27 @@ impl App {
         let Some(result) = self.git.continue_worker.poll() else {
             return;
         };
+        let aborting = std::mem::take(&mut self.git.aborting_conflict);
+        if aborting {
+            self.finish_progress_notice(crate::app::notifications::ProgressNotice::GitAbort);
+        }
         if self.git.continue_root_revision.take() != Some(self.workspace.root_revision()) {
             return;
         }
 
         self.after_conflict_recovery();
         match result {
+            Ok(outcome) if aborting => self.notify_message(
+                format!(
+                    "{} abandoned; the branch is back at {}",
+                    outcome.operation,
+                    outcome
+                        .restored_to
+                        .map(|oid| oid.to_string()[..8].to_owned())
+                        .unwrap_or_else(|| "where it started".to_owned())
+                ),
+                false,
+            ),
             Ok(outcome) => {
                 if let Some(warning) = outcome.continue_warning() {
                     self.notify_warning(warning);
@@ -3991,32 +4007,19 @@ impl App {
     /// Abandon the paused operation. There is no hard-reset fallback: when the working tree holds
     /// changes the abort would destroy, it is refused and names them.
     pub(in crate::app) fn abort_git_conflict(&mut self) {
-        if self.git.continue_worker.is_running() {
-            self.show_error("Git is already continuing the operation.");
-            return;
-        }
         let Some(repository) = self.conflict_repository() else {
             return;
         };
-        match crate::git::abort_operation(&repository) {
-            Ok(outcome) => {
-                self.notify_message(
-                    format!(
-                        "{} abandoned; the branch is back at {}",
-                        outcome.operation,
-                        outcome
-                            .restored_to
-                            .map(|oid| oid.to_string()[..8].to_owned())
-                            .unwrap_or_else(|| "where it started".to_owned())
-                    ),
-                    false,
+        match self.git.continue_worker.start_abort(repository) {
+            Ok(()) => {
+                self.git.continue_root_revision = Some(self.workspace.root_revision());
+                self.git.aborting_conflict = true;
+                self.start_progress_notice(
+                    crate::app::notifications::ProgressNotice::GitAbort,
+                    "Aborting Git operation…".into(),
                 );
-                self.after_conflict_recovery();
             }
-            Err(refusal) => {
-                self.after_conflict_recovery();
-                self.show_error(refusal.to_string());
-            }
+            Err(error) => self.show_error(error),
         }
     }
 }
@@ -4060,10 +4063,10 @@ impl App {
         };
         let repository = status.repository.clone();
         let scope_root = status.scope_root.clone();
-        let state = match crate::git::read_conflict_state(&repository) {
-            Ok(state) => state,
-            Err(error) => {
-                self.show_error(error.to_string());
+        let state = match status.conflict_state.as_deref() {
+            Some(Ok(state)) => state,
+            _ => {
+                self.show_error("Couldn't read the merge or rebase in progress");
                 return;
             }
         };

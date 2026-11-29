@@ -668,7 +668,7 @@ fn workspace_edit_proposal_validates_scope_overlap_staleness_and_rejection() {
         vec![snapshot.clone()],
     )
     .expect("proposal");
-    assert_eq!(proposal.files[0].proposed_bytes, b"aZc");
+    assert_eq!(proposal.files[0].proposed_bytes.as_slice(), b"aZc");
     proposal.reject().expect("reject");
     assert_eq!(proposal.state, ProposalState::Rejected);
     assert!(proposal.accept().is_err());

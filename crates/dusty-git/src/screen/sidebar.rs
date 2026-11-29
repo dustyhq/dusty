@@ -241,16 +241,6 @@ impl GitScreen {
         code.into_iter().collect()
     }
 
-    /// Child file dirtiness cannot be staged in the parent. Only a new checkout revision
-    /// remains actionable after its gitlink was staged, so the next toggle (`-`) must unstage it.
-    pub(super) fn submodule_pointer_matches_index(&self, path: &Path) -> bool {
-        self.refs
-            .as_ref()
-            .and_then(|refs| refs.submodules.as_ref().ok())
-            .and_then(|modules| modules.iter().find(|module| module.path == path))
-            .is_some_and(|module| module.initialized && module.head == module.index)
-    }
-
     pub(super) fn submodule_preview(&mut self, path: &Path) {
         let Some(module) = self
             .refs

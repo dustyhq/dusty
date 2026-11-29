@@ -490,7 +490,7 @@ static GIT: &[Chapter] = &[
             ).teaching(&["Branches · New branch"]),
             fresh(
                 "Checkout",
-                "3, select feature, {Branches:Enter}, then Enter again to switch to it.",
+                "3, select feature, then {Branches:Enter} to switch to it.",
                 feature,
                 |p| p.on_branch("feature"),
             ).teaching(&["Branches · Checkout"]),

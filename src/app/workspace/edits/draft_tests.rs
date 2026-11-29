@@ -69,7 +69,7 @@ fn workspace_edits_preserve_preview_bytes_and_undo_mixed_endings() {
     editor = draft.accept(&editor.version()).unwrap();
     assert_eq!(
         editor.buffers[buffer].text.to_bytes(),
-        proposal.files[0].proposed_bytes
+        proposal.files[0].proposed_bytes.as_slice()
     );
     assert_eq!(
         editor.buffers[buffer].text.to_bytes(),
@@ -176,7 +176,7 @@ fn workspace_edits_use_preview_separators_and_undo_separator_only_changes() {
         editor = draft.accept(&editor.version()).unwrap();
         assert_eq!(
             editor.buffers[buffer].text.to_bytes(),
-            proposal.files[0].proposed_bytes
+            proposal.files[0].proposed_bytes.as_slice()
         );
         assert_eq!(
             editor.buffers[buffer].text.format().preferred_line_ending,
@@ -197,7 +197,7 @@ fn workspace_edits_use_preview_separators_and_undo_separator_only_changes() {
             .unwrap();
         assert_eq!(
             editor.buffers[buffer].text.to_bytes(),
-            proposal.files[0].proposed_bytes
+            proposal.files[0].proposed_bytes.as_slice()
         );
     }
 }

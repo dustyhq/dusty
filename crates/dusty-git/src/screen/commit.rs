@@ -438,10 +438,6 @@ impl GitScreen {
             }
             KeyCode::Char('|') => {
                 self.split_diff = !self.split_diff;
-                self.preview_offset = 0;
-                if self.preview.cursor_byte.is_none() {
-                    self.preview_cursor = None;
-                }
             }
             KeyCode::Char('J' | 'K') | KeyCode::Down | KeyCode::Up | KeyCode::Char('j' | 'k') => {
                 let down = matches!(key.code, KeyCode::Down | KeyCode::Char('j' | 'J'));

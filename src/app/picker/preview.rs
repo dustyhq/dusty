@@ -252,6 +252,21 @@ impl Search {
         previous_request
     }
 
+    pub(in crate::app) fn proposal_preview_loading(&mut self, title: String) -> Option<RequestId> {
+        let previous_request = self.clear_preview();
+        self.preview = Some(PickerPreview {
+            title,
+            body: PickerPreviewBody::Text(PickerTextPreview::new(
+                vec!["Loading…".into()],
+                0,
+                None,
+                None,
+            )),
+        });
+        self.wait_before_loading();
+        previous_request
+    }
+
     /// Remembers that the preview just put up only says "loading…", so the picker can keep
     /// what it shows until the read has had a moment to finish.
     fn wait_before_loading(&mut self) {

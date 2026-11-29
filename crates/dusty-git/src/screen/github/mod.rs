@@ -1839,6 +1839,9 @@ impl Workspace {
         if self.queue.is_empty() && self.active.idle() {
             self.account_recheck = None;
         }
+        if changed && self.page == 3 {
+            self.invalidate_run_tree();
+        }
         changed
     }
     /// A confirmed write finished: notice, draft and queue bookkeeping.
