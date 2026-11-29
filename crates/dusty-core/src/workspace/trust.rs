@@ -138,26 +138,26 @@ impl Default for TrustDatabase {
 
 #[derive(Debug, Error)]
 pub enum TrustStateError {
-    #[error("failed to {operation} trust state `{}`: {source}", path.display())]
+    #[error("Couldn't {operation} the saved trust file at `{}`: {source}", path.display())]
     Io {
         operation: &'static str,
         path: PathBuf,
         #[source]
         source: io::Error,
     },
-    #[error("trust state `{}` exceeds the {} byte safety limit", .0.display(), TRUST_STATE_BYTE_LIMIT)]
+    #[error("The saved trust file at `{}` is too large. The limit is {} bytes.", .0.display(), TRUST_STATE_BYTE_LIMIT)]
     TooLarge(PathBuf),
-    #[error("invalid trust state `{}`: {reason}", path.display())]
+    #[error("Couldn't read the saved trust file at `{}`: {reason}", path.display())]
     Invalid { path: PathBuf, reason: String },
-    #[error("unsupported trust state version {0}")]
+    #[error("Dusty can't read version {0} of the saved trust file.")]
     UnsupportedVersion(u32),
-    #[error("trust state contains too many identities")]
+    #[error("The saved trust file lists too many folders.")]
     TooManyIdentities,
-    #[error("persisted trust identity lacks filesystem identity: `{}`", .0.display())]
+    #[error("Dusty couldn't verify that `{}` is still the same folder.", .0.display())]
     MissingFilesystemIdentity(PathBuf),
-    #[error("workspace trust worker queue is full")]
+    #[error("Too many trust changes are waiting. Try again in a moment.")]
     QueueFull,
-    #[error("workspace trust worker stopped")]
+    #[error("Dusty stopped handling trust changes. Restart Dusty to try again.")]
     WorkerStopped,
 }
 

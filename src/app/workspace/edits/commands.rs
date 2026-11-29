@@ -45,7 +45,8 @@ impl App {
                     Ok(true) => {}
                     Ok(false) => {
                         self.notify_message(
-                            "Document queue is full; remaining resources are still staged. Apply them again after pending work finishes.".into(),
+                            "Dusty is still working on other files. Try Apply again in a moment."
+                                .into(),
                             false,
                         );
                         break;

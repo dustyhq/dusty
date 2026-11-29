@@ -1036,7 +1036,7 @@ fn incomplete_lint_output_warns_instead_of_publishing_partial_results() {
             Some(7),
             false,
             false,
-            "task lint exited (7). No lint results shown: output was too long",
+            "lint failed (exit code 7). See task output for details. No lint results shown: output was too long",
         ),
         (
             None,

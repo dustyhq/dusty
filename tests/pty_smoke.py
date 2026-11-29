@@ -451,7 +451,7 @@ def main() -> None:
         assert code == 0
         first_open = terminal_screen(snapshots[0])
         assert "Do you want to trust this workspace?" in first_open
-        assert "LSP servers" in first_open
+        assert "language servers" in first_open
         assert "[[seen]]" in (
             pathlib.Path(directory) / ".dusty-state" / "trusted-workspaces.toml"
         ).read_text(encoding="utf-8")
@@ -673,10 +673,10 @@ def main() -> None:
         assert "untrusted" in terminal_screen(snapshots[1]), terminal_screen(snapshots[1])
         trust_prompt = terminal_screen(snapshots[2])
         assert "Do you want to trust this workspace?" in trust_prompt
-        assert "LSP servers" in trust_prompt
+        assert "language servers" in trust_prompt
         assert "not trusted" in terminal_screen(snapshots[3])
         assert "Do you want to trust this workspace?" in terminal_screen(snapshots[4])
-        assert "workspace trusted" in terminal_screen(snapshots[5])
+        assert "Workspace trusted" in terminal_screen(snapshots[5])
         assert_restored(output)
 
         code, output, snapshots = run(
@@ -902,10 +902,10 @@ while True:
             },
         )
         assert code == 0
-        assert "added workspace root" in terminal_screen(snapshots[1])
+        assert "Added folder" in terminal_screen(snapshots[1])
         assert "Projects" in terminal_screen(snapshots[2])
         assert "root-b" in terminal_screen(snapshots[3])
-        assert "active root" in terminal_screen(snapshots[5])
+        assert "Active folder" in terminal_screen(snapshots[5])
         opened = terminal_screen(snapshots[6])
         assert "second root" in opened and "from-b.txt" in opened, opened
         assert_restored(output)
@@ -1785,7 +1785,7 @@ arguments = { force = false }
             stage_actions={3: lambda: config_path.write_text("[ui\n", encoding="utf-8")},
             stage_expectations={
                 3: lambda screen: "configuration reloaded" in screen,
-                4: lambda screen: "Couldn't reload settings" in screen,
+                4: lambda screen: "Couldn't reload your settings." in screen,
             },
         )
         assert code == 0
@@ -1794,7 +1794,7 @@ arguments = { force = false }
         reloaded = terminal_screen(snapshots[3])
         rejected = terminal_screen(snapshots[4])
         assert "configuration reloaded" in reloaded, repr(reloaded)
-        assert "Couldn't reload settings" in rejected, repr(rejected)
+        assert "Couldn't reload your settings." in rejected, repr(rejected)
         assert "OPS CONSOLE" in terminal_screen(snapshots[5])
         assert b"38;5;201" in output
         assert_restored(output)
@@ -1910,7 +1910,7 @@ arguments = { force = false }
                 1: lambda screen: "WATCH-NEW" in screen,
                 2: lambda screen: "WATCH-THEME2" in screen,
                 4: lambda screen: "WATCH-THEME2" in screen
-                and "Couldn't reload settings" in screen,
+                and "Couldn't reload your settings automatically." in screen,
             },
         )
         assert code == 0
@@ -1918,7 +1918,7 @@ arguments = { force = false }
         assert "WATCH-NEW" in terminal_screen(snapshots[1])
         assert "WATCH-THEME2" in terminal_screen(snapshots[2])
         retained = terminal_screen(snapshots[4])
-        assert "WATCH-THEME2" in retained and "Couldn't reload settings" in retained
+        assert "WATCH-THEME2" in retained and "Couldn't reload your settings automatically." in retained
         assert "WATCHED DASHBOARD" in terminal_screen(snapshots[5])
         assert b"38;5;203" in output
         assert b"38;5;205" in output

@@ -2501,10 +2501,36 @@ impl App {
             match event {
                 DapEvent::Starting { .. } => {}
                 DapEvent::RequestFailed {
-                    command, message, ..
+                    adapter,
+                    command,
+                    message,
+                    ..
                 } => {
+                    self.debugger_session
+                        .push_console(crate::debugger::DapConsoleEntry::new(
+                            crate::debugger::DapConsoleOrigin::Notice,
+                            adapter,
+                            message,
+                        ));
                     if !self.debugger_session.watch_request_failed(&command) {
-                        self.show_error(message);
+                        let action = match command.as_str() {
+                            "continue" => "resume the program",
+                            "pause" => "pause the program",
+                            "next" => "step over",
+                            "stepIn" => "step into the call",
+                            "stepOut" => "step out of the call",
+                            "threads" => "load threads",
+                            "stackTrace" => "load the call stack",
+                            "scopes" | "variables" => "load variables",
+                            "evaluate" => "evaluate the expression",
+                            "source" => "open the source file",
+                            "disconnect" => "end the debug session",
+                            "setBreakpoints" => "set breakpoints",
+                            _ => "complete the debugger action",
+                        };
+                        self.show_error(format!(
+                            "Couldn't {action}. See the Debug Console for details."
+                        ));
                     }
                 }
                 // "Starting" is over, and it would cover the variables the stop just filled in.
@@ -2699,6 +2725,12 @@ impl App {
                     self.request_terminal_open(&profile, Some(reply));
                 }
                 DapEvent::Failed { adapter, message } => {
+                    self.debugger_session
+                        .push_console(crate::debugger::DapConsoleEntry::new(
+                            crate::debugger::DapConsoleOrigin::Notice,
+                            adapter.clone(),
+                            message.clone(),
+                        ));
                     let _ = self.debugger_session.stop();
                     // A rejected launch leaves an empty terminal whose "exit 0" reads as a finished run.
                     self.close_debug_terminal();

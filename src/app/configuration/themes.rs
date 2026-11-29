@@ -125,7 +125,10 @@ impl Configuration {
             return Ok(());
         };
         if snapshot.len() > 128 * 1024 {
-            return Err("saved theme exceeds 128 KiB; configured theme retained".into());
+            return Err(
+                "Your saved theme is too large to load. Dusty is using the theme from Settings."
+                    .into(),
+            );
         }
         let (reply, receiver) = mpsc::sync_channel(1);
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -135,7 +138,11 @@ impl Configuration {
                 cancelled: cancelled.clone(),
                 reply,
             })
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| {
+                format!(
+                    "Couldn't load your saved theme. Dusty is using the theme from Settings: {e}"
+                )
+            })?;
         self.themes.restore = Some(ThemeRestore {
             source,
             receiver,
@@ -154,7 +161,10 @@ impl Configuration {
             Err(TryRecvError::Empty) => return None,
             Err(TryRecvError::Disconnected) => ThemeCatalog {
                 choices: vec![],
-                diagnostics: vec!["saved-theme worker stopped; configured theme retained".into()],
+                diagnostics: vec![
+                    "Couldn't load your saved theme. Dusty is using the theme from Settings."
+                        .into(),
+                ],
             },
         };
         self.themes.restore = None;
@@ -184,7 +194,10 @@ impl Configuration {
                     || choice.theme.name.is_empty()
                     || choice.theme.name.chars().any(char::is_control)
                 {
-                    return Err("theme exceeds editor-state limits; previous state retained".into());
+                    return Err(
+                        "Couldn't save this theme. Your previously saved theme is unchanged."
+                            .into(),
+                    );
                 }
                 Ok(snapshot)
             })
@@ -253,7 +266,9 @@ impl Configuration {
             Err(TryRecvError::Empty) => return None,
             Err(TryRecvError::Disconnected) => ThemeCatalog {
                 choices: Vec::new(),
-                diagnostics: vec!["Theme discovery worker stopped; previous theme retained".into()],
+                diagnostics: vec![
+                    "Couldn't list installed themes. Your current theme hasn't changed.".into(),
+                ],
             },
         };
         interaction.pending = None;
@@ -280,7 +295,7 @@ impl Configuration {
     }
     pub(in crate::app) fn apply_theme(&mut self, key: &ThemeKey) -> Result<String, String> {
         if !self.theme_key_current(key) {
-            return Err("Theme selection belongs to an outdated configuration or picker".into());
+            return Err("Theme choices changed. Reopen the theme picker and try again.".into());
         }
         let choice = self.themes.interaction.as_ref().unwrap().choices[key.index].clone();
         let name = choice.theme.name.clone();

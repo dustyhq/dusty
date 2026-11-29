@@ -46,7 +46,9 @@ impl App {
         match applied {
             Some(Ok(name)) => self.finish_theme_choice(&name),
             Some(Err(error)) => self.show_error(error),
-            None => self.show_error(format!("no theme named {wanted}: :colorscheme lists them")),
+            None => self.show_error(format!(
+                "Couldn't find the theme {wanted}. Run :colorscheme to see available themes."
+            )),
         }
     }
 }

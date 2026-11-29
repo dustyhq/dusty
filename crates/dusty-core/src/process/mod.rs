@@ -505,11 +505,13 @@ fn preflight(
 }
 #[derive(Debug, Error)]
 pub enum PreflightError {
-    #[error("invalid execution preflight request")]
+    #[error(
+        "Dusty couldn't check whether this program can run. Try again from the current workspace."
+    )]
     Invalid,
-    #[error("execution preflight queue is full")]
+    #[error("Too many programs are waiting to start. Try again in a moment.")]
     QueueFull,
-    #[error("execution preflight worker stopped")]
+    #[error("Dusty stopped checking programs before launch. Restart Dusty to try again.")]
     Stopped,
 }
 

@@ -50,7 +50,10 @@ impl ExecutionReady {
             || self.request.roots != request.roots
             || self.request.root_revision != request.root_revision
         {
-            return Err("execution preflight does not match its original workspace request".into());
+            return Err(format!(
+                "Couldn't start {}. Try again from the current workspace.",
+                request.executable.display()
+            ));
         }
         Ok(self.result)
     }
@@ -190,7 +193,7 @@ impl Workspace {
                 accepted.push(WorkspacePreflightEvent::Failed {
                     id,
                     root_revision: self.root_revision(),
-                    message: "execution preflight workspace source changed".into(),
+                    message: "The workspace or its permissions changed before the program could start. Try again.".into(),
                 });
             } else {
                 accepted.push(match event {
@@ -271,7 +274,9 @@ impl ExecutionLane<'_> {
     }
     pub(in crate::app) fn preflight_available(&self) -> Result<bool, String> {
         if !self.preflights.worker.identity_available() {
-            return Err("execution preflight identity exhausted".into());
+            return Err(
+                "Dusty can't start more programs right now. Restart Dusty to try again.".into(),
+            );
         }
         Ok(self.allowed && self.preflights.pending.len() < self.preflights.capacity)
     }

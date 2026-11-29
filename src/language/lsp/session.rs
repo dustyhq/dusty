@@ -949,7 +949,7 @@ pub(super) fn run_session(
                 &events,
                 LspEvent::Failed {
                     server: server.clone(),
-                    message: "language server initialize request timed out".into(),
+                    message: super::INITIALIZE_TIMEOUT_MESSAGE.into(),
                 },
             );
             stopping = true;

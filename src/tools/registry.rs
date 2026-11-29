@@ -385,8 +385,11 @@ fn validate_metadata(
     value: &RegistryPackageMetadata,
     expected: Option<(&str, &str, &str)>,
 ) -> Result<(), RegistryError> {
-    if value.schema != 1 || value.yanked || !valid_digest(&value.artifact_sha256) {
+    if value.schema != 1 || !valid_digest(&value.artifact_sha256) {
         return Err(RegistryError::InvalidMetadata);
+    }
+    if value.yanked {
+        return Err(RegistryError::Withdrawn);
     }
     validate_segment(&value.publisher)?;
     validate_segment(&value.name)?;
@@ -633,31 +636,33 @@ fn write_cache(path: &Path, bytes: &[u8]) -> Result<(), RegistryError> {
 }
 #[derive(Clone, Debug, Error)]
 pub enum RegistryError {
-    #[error("invalid official registry policy")]
+    #[error("Couldn't use the registry settings.")]
     Policy,
-    #[error("registry URL escaped the official origin")]
+    #[error("The download address is outside the official registry.")]
     Origin,
-    #[error("registry redirects are forbidden")]
+    #[error("The registry tried to send Dusty to another address. The request was stopped.")]
     Redirect,
-    #[error("registry HTTP status {0}")]
+    #[error("The registry returned an error (HTTP {0}).")]
     Status(u16),
-    #[error("registry content type is invalid")]
+    #[error("The registry sent a response in a format Dusty can't read.")]
     ContentType,
-    #[error("registry Content-Length is malformed")]
+    #[error("The registry reported an unreadable response size.")]
     ContentLength,
-    #[error("registry response exceeds its byte limit")]
+    #[error("The registry sent more data than Dusty can accept.")]
     TooLarge,
-    #[error("registry metadata is invalid or yanked")]
+    #[error("Couldn't read the details for this release. Try another version.")]
     InvalidMetadata,
-    #[error("registry artifact checksum differs")]
+    #[error("This release was withdrawn. Choose another version.")]
+    Withdrawn,
+    #[error("The download doesn't match the file the registry published. Dusty didn't install it.")]
     Checksum,
     #[error("registry offline cache miss")]
     OfflineMiss,
-    #[error("registry cache path is unsafe")]
+    #[error("Dusty couldn't safely use its saved registry files.")]
     Cache,
-    #[error("registry request queue is full")]
+    #[error("Too many registry requests are waiting. Try again in a moment.")]
     QueueFull,
-    #[error("registry worker stopped")]
+    #[error("Dusty stopped making registry requests. Restart Dusty to try again.")]
     Stopped,
     #[error("{0}")]
     Http(String),

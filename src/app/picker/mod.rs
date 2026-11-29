@@ -2278,7 +2278,9 @@ impl App {
                 let action = offered.action;
                 if let Some(edit) = action.edit {
                     if self.workspace_edits.check_begin().is_err() {
-                        self.show_error("another workspace edit is pending");
+                        self.show_error(
+                            "Another change is already open for review. Apply or cancel it first.",
+                        );
                         return;
                     }
                     self.begin_workspace_proposal_owned(

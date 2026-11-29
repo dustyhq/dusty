@@ -14,6 +14,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// Starting can take longer than a request: taplo, for one, first downloads the schema list from
 /// schemastore.org and only answers once that finishes or gives up after about ten seconds.
 const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const INITIALIZE_TIMEOUT_MESSAGE: &str = "language server initialize request timed out";
 mod origins;
 pub(crate) use origins::ApplyEditReply;
 pub(crate) use origins::EditContext;

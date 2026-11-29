@@ -13,7 +13,7 @@ impl App {
             Ok(Some(result)) => result,
             Ok(None) => return,
             Err(_) => {
-                self.show_configuration_reload_error();
+                self.show_configuration_reload_error("reload_rejected");
                 return;
             }
         };
@@ -33,20 +33,35 @@ impl App {
             Ok(()) => self.configuration.note_rejected_keymaps(None),
             Err(diagnostic) => {
                 self.retain_configuration_watch();
-                self.configuration.note_rejected_keymaps(match diagnostic {
-                    ConfigurationCandidateError::Keymaps(detail) => Some(detail),
-                    ConfigurationCandidateError::Other(_) => None,
-                });
-                self.show_configuration_reload_error();
+                let template = if automatic {
+                    "auto_reload_rejected"
+                } else {
+                    "reload_rejected"
+                };
+                match diagnostic {
+                    ConfigurationCandidateError::Keymaps(detail) => {
+                        self.configuration.note_rejected_keymaps(Some(detail));
+                    }
+                    ConfigurationCandidateError::Other(detail) => {
+                        self.health.record(
+                            crate::telemetry::LogLevel::Error,
+                            "configuration",
+                            "reload-failed",
+                            std::collections::BTreeMap::from([("error".into(), detail)]),
+                        );
+                        self.configuration.note_rejected_keymaps(None);
+                    }
+                }
+                self.show_configuration_reload_error(template);
             }
         }
     }
 }
 
 impl App {
-    pub(super) fn show_configuration_reload_error(&mut self) {
+    pub(super) fn show_configuration_reload_error(&mut self, template: &str) {
         self.input.cancel_mapping();
-        let message = self.message("reload_rejected", &[]);
+        let message = self.message(template, &[]);
         if self.ui.picker.is_none()
             && self.input.prompt().is_none()
             && self.ui.settings.as_ref().is_some_and(|page| page.saving)

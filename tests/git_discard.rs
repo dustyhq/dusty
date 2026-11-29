@@ -326,10 +326,13 @@ fn discard_current_hunk_keeps_mixed_index_second_hunk_and_unrelated_bytes() {
     key(&mut screen, KeyCode::Enter);
     assert!(screen.busy());
     wait(&mut screen, |screen| {
-        view(screen).contains("Working tree updated")
+        view(screen).contains("Discarded unstaged changes.")
     });
     let completed = view(&mut screen);
-    assert!(completed.contains("index unchanged"), "{completed}");
+    assert!(
+        completed.contains("Staged changes were kept."),
+        "{completed}"
+    );
     assert!(!completed.contains("Index updated") && !completed.contains("let first_work"));
     assert!(
         completed.contains("Loading…"),
@@ -490,7 +493,11 @@ fn discard_dialog_rejects_stale_disk_or_index_without_retargeting() {
         confirm(&mut screen);
         let shown = view(&mut screen);
         assert!(
-            shown.contains(&format!("Git {change} identity is stale")),
+            shown.contains(if change == "worktree" {
+                "The file changed on disk."
+            } else {
+                "The staged changes changed."
+            }),
             "{shown}"
         );
         assert_eq!(index_bytes(root), index, "{change}");

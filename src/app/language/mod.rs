@@ -1827,17 +1827,18 @@ impl App {
             if current_asked {
                 self.ui.lsp_loading = None;
             }
+            self.append_lsp_log(format!("{label}: {method} failed: {message}"));
             if main && !self.language.has_offered_actions() {
                 self.show_error(self.message(
                     "lsp_request_failed",
                     &[
                         ("server", label),
+                        ("feature", lsp_feature_label(&method).into()),
                         ("method", method),
                         ("diagnostic", message),
                     ],
                 ));
             } else {
-                self.append_lsp_log(format!("{label}: {method} failed: {message}"));
                 self.open_lsp_code_actions_picker(&server);
             }
             return;
@@ -1870,14 +1871,48 @@ impl App {
             }
         }
         let server = self.lsp_server_label(&server);
+        self.append_lsp_log(format!("{server}: {method} failed: {message}"));
         self.show_error(self.message(
             "lsp_request_failed",
             &[
                 ("server", server),
+                ("feature", lsp_feature_label(&method).into()),
                 ("method", method),
                 ("diagnostic", message),
             ],
         ));
+    }
+}
+
+fn lsp_feature_label(method: &str) -> &'static str {
+    match method {
+        "textDocument/hover" => "hover information",
+        "textDocument/completion" => "completions",
+        "completionItem/resolve" => "completion documentation",
+        "textDocument/signatureHelp" => "signature help",
+        "textDocument/definition" => "Go to Definition",
+        "textDocument/declaration" => "Go to Declaration",
+        "textDocument/typeDefinition" => "Go to Type Definition",
+        "textDocument/implementation" => "Go to Implementation",
+        "textDocument/references" => "Find References",
+        "textDocument/documentSymbol" => "file symbols",
+        "workspace/symbol" => "workspace symbols",
+        "textDocument/rename" => "Rename Symbol",
+        "textDocument/formatting" => "Format Document",
+        "textDocument/rangeFormatting" => "Format Selection",
+        "textDocument/codeAction" => "Quick Fix",
+        "workspace/executeCommand" => "the language server command",
+        "textDocument/diagnostic" => "problem reporting",
+        "textDocument/semanticTokens"
+        | "textDocument/semanticTokens/full"
+        | "textDocument/semanticTokens/full/delta" => "semantic highlighting",
+        "textDocument/inlayHint" => "inlay hints",
+        "textDocument/codeLens" | "codeLens/resolve" => "CodeLens",
+        "textDocument/documentHighlight" => "symbol highlighting",
+        "textDocument/foldingRange" => "code folding",
+        "textDocument/documentColor" => "color previews",
+        "textDocument/selectionRange" => "Expand Selection",
+        _ => "this language feature",
     }
 }
 
@@ -2102,9 +2137,14 @@ impl App {
             }
             LspEvent::Unsupported { server, method } => {
                 let server = self.lsp_server_label(&server);
-                self.show_error(
-                    self.message("lsp_unsupported", &[("server", server), ("method", method)]),
-                );
+                self.show_error(self.message(
+                    "lsp_unsupported",
+                    &[
+                        ("server", server),
+                        ("feature", lsp_feature_label(&method).into()),
+                        ("method", method),
+                    ],
+                ));
             }
             LspEvent::RequestFailed {
                 server,
@@ -2164,10 +2204,15 @@ impl App {
                 self.ui.lsp_colors.retain(|span| span.server != server);
                 let server_label = self.lsp_server_label(&server);
                 self.language.failed(server_label.clone(), message.clone());
-                self.show_error(self.message(
-                    "lsp_failed",
-                    &[("server", server_label), ("diagnostic", message)],
-                ));
+                self.append_lsp_log(format!("{server_label}: {message}"));
+                let notice = if message == crate::language::lsp::INITIALIZE_TIMEOUT_MESSAGE {
+                    "lsp_start_timed_out"
+                } else {
+                    "lsp_failed"
+                };
+                self.show_error(
+                    self.message(notice, &[("server", server_label), ("diagnostic", message)]),
+                );
                 if self.language.active().map(String::as_str) == Some(&server) {
                     self.clear_lsp_session_state();
                 }
@@ -2592,7 +2637,8 @@ impl App {
         {
             Ok(value) => value,
             Err(error) => {
-                let stale = error == "completion documentation is stale";
+                let stale =
+                    error == "The completion list changed. Select a suggestion and try again.";
                 if stale {
                     self.close_documentation();
                 }

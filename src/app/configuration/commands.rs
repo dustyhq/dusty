@@ -266,7 +266,7 @@ impl App {
                 Ok(()) => {
                     self.notify_message(self.message("config_reload_queued", &[]), false);
                 }
-                Err(_) => self.show_configuration_reload_error(),
+                Err(_) => self.show_configuration_reload_error("reload_rejected"),
             },
             AppEffect::Zen => {
                 let explorer_open = self.ui.explorer.is_some();

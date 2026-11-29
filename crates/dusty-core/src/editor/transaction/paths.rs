@@ -39,14 +39,14 @@ impl EditorState {
     fn validate_path_change(&self, change: &BufferPathChange) -> Result<(), String> {
         let current = self.window_version();
         if current.revision().is_none() || !current.same_editor(&change.editor) {
-            return Err("filesystem operation completed, but editor identity changed; paths were not reconciled".into());
+            return Err("The change on disk succeeded, but the editor state changed. Reopen the affected files to see their current paths.".into());
         }
         for (id, path, text) in &change.buffers {
             if self.buffers.get(*id).is_none_or(|buffer| {
                 buffer.path.as_ref() != Some(path)
                     || !buffer.text.source_version().same_instance(text)
             }) {
-                return Err("filesystem operation completed, but an affected buffer was closed, reloaded or renamed; paths were not reconciled".into());
+                return Err("The change on disk succeeded, but an affected file was closed, reloaded, or renamed. Reopen the affected files to see their current paths.".into());
             }
         }
         if self.buffers.iter().any(|(id, buffer)| {
@@ -59,7 +59,7 @@ impl EditorState {
                     .iter()
                     .any(|(expected, _, _)| *expected == id)
         }) {
-            return Err("filesystem operation completed, but a new buffer owns the affected path; paths were not reconciled".into());
+            return Err("The change on disk succeeded, but another tab is using the affected path. Check the open tabs before editing.".into());
         }
         Ok(())
     }
@@ -136,7 +136,7 @@ impl EditorState {
                         && !destinations.iter().any(|(expected, _)| *expected == id)
                 })
             {
-                return Err("filesystem operation completed, but destination belongs to another buffer; paths were not reconciled".into());
+                return Err("The change on disk succeeded, but another tab is using the affected path. Check the open tabs before editing.".into());
             }
         }
         if destinations.is_empty() {

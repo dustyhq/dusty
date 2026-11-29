@@ -1299,7 +1299,7 @@ impl GitScreen {
                     self.preview_cursor = None;
                     self.preview_anchor = None;
                     self.preview = "Loading…".into();
-                    "Working tree updated · index unchanged".into()
+                    "Discarded unstaged changes. Staged changes were kept.".into()
                 } else {
                     self.stage_notice.take().unwrap_or_default()
                 };

@@ -554,26 +554,31 @@ impl Terminals {
         request: ExecutionPreflightRequest,
         mut lane: crate::app::workspace::ExecutionLane<'_>,
     ) -> Result<(), String> {
-        let id = self
-            .resolve(&key)
-            .ok_or("terminal preflight source is stale")?;
+        let id = self.resolve(&key).ok_or(
+            "The workspace changed before the terminal could start. Open the terminal again.",
+        )?;
         let tab = &self.tabs[&id];
         let original = &tab
             .pending
             .as_ref()
-            .ok_or("terminal preflight already consumed")?
+            .ok_or(
+                "This terminal has already started or closed. Open a new terminal to try again.",
+            )?
             .request;
         if self.closed
             || !lane.current(&tab.scope)
-            || self.preflights.len() >= 256
-            || self.preflights.values().any(|pending| pending == &key)
-            || !lane.preflight_available()?
             || original.executable != request.executable
             || original.cwd != request.cwd
             || original.roots != request.roots
             || original.root_revision != request.root_revision
         {
-            return Err("terminal preflight source changed or full".into());
+            return Err("The workspace or terminal settings changed before the terminal could start. Try again.".into());
+        }
+        if self.preflights.values().any(|pending| pending == &key) {
+            return Err("This terminal is already starting.".into());
+        }
+        if self.preflights.len() >= 256 || !lane.preflight_available()? {
+            return Err("Too many terminals are waiting to start. Try again in a moment.".into());
         }
         let id = lane.preflight(request).map_err(|error| error.to_string())?;
         self.preflights.insert(id, key);
@@ -587,16 +592,18 @@ impl Terminals {
     ) -> Result<PtyId, String> {
         let id = self
             .resolve(&key)
-            .ok_or("terminal open request is stale or foreign")?;
+            .ok_or("Couldn't start the terminal. Open a new terminal to try again.")?;
         let tab = self.tabs.get_mut(&id).ok_or("terminal closed")?;
         if self.closed || tab.scope != workspace.version() || !Arc::ptr_eq(&tab.epoch, &self.epoch)
         {
-            return Err("terminal source is stale".into());
+            return Err(
+                "The workspace changed before the terminal could start. Open the terminal again."
+                    .into(),
+            );
         }
-        let open = tab
-            .pending
-            .as_ref()
-            .ok_or("terminal preflight already consumed")?;
+        let open = tab.pending.as_ref().ok_or(
+            "This terminal has already started or closed. Open a new terminal to try again.",
+        )?;
         let result = ready.into_execution_result(&open.request, workspace)?;
         let root = workspace
             .roots()

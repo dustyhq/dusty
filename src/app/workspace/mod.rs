@@ -1146,7 +1146,7 @@ impl App {
             .terminal_session
             .belongs_to_root(&root.identity.canonical_path)
         {
-            return Some("Close the root’s terminals before removing it".into());
+            return Some("Close this folder's terminals before removing it.".into());
         }
         let busy = self.workspace.root_operation_pending()
             || self.language.active().is_some()
@@ -1316,6 +1316,12 @@ impl App {
         let message = match failure {
             WorkspaceFailure::Message(key) => self.message(key, &[]),
             WorkspaceFailure::Diagnostic(key, diagnostic) => {
+                self.health.record(
+                    crate::telemetry::LogLevel::Error,
+                    "workspace",
+                    key,
+                    std::collections::BTreeMap::from([("error".into(), diagnostic.clone())]),
+                );
                 self.message(key, &[("diagnostic", diagnostic)])
             }
             WorkspaceFailure::Plain(message) => message,

@@ -490,7 +490,9 @@ impl App {
             self.handle_editor_close_step(step);
         } else {
             self.window_session.fail_editor_close_save(token);
-            self.show_error("Saved the file, but couldn't close the window");
+            self.show_error(
+                "This file changed while saving, so it stayed open. Save the newer changes before closing it.",
+            );
         }
     }
 

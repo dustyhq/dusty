@@ -99,7 +99,10 @@ impl EditorState {
                 buffer.path.as_ref() != Some(path)
                     || !buffer.text.source_version().same_instance(version)
             }) {
-                return Err("workspace resource buffer ownership changed after preview".into());
+                return Err(format!(
+                    "{} changed after the preview. Request the changes again.",
+                    path.display()
+                ));
             }
         }
         if self.buffers.iter().any(|(id, buffer)| {

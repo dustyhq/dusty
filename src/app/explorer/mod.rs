@@ -766,7 +766,7 @@ impl Explorer {
             }
             Err(_) => {
                 self.watch_stream_id = None;
-                Err("explorer watch reconciliation failed".into())
+                Err("Explorer couldn't watch these folders for changes. Refresh Explorer to see the latest files.".into())
             }
         }
     }
@@ -795,7 +795,7 @@ impl Explorer {
                 {
                     self.watch_stream_id = None;
                     self.watch_observation = None;
-                    return Err("explorer watch worker rejected the active set".into());
+                    return Err("Explorer couldn't watch these folders for changes. Refresh Explorer to see the latest files.".into());
                 }
                 _ => {}
             }

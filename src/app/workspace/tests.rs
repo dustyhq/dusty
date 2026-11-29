@@ -25,7 +25,7 @@ fn workspace_trust_is_one_key_cancels_on_focus_loss_and_persists() {
     assert_eq!(prompt.kind, crate::ui::PromptKind::WorkspaceTrust);
     let confirmation = prompt.confirmation.as_ref().expect("yes/no trust prompt");
     assert_eq!(confirmation.selected, crate::ui::ConfirmationChoice::Yes);
-    assert!(confirmation.message.contains("LSP servers"));
+    assert!(confirmation.message.contains("language servers"));
 
     // Escape declines and says what stays off.
     app.handle_configured_key(key("escape"));

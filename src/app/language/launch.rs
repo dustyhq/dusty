@@ -514,11 +514,15 @@ impl LspSession {
         context: LaunchContext<'_>,
         lane: ExecutionLane<'_>,
     ) -> Result<(), String> {
-        if self.preparation.preflights.len() >= 256
-            || !lane.current(&context.workspace)
-            || !lane.preflight_available()?
-        {
-            return Err("language-server preflight request is stale or queue is full".into());
+        if !lane.current(&context.workspace) {
+            return Err(
+                "The workspace changed before the language server could start. Try again.".into(),
+            );
+        }
+        if self.preparation.preflights.len() >= 256 || !lane.preflight_available()? {
+            return Err(
+                "Too many language servers are waiting to start. Try again in a moment.".into(),
+            );
         }
         let source = Source::capture(value.buffer, &value.document.path, &context)?;
         self.submit_launch(Pending { value, source }, lane)
@@ -528,11 +532,15 @@ impl LspSession {
         pending: Pending<LspLaunchRequest>,
         mut lane: ExecutionLane<'_>,
     ) -> Result<(), String> {
-        if self.preparation.preflights.len() >= 256
-            || !lane.current(&pending.source.workspace)
-            || !lane.preflight_available()?
-        {
-            return Err("language-server preflight request is stale or queue is full".into());
+        if !lane.current(&pending.source.workspace) {
+            return Err(
+                "The workspace changed before the language server could start. Try again.".into(),
+            );
+        }
+        if self.preparation.preflights.len() >= 256 || !lane.preflight_available()? {
+            return Err(
+                "Too many language servers are waiting to start. Try again in a moment.".into(),
+            );
         }
         let request = lane.request(
             pending.value.launch.executable().clone(),
@@ -570,7 +578,10 @@ impl LspSession {
             || !settings.enabled
             || !pending.source.current(&context)
         {
-            return Err("language-server preflight document source changed".into());
+            return Err(format!(
+                "The file or its settings changed before {} could start. Try again.",
+                pending.value.definition.id
+            ));
         }
         workspace
             .authorize_execution(crate::workspace::ExecutionSource::ProjectLocal)
@@ -595,7 +606,10 @@ impl LspSession {
                 .is_none_or(|language| language != document.language_id)
             || !definition.supports_language(&document.language_id)
         {
-            return Err("language-server preflight project source changed".into());
+            return Err(format!(
+                "The project changed before {} could start. Try again.",
+                definition.id
+            ));
         }
         let current = &editor.buffers[buffer];
         document.version = current.text.revision().0;

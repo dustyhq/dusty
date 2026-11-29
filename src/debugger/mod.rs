@@ -914,7 +914,10 @@ fn run_adapter(
                         && !launched =>
                 {
                     if message.get("success").and_then(Value::as_bool) != Some(true) {
-                        events.fail("DAP initialize rejected".into());
+                        events.fail(format!(
+                            "Couldn't start the debug session: {}",
+                            rejection_detail(&message)
+                        ));
                         break;
                     }
                     events.actor.supports_terminate.store(
@@ -961,7 +964,7 @@ fn run_adapter(
                                     request_seq,
                                     request_id,
                                     request: original.clone(),
-                                    message: format!("DAP {command} request rejected: {detail}"),
+                                    message: detail,
                                     command: if matches!(original, Some(DapControl::Pause)) {
                                         "pause".into()
                                     } else {
@@ -1740,9 +1743,9 @@ pub enum DapError {
     ExecutableMissing(String),
     #[error("invalid debug adapter configuration")]
     InvalidConfiguration,
-    #[error("debug adapter queue is full")]
+    #[error("Too many debugger requests are waiting. Try again in a moment.")]
     Full,
-    #[error("debug adapter source or stopped context is stale")]
+    #[error("The paused program or its source changed. Try again when the program is paused.")]
     StaleContext,
     #[error("failed to create debug-adapter thread: {0}")]
     Thread(#[source] std::io::Error),

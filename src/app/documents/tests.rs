@@ -479,7 +479,7 @@ fn forced_save_as_refuses_a_hard_link_to_an_open_buffer() {
     assert!(app.ui.notification_error);
     assert_eq!(
         app.ui.notification.as_deref(),
-        Some("save-as target belongs to another open buffer")
+        Some("That file is already open in another tab. Close it or choose a different name.")
     );
     assert_eq!(fs::read(&open).unwrap(), b"original");
     assert_eq!(fs::read(&alias).unwrap(), b"original");

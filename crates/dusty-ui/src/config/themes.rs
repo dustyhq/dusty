@@ -167,12 +167,15 @@ pub(super) fn discover(request: ThemeRead) {
     if let ThemeReadSource::Saved(source) = &request.source {
         let result = (|| {
             if source.len() > 128 * 1024 {
-                return Err("saved theme exceeds 128 KiB".to_string());
+                return Err("Your saved theme is too large to load. Dusty is using the theme from Settings.".to_string());
             }
             // A bundled theme comes from this build, so a copy saved by an older one, with
             // fields since removed, still restores and picks up the new colours.
-            let mut saved: serde_json::Value =
-                serde_json::from_str(source).map_err(|e| format!("invalid saved theme: {e}"))?;
+            let mut saved: serde_json::Value = serde_json::from_str(source).map_err(|e| {
+                format!(
+                    "Couldn't read your saved theme. Dusty is using the theme from Settings: {e}"
+                )
+            })?;
             let bundled = saved
                 .as_object_mut()
                 .and_then(|object| object.remove("bundled"))
@@ -190,12 +193,17 @@ pub(super) fn discover(request: ThemeRead) {
             let theme: ThemeConfig = match choice {
                 Some(choice) => choice.theme,
                 None => serde_json::from_value(saved)
-                    .map_err(|e| format!("invalid saved theme: {e}"))?,
+                    .map_err(|e| format!("Couldn't read your saved theme. Dusty is using the theme from Settings: {e}"))?,
             };
             if !valid_theme_name(&theme.name) {
-                return Err("invalid saved theme name".into());
+                return Err(
+                    "Couldn't read your saved theme name. Dusty is using the theme from Settings."
+                        .into(),
+                );
             }
-            theme.validate()?;
+            theme.validate().map_err(|error| format!(
+                "Couldn't load your saved theme. Dusty is using the theme from Settings: {error}"
+            ))?;
             Ok(ThemeChoice {
                 path: path.unwrap_or_else(|| format!("<editor-state:theme:{}>", theme.name).into()),
                 theme,

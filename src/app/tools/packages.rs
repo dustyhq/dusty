@@ -145,7 +145,7 @@ impl App {
                                         detail: format!(
                                             "{}{}",
                                             package.version,
-                                            if package.yanked { " · yanked" } else { "" }
+                                            if package.yanked { " · Withdrawn" } else { "" }
                                         ),
                                         source: package.description.clone(),
                                         action: PickerAction::None,

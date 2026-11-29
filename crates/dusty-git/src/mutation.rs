@@ -233,43 +233,43 @@ pub struct GitMutationResult {
 }
 #[derive(Debug, Error, Eq, PartialEq)]
 pub enum GitMutationError {
-    #[error("invalid Git mutation request")]
+    #[error("Couldn't use this Git selection. Refresh the diff and try again.")]
     Invalid,
-    #[error("Git index identity is stale")]
+    #[error("The staged changes changed. Refresh the diff and try again.")]
     StaleIndex,
-    #[error("Git worktree identity is stale")]
+    #[error("The file changed on disk. Refresh the diff and try again.")]
     StaleWorktree,
-    #[error("Git HEAD changed since the plan was captured")]
+    #[error("The checked-out commit changed. Refresh the diff and try again.")]
     StaleHead,
-    #[error("the unsaved document revision changed since the plan was captured")]
+    #[error("Your unsaved edits changed. Refresh the diff and try again.")]
     StaleDocument,
     #[error("the path has unsaved editor changes and cannot be staged from disk")]
     UnsavedDocument,
-    #[error("the selected line range is invalid for the captured hunk")]
+    #[error("Those lines no longer match the diff. Select them again.")]
     InvalidRange,
     #[error("Select the last line's line ending too")]
     NeedsLineEnding,
     #[error("nothing was selected")]
     NothingSelected,
-    #[error("the operation requires a captured hunk selection")]
+    #[error("Select a block of changes first.")]
     MissingSelection,
     #[error("the operation would change nothing")]
     NoChange,
-    #[error("Git repository or root identity is stale")]
+    #[error("The repository changed. Refresh the diff and try again.")]
     StaleRepository,
-    #[error("Git hunk identity is stale")]
+    #[error("That block of changes no longer matches the diff. Refresh the diff and try again.")]
     WrongHunk,
-    #[error("Git mutation path is outside the canonical workspace scope")]
+    #[error("This path is outside the workspace folders.")]
     OutsideScope,
-    #[error("Git mutation path type is unsupported")]
+    #[error("This Git action doesn't work for this kind of file.")]
     UnsupportedPath,
     #[error("{}", MARKED_DIRECTORY_SCOPE)]
     FileDirectoryReplacement,
-    #[error("Git mutation was cancelled")]
+    #[error("Git action canceled.")]
     Cancelled,
-    #[error("Git mutation worker stopped")]
+    #[error("Dusty stopped processing Git actions. Restart Dusty to try again.")]
     Stopped,
-    #[error("Git mutation backend failed")]
+    #[error("Couldn't complete the Git action. Refresh the diff and try again.")]
     Backend,
     #[error("Couldn't unstage the selected files")]
     BulkUnstage,
@@ -277,7 +277,9 @@ pub enum GitMutationError {
     PartialUnstageReplacement,
     #[error("Couldn't save the staged changes for Undo")]
     SaveUnstage,
-    #[error("Git mutation postcondition failed after apply")]
+    #[error(
+        "Couldn't verify the result of the Git action. Refresh and review the changes before trying again."
+    )]
     Postcondition,
 }
 pub(super) enum GitMutationEvent {

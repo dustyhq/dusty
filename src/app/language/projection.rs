@@ -1287,7 +1287,7 @@ impl LspSession {
             .projection
             .completion_owner
             .as_ref()
-            .ok_or("completion documentation is stale")?;
+            .ok_or("The completion list changed. Select a suggestion and try again.")?;
         if self.projection.owner.as_ref() != Some(owner)
             || editor.active_view() != Some(owner.view)
             || !editor
@@ -1299,13 +1299,13 @@ impl LspSession {
                 .get(owner.buffer)
                 .is_some_and(|buffer| buffer.text.source_version() == owner.text)
         {
-            return Err("completion documentation is stale");
+            return Err("The completion list changed. Select a suggestion and try again.");
         }
         let item = self
             .projection
             .completion_items
             .get(selected)
-            .ok_or("selected completion has no documentation")?;
+            .ok_or("No documentation for this suggestion.")?;
         let documentation = match (item.signature(), item.documentation.clone()) {
             (Some(signature), documentation) => LspMarkupContent {
                 kind: LspMarkupKind::Markdown,
@@ -1316,7 +1316,7 @@ impl LspSession {
                 ),
             },
             (None, Some(documentation)) => documentation,
-            (None, None) => return Err("selected completion has no documentation"),
+            (None, None) => return Err("No documentation for this suggestion."),
         };
         let server = self
             .completion_server(selected)

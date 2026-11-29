@@ -165,7 +165,9 @@ impl Default for WorkspaceEdits {
 impl WorkspaceEdits {
     pub(in crate::app) fn check_begin(&self) -> Result<(), String> {
         if self.preparing.is_some() || self.preview.is_some() {
-            return Err("another workspace edit is pending".into());
+            return Err(
+                "Another change is already open for review. Apply or cancel it first.".into(),
+            );
         }
         if self.accepted.len() + self.applying.len() >= 1024 {
             return Err("too many staged workspace resources".into());
@@ -1226,11 +1228,12 @@ impl App {
             self.show_error(error);
             return;
         }
-        let proposal = self
-            .workspace_edits
-            .proposal()
-            .expect("approved preview")
-            .id;
+        let preview = self.workspace_edits.proposal().expect("approved preview");
+        let has_text_edits = preview
+            .files
+            .iter()
+            .any(|file| file.selected && file.edit_count > 0);
+        let proposal = preview.id;
         let accepted = self.workspace_edits.accepted(self.state.publication());
         if accepted.is_ok() {
             self.close_picker();
@@ -1255,7 +1258,16 @@ impl App {
                 return;
             }
         }
-        self.notify_message(self.message("workspace_edit_applied", &[]), false);
+        let notice = match (
+            has_text_edits,
+            self.workspace_edits.resources_pending(proposal),
+        ) {
+            (true, true) => "workspace_edit_applied_with_pending_files",
+            (true, false) => "workspace_edit_applied",
+            (false, true) => "workspace_edit_pending_files",
+            (false, false) => return,
+        };
+        self.notify_message(self.message(notice, &[]), false);
     }
 }
 

@@ -354,17 +354,22 @@ impl Tasks {
         workspace: &Workspace,
         configuration: u64,
     ) -> Result<(), String> {
-        if self.closed
-            || configuration == u64::MAX
-            || self.running.len() >= MAXIMUM_RUNNING
-            || self.keys.contains_key(name)
-                && self.statuses.get(name).is_some_and(|status| {
-                    status == "queued"
-                        || status.starts_with("running:")
-                        || status.starts_with("starting:")
-                })
+        if self.keys.contains_key(name)
+            && self.statuses.get(name).is_some_and(|status| {
+                status == "queued"
+                    || status.starts_with("running:")
+                    || status.starts_with("starting:")
+            })
         {
-            return Err("task reservation is closed, full or already pending".into());
+            return Err(format!("{name} is already running or waiting to start."));
+        }
+        if self.closed || configuration == u64::MAX {
+            return Err(format!(
+                "Couldn't start {name}. Restart Dusty to try again."
+            ));
+        }
+        if self.running.len() >= MAXIMUM_RUNNING {
+            return Err("Too many tasks are running. Try again in a moment.".into());
         }
         let plan = task_plan(name, &config.tasks).ok_or("unknown task or dependency")?;
         self.keys.insert(
@@ -411,12 +416,24 @@ impl Tasks {
             .filter(|key| {
                 key.workspace == workspace.version() && key.configuration == configuration
             })
-            .ok_or("task plan is stale")?;
-        let plan = self.plans.get_mut(requested).ok_or("task plan closed")?;
+            .ok_or_else(|| {
+                format!(
+                    "The workspace or task changed before {requested} could start. Run it again."
+                )
+            })?;
+        let plan = self
+            .plans
+            .get_mut(requested)
+            .ok_or("This task is no longer queued. Run it again.")?;
         if self.closed || plan.awaiting {
-            return Err("task plan is closed or already awaiting a step".into());
+            return Err(
+                "This task can't start another step. Wait for it to finish or run it again.".into(),
+            );
         }
-        let (name, task) = plan.remaining.pop_front().ok_or("task plan exhausted")?;
+        let (name, task) = plan
+            .remaining
+            .pop_front()
+            .ok_or("No more steps are queued for this task.")?;
         plan.awaiting = true;
         let adapter = if name == requested {
             plan.adapter.clone()
@@ -437,7 +454,7 @@ impl Tasks {
             .roots()
             .iter()
             .find(|root| Some(root.id) == workspace.active_root())
-            .ok_or("task has no active root")?;
+            .ok_or("Open a workspace folder before running this task.")?;
         let cwd = task.cwd.clone().map_or_else(
             || root.identity.canonical_path.clone(),
             |p| {
@@ -491,15 +508,19 @@ impl Tasks {
     ) -> Result<(), String> {
         let result = (|| {
             if self.closed
-                || self.preflights.len() >= 256
                 || !lane.current(&step.key.workspace)
                 || !self
                     .keys
                     .get(&step.requested)
                     .is_some_and(|key| Arc::ptr_eq(&key.epoch, &step.key.epoch))
-                || !lane.preflight_available()?
             {
-                return Err("task preflight source is stale or full".into());
+                return Err(format!(
+                    "The workspace or task changed before {} could start. Run it again.",
+                    step.name
+                ));
+            }
+            if self.preflights.len() >= 256 || !lane.preflight_available()? {
+                return Err("Too many tasks are waiting to start. Try again in a moment.".into());
             }
             lane.preflight(step.request.clone())
                 .map_err(|error| error.to_string())
@@ -536,7 +557,10 @@ impl Tasks {
         configuration: u64,
     ) -> Result<Option<DiagnosticProducer>, String> {
         if !self.key_current(&step.requested, &step.key, workspace, configuration) {
-            return Err("task launch is stale".into());
+            return Err(format!(
+                "The workspace or task changed before {} could start. Run it again.",
+                step.name
+            ));
         }
         let name = step.requested.clone();
         let result = ready
@@ -559,15 +583,25 @@ impl Tasks {
     ) -> Result<Option<DiagnosticProducer>, String> {
         if !self.key_current(&step.requested, &step.key, workspace, configuration)
             || result.root_revision != workspace.root_revision()
-            || self.running.len() >= MAXIMUM_RUNNING
         {
-            return Err("task launch source is stale or full".into());
+            return Err(format!(
+                "The workspace or task changed before {} could start. Run it again.",
+                step.name
+            ));
+        }
+        if self.running.len() >= MAXIMUM_RUNNING {
+            return Err("Too many tasks are running. Try again in a moment.".into());
         }
         let root = workspace
             .roots()
             .iter()
             .find(|root| root.identity.canonical_path == result.root)
-            .ok_or("task preflight root is stale")?;
+            .ok_or_else(|| {
+                format!(
+                    "The workspace folder changed before {} could start. Run it again.",
+                    step.name
+                )
+            })?;
         // Reservation lends the actual supervisor before snapshots or request serialization.
         let reservation = self.jobs.reserve().map_err(|e| e.to_string())?;
         let stdin = match &step.adapter {
@@ -1660,23 +1694,28 @@ impl App {
                         if !linter_ran
                             && (!matches!(task.adapter(), AdapterContext::Formatter { .. })
                                 || !succeeded)
+                            && (!succeeded
+                                || self.search.picker_surface() != PickerSurfaceKind::Output
+                                || self.tasks.active_output() != Some(task.name().as_str()))
                         {
+                            let name = task.name().clone();
                             let mut notice = if timed_out {
-                                format!("Task {} timed out", task.name())
+                                format!("Task {name} timed out")
                             } else {
-                                self.message(
-                                    "task_exited",
-                                    &[
-                                        ("name", task.name().clone()),
-                                        (
-                                            "code",
-                                            code.map_or_else(|| "signal".into(), |v| v.to_string()),
-                                        ),
-                                    ],
-                                )
+                                match code {
+                                    Some(0) => self.message("task_finished", &[("name", name)]),
+                                    Some(code) => self.message(
+                                        "task_exited",
+                                        &[("name", name), ("code", code.to_string())],
+                                    ),
+                                    None => self.message("task_interrupted", &[("name", name)]),
+                                }
                             };
                             if let Some(warning) = lint_warning.as_deref() {
-                                notice.push_str(". ");
+                                if !notice.ends_with('.') {
+                                    notice.push('.');
+                                }
+                                notice.push(' ');
                                 notice.push_str(warning);
                             }
                             self.notify_message(notice, !succeeded);

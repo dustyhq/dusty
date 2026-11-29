@@ -23,11 +23,11 @@ pub enum VfsError {
         #[source]
         source: io::Error,
     },
-    #[error("refusing to overwrite externally modified file `{}`; reload or force the write", .0.display())]
+    #[error("`{}` changed on disk. Use :reload! to open that version or :w! to overwrite it.", .0.display())]
     ExternalModification(PathBuf),
     #[error("Replaced {}, but it changed during the write. The newer draft was kept at {}.", path.display(), draft.display())]
     ReplacedWithDraft { path: PathBuf, draft: PathBuf },
-    #[error("Replaced {}, but couldn't sync its folder: {source}", path.display())]
+    #[error("Wrote {}, but couldn't confirm the change was saved to disk: {source}", path.display())]
     PublishedSyncFailed {
         path: PathBuf,
         #[source]
@@ -54,21 +54,21 @@ pub enum VfsError {
         .0.parent().unwrap_or(std::path::Path::new("")).display()
     )]
     DestinationExists(PathBuf),
-    #[error("save-as target belongs to another open buffer")]
+    #[error("That file is already open in another tab. Close it or choose a different name.")]
     OpenBufferDestination,
-    #[error("path is outside the permitted filesystem scope: `{}`", .0.display())]
+    #[error("`{}` is outside the workspace folders. Choose a path inside the workspace.", .0.display())]
     OutsideScope(PathBuf),
-    #[error("invalid recovery journal `{}`: {reason}", path.display())]
+    #[error("Couldn't use the recovery copy at `{}`: {reason}", path.display())]
     Recovery { path: PathBuf, reason: String },
-    #[error("refusing to read `{}` because it exceeds the {maximum_bytes} byte safety limit", path.display())]
+    #[error("`{}` is too large to open. The limit is {maximum_bytes} bytes.", path.display())]
     DocumentTooLarge { path: PathBuf, maximum_bytes: u64 },
-    #[error("resource source is not a regular bounded file: `{}`",.0.display())]
+    #[error("`{}` isn't a regular file Dusty can read. Choose another file.",.0.display())]
     NotRegularFile(PathBuf),
-    #[error("resource changed after preview")]
+    #[error("The file changed after you opened the preview. Open the preview again.")]
     ChangedOnDisk,
     #[error("The source file or folder changed.")]
     ExplorerSourceChanged,
-    #[error("cross-filesystem rename is not supported atomically")]
+    #[error("Dusty can't move files between these drives or file systems.")]
     CrossFilesystem,
     #[error("directory entry limit is outside safe bounds")]
     DirectoryLimit,
@@ -76,8 +76,8 @@ pub enum VfsError {
     ProjectRootMarker,
     #[error("failed to walk directory `{}`: {reason}", path.display())]
     DirectoryWalk { path: PathBuf, reason: String },
-    #[error("filesystem worker queue is full")]
+    #[error("Too many file operations are waiting. Try again in a moment.")]
     QueueFull,
-    #[error("filesystem worker stopped")]
+    #[error("Dusty stopped processing file operations. Restart Dusty to try again.")]
     WorkerStopped,
 }

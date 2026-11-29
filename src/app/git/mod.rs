@@ -3316,9 +3316,7 @@ impl App {
                 self.open_confirmation(
                     PromptKind::GitStageUnsaved,
                     "Stage unsaved changes".into(),
-                    format!(
-                        "{path} has unsaved changes, so the index would record the version on disk rather than the version in the buffer. Save the buffer, then stage the saved revision?"
-                    ),
+                    format!("{path} has unsaved edits. Save the file and stage those edits?"),
                     crate::ui::ConfirmationChoice::No,
                 );
             }
