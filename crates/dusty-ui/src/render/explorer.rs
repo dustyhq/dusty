@@ -26,7 +26,7 @@ pub const EXPLORER_MAXIMUM_VISIBLE_ROWS: usize = 200;
 pub const EXPLORER_MINIMUM_WIDTH: u16 = 12;
 pub const EXPLORER_MAXIMUM_WIDTH: u16 = 60;
 pub const EXPLORER_FOCUS_MARKER: &str = ">";
-pub const EXPLORER_LOADING_LABEL: &str = "loading…";
+pub const EXPLORER_LOADING_LABEL: &str = "Loading…";
 
 /// Width of the persistent explorer dock, leaving a usable editor pane.
 #[must_use]

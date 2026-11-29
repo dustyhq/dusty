@@ -629,7 +629,7 @@ pub(super) fn render_picker(
             count
         }
     } else if picker.loading {
-        format!("loading…  {count}")
+        format!("Loading…  {count}")
     } else {
         count
     };

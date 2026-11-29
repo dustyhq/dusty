@@ -1978,7 +1978,7 @@ impl App {
             path.clone(),
             Some(location),
             label,
-            "loading…".into(),
+            "Loading…".into(),
             self.workspace.version(),
             self.configuration.binding_revision(),
         );

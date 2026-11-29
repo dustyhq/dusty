@@ -239,7 +239,7 @@ impl Search {
             self.preview = Some(PickerPreview {
                 title,
                 body: PickerPreviewBody::Text(PickerTextPreview::new(
-                    vec!["loading…".into()],
+                    vec!["Loading…".into()],
                     0,
                     None,
                     None,
