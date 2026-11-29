@@ -13,6 +13,14 @@ pub mod video;
 pub use detect::detect;
 pub use image::{ImageEvent, ImageInfo, ImageJob};
 
+mod audio;
+
+pub use audio::{
+    AudioError, AudioInfo, AudioOutput, AudioPlayer, CoverArt, PcmCallback, PcmFeed, Sink,
+    WAVEFORM_BUCKETS,
+};
+pub use clock::Clock;
+
 use std::sync::Arc;
 use std::time::Duration;
 
