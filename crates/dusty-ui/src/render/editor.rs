@@ -821,7 +821,7 @@ pub(super) fn render_editor_view(
                 .filter(|hint| hint.position <= global)
             {
                 if rendered_inlays < 32 {
-                    x = grid.put_text_clipped(x, screen_row, &hint.label, hint.style, inlay_right);
+                    x = grid.put_text_clipped(x, screen_row, hint.label, hint.style, inlay_right);
                     rendered_inlays = rendered_inlays.saturating_add(1);
                 }
                 inlay_cursor = inlay_cursor.saturating_add(1);
@@ -1092,7 +1092,7 @@ pub(super) fn render_editor_view(
             .filter(|hint| hint.position <= line_end)
         {
             if hint.position == line_end && rendered_inlays < 32 {
-                x = grid.put_text_clipped(x, screen_row, &hint.label, hint.style, width);
+                x = grid.put_text_clipped(x, screen_row, hint.label, hint.style, width);
                 rendered_inlays = rendered_inlays.saturating_add(1);
             }
             inlay_cursor = inlay_cursor.saturating_add(1);
@@ -1731,7 +1731,7 @@ fn editor_cursor(context: EditorCursorContext<'_>) -> Option<(u16, u16)> {
             .filter(|hint| {
                 !hint.ghost && hint.position >= visible_start && hint.position <= view.cursor
             })
-            .map(|hint| cell_text_width(&hint.label, config.editor.ambiguous_width))
+            .map(|hint| cell_text_width(hint.label, config.editor.ambiguous_width))
             .fold(0usize, usize::saturating_add);
         let visible_column = column
             .checked_sub(snapped_scroll)?

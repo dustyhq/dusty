@@ -110,12 +110,12 @@ impl DiagnosticStore {
             .maximum_total
             .saturating_sub(self.total.saturating_sub(previous));
         diagnostics.truncate(available);
+        self.total = self.total.saturating_sub(previous) + diagnostics.len();
         if diagnostics.is_empty() {
             self.sets.remove(&key);
         } else {
             self.sets.insert(key, diagnostics);
         }
-        self.total = self.sets.values().map(Vec::len).sum();
         Ok(())
     }
 
@@ -179,6 +179,33 @@ impl DiagnosticStore {
         self.total == 0
     }
 
+    /// Rows for just one producer and document, in Problems order.
+    #[must_use]
+    pub fn problems_for(&self, owner: &DiagnosticOwner, uri: &str) -> Vec<ProblemRow> {
+        let mut rows: Vec<_> = self
+            .sets
+            .get(&(owner.clone(), uri.to_owned()))
+            .into_iter()
+            .flatten()
+            .map(|diagnostic| Self::row(owner, diagnostic))
+            .collect();
+        rows.sort_by_key(|row| (row.range.start, row.severity));
+        rows
+    }
+
+    fn row(owner: &DiagnosticOwner, diagnostic: &Diagnostic) -> ProblemRow {
+        ProblemRow {
+            owner: owner.clone(),
+            uri: diagnostic.uri.clone(),
+            range: diagnostic.range,
+            severity: diagnostic.severity,
+            source: diagnostic.source.clone(),
+            code: diagnostic.code.clone(),
+            message: diagnostic.message.clone(),
+            data: diagnostic.data.clone(),
+        }
+    }
+
     #[must_use]
     pub fn problems(
         &self,
@@ -195,16 +222,7 @@ impl DiagnosticStore {
                         severity.is_none_or(|value| value == diagnostic.severity)
                             && source.is_none_or(|value| value == diagnostic.source)
                     })
-                    .map(|diagnostic| ProblemRow {
-                        owner: owner.clone(),
-                        uri: diagnostic.uri.clone(),
-                        range: diagnostic.range,
-                        severity: diagnostic.severity,
-                        source: diagnostic.source.clone(),
-                        code: diagnostic.code.clone(),
-                        message: diagnostic.message.clone(),
-                        data: diagnostic.data.clone(),
-                    })
+                    .map(|diagnostic| Self::row(owner, diagnostic))
             })
             .collect::<Vec<_>>();
         rows.sort_by(|left, right| {

@@ -47,6 +47,9 @@ impl DiagnosticDocument {
             text: buffer.text.source_version(),
         })
     }
+    pub(super) fn matches_buffer(&self, id: BufferId) -> bool {
+        self.id == id
+    }
     pub(in crate::app) fn current(&self, editor: &EditorState) -> bool {
         self.editor.same_editor(&editor.window_version())
             && editor.window_version().revision().is_some()
@@ -135,6 +138,8 @@ pub(super) struct Diagnostics {
     counts: BTreeMap<PathBuf, ContentTabDiagnostic>,
     expanded: Option<(DiagnosticKey, Vec<DiagnosticSeverity>)>,
     dirty: bool,
+    batch_publications: bool,
+    rebuild_pending: bool,
 }
 impl Diagnostics {
     pub(in crate::app) fn new(total: usize, per_uri: usize) -> Self {
@@ -146,6 +151,8 @@ impl Diagnostics {
             counts: BTreeMap::new(),
             expanded: None,
             dirty: true,
+            batch_publications: false,
+            rebuild_pending: false,
         }
     }
     /// Explicit producer activation, not a late result's implicit name lookup.
@@ -167,9 +174,22 @@ impl Diagnostics {
         editor: &EditorState,
     ) -> Result<(), String> {
         if self.publish_inner(batch, editor)? {
-            self.changed();
+            if self.batch_publications {
+                self.rebuild_pending = true;
+            } else {
+                self.changed();
+            }
         }
         Ok(())
+    }
+    pub(super) fn begin_publications(&mut self) {
+        self.batch_publications = true;
+    }
+    pub(super) fn finish_publications(&mut self) -> bool {
+        if std::mem::take(&mut self.rebuild_pending) {
+            self.changed();
+        }
+        std::mem::take(&mut self.batch_publications)
     }
     pub(in crate::app) fn replace_source(
         &mut self,
@@ -237,10 +257,7 @@ impl Diagnostics {
             .and_then(|document| editor.buffers.get(document.id))
             .map(|buffer| buffer.text.revision());
         let set = (batch.producer.owner().clone(), batch.uri.clone());
-        let previous = self
-            .rows
-            .iter()
-            .filter(|row| row.problem.owner == set.0 && row.problem.uri == set.1);
+        let previous = self.store.problems_for(&set.0, &set.1);
         self.store
             .replace(
                 batch.producer.owner().clone(),
@@ -250,12 +267,7 @@ impl Diagnostics {
                 batch.items,
             )
             .map_err(|e| e.to_string())?;
-        let retained = self
-            .store
-            .problems(None, None)
-            .into_iter()
-            .filter(|row| row.owner == set.0 && row.uri == set.1)
-            .collect::<Vec<_>>();
+        let retained = self.store.problems_for(&set.0, &set.1);
         let unchanged = self.batches.get(&set).is_some_and(|old| {
             old.validity == batch.validity
                 && match (&old.document, &batch.document) {
@@ -268,15 +280,7 @@ impl Diagnostics {
                     }
                     _ => false,
                 }
-        }) && previous.clone().count() == retained.len()
-            && previous.zip(&retained).all(|(row, item)| {
-                row.problem.range == item.range
-                    && row.problem.severity == item.severity
-                    && row.problem.source == item.source
-                    && row.problem.code == item.code
-                    && row.problem.message == item.message
-                    && row.problem.data == item.data
-            });
+        }) && previous == retained;
         if unchanged {
             if let Some(old) = self.batches.get_mut(&set) {
                 old.revision = revision;
@@ -606,6 +610,9 @@ pub(super) mod problems;
 
 impl App {
     pub(in crate::app) fn sync_ui_diagnostics(&mut self) {
+        if self.diagnostics.batch_publications {
+            return;
+        }
         if let Some(candidate) = self.diagnostics.projection(&self.state) {
             self.ui.diagnostics = candidate;
             self.window_session.diagnostics_changed();

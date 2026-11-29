@@ -25,6 +25,7 @@ use std::collections::VecDeque;
 use std::time::Duration;
 use std::time::Instant;
 
+const COMPLETION_DEBOUNCE: Duration = Duration::from_millis(120);
 const INLAY_DEBOUNCE: Duration = Duration::from_millis(120);
 const INLAY_EMPTY_RETRY: Duration = Duration::from_millis(500);
 const INLAY_RETRY_LIMIT: u8 = 5;
@@ -57,6 +58,9 @@ pub(in crate::app) struct Projection {
     /// Everything the servers offered; `completion_items` is the part matching what was typed.
     completion_all: Vec<(String, LspCompletionItem)>,
     completion_incomplete: bool,
+    completion_stale_edits: bool,
+    completion_due: Option<(Instant, ByteOffset)>,
+    completion_engaged: bool,
     /// Where the word being completed starts.
     completion_start: Option<ByteOffset>,
     /// Opened by typing, so an empty answer or a failure stays quiet.
@@ -70,6 +74,7 @@ pub(in crate::app) struct Projection {
     selection_ranges: Vec<ByteRange>,
     selection_cursor: Option<ByteOffset>,
     selection_request: Option<(u64, ByteOffset, bool)>,
+    semantic_due: Option<Instant>,
     semantic: HashMap<(String, String), (Option<String>, Vec<u32>)>,
     pull_ids: HashMap<(String, String), String>,
     logs: VecDeque<String>,
@@ -145,41 +150,33 @@ impl LspSession {
                     && owner.buffer == current.buffer
                     && owner.view == current.view
                     && owner.uri == current.uri
-                    && owner.text.same_instance(&current.text)
             }
             _ => false,
         };
-        let retain_completion = typing
-            && !self.projection.completion_all.iter().any(|(_, item)| {
-                item.text_edit.is_some()
-                    || !item.additional_edits.is_empty()
-                    || item.resolve_item.is_some()
-            });
-        if retain_completion {
+        if typing {
+            let pending = self.cancel_completion_requests();
+            self.projection.completion_due = None;
             if let (Some((_, owner)), Some(current)) =
                 (&mut self.projection.completion_owner, &current)
             {
                 *owner = current.clone();
+                self.projection.completion_stale_edits = true;
             }
+            self.projection.completion_incomplete = self.projection.completion_incomplete
+                || pending
+                || self.projection.completion_all.iter().any(|(_, item)| {
+                    item.text_edit.is_some()
+                        || !item.additional_edits.is_empty()
+                        || item.resolve_item.is_some()
+                });
         } else if !self.local_completion_current(editor) {
-            let start = self.projection.completion_start;
-            let automatic = self.projection.completion_automatic;
             self.clear_completion();
-            if typing {
-                self.projection.completion_start = start;
-                self.projection.completion_automatic = automatic;
-            }
-            if !typing {
-                self.projection.breadcrumbs_asked = None;
-                self.projection.breadcrumbs_seen = None;
-                self.projection.breadcrumbs_owner = None;
-                self.projection.breadcrumb_retries = 0;
-            }
+            self.projection.breadcrumbs_asked = None;
+            self.projection.breadcrumbs_seen = None;
+            self.projection.breadcrumbs_owner = None;
+            self.projection.breadcrumb_retries = 0;
         }
         self.clear_projection_rows();
-        if typing && !retain_completion {
-            self.projection.completion_incomplete = true;
-        }
         self.projection.owner = current;
         if typing {
             ProjectionChange::Typed
@@ -212,6 +209,7 @@ impl LspSession {
         self.projection.request_cursors.clear();
         self.projection.inlay_request = None;
         self.projection.inlay_retries = 0;
+        self.projection.semantic_due = None;
     }
     pub(in crate::app) fn next_request_id(&mut self) -> Option<u64> {
         let next = self
@@ -1005,6 +1003,8 @@ impl LspSession {
         self.projection.completion_servers.clear();
         self.projection.completion_all.clear();
         self.projection.completion_incomplete = false;
+        self.projection.completion_stale_edits = false;
+        self.projection.completion_engaged = false;
         self.projection.completion_selected = 0;
         self.projection.completion_scroll = 0;
         self.projection.completion_narrowed = None;
@@ -1033,6 +1033,9 @@ impl LspSession {
             return None;
         }
         let item = self.completion_items().get(selected)?;
+        if !self.completion_item_can_apply(item) {
+            return None;
+        }
         let view = editor.views.get(editor.active_view()?)?;
         let text = &editor.buffers.get(view.buffer)?.text;
         let (start, insertion) = if let Some(edit) = &item.text_edit {
@@ -1090,6 +1093,33 @@ impl LspSession {
     pub(in crate::app) fn begin_completion(&mut self, start: Option<ByteOffset>, automatic: bool) {
         self.projection.completion_start = start;
         self.projection.completion_automatic = automatic;
+        self.projection.completion_due = None;
+        self.projection.completion_engaged = false;
+    }
+    pub(in crate::app) fn schedule_completion(&mut self, now: Instant, cursor: ByteOffset) {
+        self.projection.completion_due = Some((now + COMPLETION_DEBOUNCE, cursor));
+    }
+    pub(in crate::app) fn completion_ready(&mut self, now: Instant, cursor: ByteOffset) -> bool {
+        let Some((deadline, at)) = self.projection.completion_due else {
+            return false;
+        };
+        if cursor == at && now < deadline {
+            return false;
+        }
+        self.projection.completion_due = None;
+        cursor == at
+    }
+    pub(in crate::app) fn completion_engaged(&self) -> bool {
+        !self.completion_automatic() || self.projection.completion_engaged
+    }
+    pub(in crate::app) fn completion_edits_stale(&self) -> bool {
+        self.projection.completion_stale_edits
+    }
+    pub(in crate::app) fn completion_item_can_apply(&self, item: &LspCompletionItem) -> bool {
+        !self.completion_edits_stale()
+            || (item.text_edit.is_none()
+                && item.additional_edits.is_empty()
+                && item.resolve_item.is_none())
     }
     pub(in crate::app) fn completion_start(&self) -> Option<ByteOffset> {
         self.projection.completion_start
@@ -1160,9 +1190,11 @@ impl LspSession {
                 .cloned()
                 .zip(self.projection.completion_items.get(index).cloned())
         };
-        let kept = (selected > 0 || self.projection.resolve.is_some())
-            .then(|| identity(selected))
-            .flatten();
+        let kept = (self.projection.completion_engaged
+            || selected > 0
+            || self.projection.resolve.is_some())
+        .then(|| identity(selected))
+        .flatten();
         let resolving = self
             .projection
             .resolve
@@ -1199,7 +1231,9 @@ impl LspSession {
                 self.projection.resolve = None;
             }
         }
-        self.projection.completion_selected = kept.as_ref().and_then(position).unwrap_or(0);
+        let selected = kept.as_ref().and_then(position);
+        self.projection.completion_engaged &= selected.is_some();
+        self.projection.completion_selected = selected.unwrap_or(0);
         self.projection.completion_servers = servers;
         self.projection.completion_items = items;
         self.projection.completion_scroll = self
@@ -1216,6 +1250,26 @@ impl LspSession {
     }
     pub(in crate::app) fn cancel_completion(&mut self) {
         self.clear_completion();
+    }
+    fn cancel_completion_requests(&mut self) -> bool {
+        let mut pending = false;
+        self.projection.requests.retain(|id, (_, servers, method)| {
+            if matches!(
+                method.as_str(),
+                "textDocument/completion" | "completionItem/resolve"
+            ) {
+                pending |= method == "textDocument/completion";
+                for server in servers {
+                    let _ = self.service.cancel(server, *id);
+                }
+                self.projection.request_cursors.remove(id);
+                false
+            } else {
+                true
+            }
+        });
+        self.projection.resolve = None;
+        pending
     }
     pub(in crate::app) fn clear_completion(&mut self) {
         let pending_completion =
@@ -1261,6 +1315,9 @@ impl LspSession {
         self.projection.completion_incomplete = false;
         self.projection.completion_start = None;
         self.projection.completion_automatic = false;
+        self.projection.completion_stale_edits = false;
+        self.projection.completion_due = None;
+        self.projection.completion_engaged = false;
         self.projection.completion_narrowed = None;
         self.projection.completion_owner = None;
         self.projection.resolve = None;
@@ -1276,6 +1333,7 @@ impl LspSession {
         if count == 0 {
             return None;
         }
+        self.projection.completion_engaged = true;
         let selected = &mut self.projection.completion_selected;
         *selected = if direction < 0 {
             selected.checked_sub(1).unwrap_or(count - 1)
@@ -1510,6 +1568,23 @@ impl LspSession {
         self.projection
             .pull_ids
             .insert((server.into(), uri.into()), id);
+    }
+    pub(super) fn schedule_semantic_refresh(&mut self, now: Instant) {
+        if let Some(owner) = &self.projection.owner
+            && self
+                .projection
+                .semantic
+                .contains_key(&(owner.server.clone(), owner.uri.clone()))
+        {
+            self.projection.semantic_due = Some(now + INLAY_DEBOUNCE);
+        }
+    }
+    pub(super) fn semantic_refresh_ready(&mut self, now: Instant) -> bool {
+        if self.projection.semantic_due.is_some_and(|due| now >= due) {
+            self.projection.semantic_due = None;
+            return true;
+        }
+        false
     }
     pub(in crate::app) fn record_semantic(
         &mut self,
@@ -2328,7 +2403,8 @@ mod tests {
             owner.refresh_projection(&editor, Some((buffer, &document))),
             crate::app::language::projection::ProjectionChange::Typed
         );
-        assert!(owner.completion_items().is_empty());
+        let item = &owner.completion_items()[0];
+        assert!(!owner.completion_item_can_apply(item));
         assert!(
             owner.completion_incomplete(),
             "edited ranges require a fresh request"

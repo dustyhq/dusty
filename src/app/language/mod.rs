@@ -1046,7 +1046,11 @@ impl App {
                 .language
                 .completion_items()
                 .get(selected)
-                .is_some_and(|item| !item.resolved && item.resolve_item.is_some())
+                .is_some_and(|item| {
+                    self.language.completion_item_can_apply(item)
+                        && !item.resolved
+                        && item.resolve_item.is_some()
+                })
                 && self
                     .language
                     .completion_server(selected)
@@ -1093,6 +1097,9 @@ impl App {
         let Some(item) = self.language.completion_items().get(selected).cloned() else {
             return;
         };
+        if !self.language.completion_item_can_apply(&item) {
+            return;
+        }
         let Some(buffer_id) = self.state.active_buffer_id() else {
             return;
         };
@@ -1465,7 +1472,7 @@ pub(in crate::app) enum NavigationRead {
     Recovered(crate::app::documents::recovery::RecoveryRead),
 }
 impl App {
-    fn clear_lsp_ui_rows(&mut self) {
+    fn clear_lsp_transient_rows(&mut self) {
         if self.language.completion_current(&self.state) {
             self.project_lsp_completion();
         } else {
@@ -1485,7 +1492,6 @@ impl App {
         }
         self.ui.set(Vec::new(), |ui| &mut ui.lsp_semantic_spans);
         self.ui.set(Vec::new(), |ui| &mut ui.lsp_highlight_spans);
-        self.ui.set(Vec::new(), |ui| &mut ui.lsp_inlay_hints);
         self.ui.set(Vec::new(), |ui| &mut ui.lsp_folds);
     }
 }
@@ -1493,7 +1499,8 @@ impl App {
 impl App {
     pub(in crate::app) fn clear_lsp_ui_projection(&mut self) {
         self.language.clear_projection(&self.state);
-        self.clear_lsp_ui_rows();
+        self.clear_lsp_transient_rows();
+        self.clear_lsp_inlay_hints();
     }
 }
 
@@ -1510,15 +1517,12 @@ impl App {
             // Typing keeps the server's colours, moved along with the edit, until it sends new
             // ones; dropping them flashes the text back to tree-sitter's.
             let semantic = std::mem::take(&mut self.ui.lsp_semantic_spans);
-            let hints = std::mem::take(&mut self.ui.lsp_inlay_hints);
-            self.clear_lsp_ui_rows();
+            self.clear_lsp_transient_rows();
             if change == ProjectionChange::Typed {
                 self.ui.lsp_semantic_spans = semantic;
+                self.language
+                    .schedule_semantic_refresh(self.clock.monotonic());
             }
-            // Each buffer keeps its hints, moved along with edits, as in Neovim: switching back
-            // to a file or typing shows them at once while fresh ones load.
-            self.ui.lsp_inlay_hints = hints;
-            self.project_language_marks();
             if !self.language.completion_items().is_empty() {
                 self.project_lsp_completion();
             }
@@ -1562,22 +1566,22 @@ impl App {
             Instant::now(),
         );
         if !self.configuration.settings().lsp.inlay_hints {
-            self.ui.lsp_inlay_hints.clear();
+            self.clear_lsp_inlay_hints();
         }
     }
 }
 
 impl App {
     pub(in crate::app) fn process_lsp_inlay_refresh(&mut self) {
+        if !self.configuration.settings().lsp.inlay_hints {
+            self.clear_lsp_inlay_hints();
+        }
         self.project_language_marks();
         if self
             .language
             .inlay_ready(&self.configuration.settings().lsp, Instant::now())
         {
             self.request_lsp_inlay_hints();
-        }
-        if !self.configuration.settings().lsp.inlay_hints {
-            self.ui.lsp_inlay_hints.clear();
         }
     }
 }
@@ -1947,8 +1951,25 @@ impl App {
         for error in self.language.flush_edit_replies() {
             self.show_error(error);
         }
-        while let Some(owned) = self.language.poll_event() {
+        // Give the terminal a chance to handle input between bursts. Keep command order,
+        // but only rebuild Problems once for consecutive diagnostic publications.
+        let started = Instant::now();
+        for _ in 0..32 {
+            let Some(owned) = self.language.poll_event() else {
+                break;
+            };
+            if matches!(owned.event, LspEvent::Diagnostics { .. }) {
+                self.diagnostics.begin_publications();
+            } else if self.diagnostics.finish_publications() {
+                self.sync_ui_diagnostics();
+            }
             self.route_lsp_event(owned);
+            if started.elapsed() >= Duration::from_millis(4) {
+                break;
+            }
+        }
+        if self.diagnostics.finish_publications() {
+            self.sync_ui_diagnostics();
         }
         if let Some(id) = self.lsp_edit_progress
             && !self.language.request_pending(id)
@@ -2211,7 +2232,7 @@ impl App {
                 let _ = self.language.stop(&server);
                 self.language.forget_synced(&server);
                 self.clear_lsp_progress(&server);
-                self.ui.lsp_colors.retain(|span| span.server != server);
+                self.remove_lsp_colors(&server);
                 let server_label = self.lsp_server_label(&server);
                 self.notify_message(
                     self.message("lsp_stopped", &[("server", server_label)]),
@@ -2236,7 +2257,7 @@ impl App {
                 let _ = self.language.stop(&server);
                 self.language.forget_synced(&server);
                 self.clear_lsp_progress(&server);
-                self.ui.lsp_colors.retain(|span| span.server != server);
+                self.remove_lsp_colors(&server);
                 let server_label = self.lsp_server_label(&server);
                 self.language.failed(server_label.clone(), message.clone());
                 self.append_lsp_log(format!("{server_label}: {message}"));
@@ -2418,20 +2439,30 @@ impl App {
                 rgb: color.rgb,
             })
         });
-        let mut next = self
+        self.ui
+            .lsp_colors
+            .retain(|span| span.server != server || span.buffer != buffer_id);
+        self.ui.lsp_colors.extend(spans);
+        self.ui
+            .lsp_colors
+            .sort_unstable_by_key(|span| (span.buffer, span.range.start, span.range.end));
+        self.language_marks_changed(buffer_id);
+    }
+
+    fn remove_lsp_colors(&mut self, server: &str) {
+        let buffers: std::collections::BTreeSet<_> = self
             .ui
             .lsp_colors
             .iter()
-            .filter(|span| {
-                (span.server != server || span.buffer != buffer_id)
-                    && self.state.buffers.get(span.buffer).is_some()
-            })
-            .cloned()
-            .chain(spans)
-            .collect::<Vec<_>>();
-        next.sort_unstable_by_key(|span| (span.buffer, span.range.start, span.range.end));
-        self.ui.set(next, |ui| &mut ui.lsp_colors);
-        self.project_language_marks();
+            .filter(|span| span.server == server)
+            .map(|span| span.buffer)
+            .collect();
+        if !buffers.is_empty() {
+            self.ui.lsp_colors.retain(|span| span.server != server);
+            for buffer in buffers {
+                self.language_marks_changed(buffer);
+            }
+        }
     }
 }
 
@@ -2459,6 +2490,11 @@ impl App {
             self.open_workspace_symbols_prompt();
             return;
         }
+        let background = matches!(
+            feature,
+            LspFeature::SemanticTokensFull | LspFeature::SemanticTokensDelta { .. }
+        ) || (matches!(feature, LspFeature::Completion)
+            && self.language.completion_automatic());
         let Some(view_id) = self.state.active_view() else {
             return;
         };
@@ -2487,12 +2523,7 @@ impl App {
             self.language.supporting_server(buffer, &document, &feature)
         };
         // Someone is waiting on these, unlike a save's format or what the editor asks by itself.
-        let asked = !self.format_on_save.contains_key(&buffer)
-            && !matches!(
-                feature,
-                LspFeature::SemanticTokensFull | LspFeature::SemanticTokensDelta { .. }
-            )
-            && !(matches!(feature, LspFeature::Completion) && self.language.completion_automatic());
+        let asked = !self.format_on_save.contains_key(&buffer) && !background;
         if asked {
             self.clear_lsp_loading();
             self.lsp_waiting = None;
@@ -2874,13 +2905,13 @@ impl App {
                     hover.sections,
                 );
             }
-            LspFeatureResult::Signature(content) => {
+            LspFeatureResult::Signature(sections) => {
                 self.present_documentation_popup(
                     DocumentationPopupKind::Signature,
                     self.message("lsp_signature_title", &[("server", server_label.clone())]),
                     server.into(),
                     None,
-                    vec![content],
+                    sections,
                 );
             }
             LspFeatureResult::Completion { items, incomplete } => {
@@ -3155,7 +3186,7 @@ impl App {
                         .lsp_inlay_hints
                         .retain(|hint| hint.buffer != buffer_id);
                     self.ui.lsp_inlay_hints.extend(hints);
-                    self.project_language_marks();
+                    self.language_marks_changed(buffer_id);
                 }
             }
             LspFeatureResult::CodeLens(items) => {
@@ -3619,10 +3650,17 @@ impl App {
                 .collect::<Vec<_>>();
             self.detach_lsp_documents(buffer, stale);
             // Focusing a panel or terminal leaves the files beside it showing their hints.
-            let mut hints = std::mem::take(&mut self.ui.lsp_inlay_hints);
-            hints.retain(|hint| hint.buffer != buffer);
-            self.clear_lsp_ui_projection();
-            self.ui.lsp_inlay_hints = hints;
+            if self
+                .ui
+                .lsp_inlay_hints
+                .iter()
+                .any(|hint| hint.buffer == buffer)
+            {
+                self.ui.lsp_inlay_hints.retain(|hint| hint.buffer != buffer);
+                self.language_marks_changed(buffer);
+            }
+            self.language.clear_projection(&self.state);
+            self.clear_lsp_transient_rows();
             self.language.clear_active();
 
             self.language.reset_autostart();
@@ -3721,29 +3759,26 @@ impl App {
             .is_some_and(|active| sessions.contains(active));
         let trigger =
             typed.is_some_and(|typed| self.language.is_completion_trigger(&sessions, typed));
-        if completion_open {
-            if changed && trigger && active_attached {
+        if changed && active_attached && !self.ui.large_file_buffers.contains(&buffer) {
+            let auto = self.configuration.settings().lsp.auto_completion;
+            if ((auto && !completion_open) || (trigger && completion_open))
+                && self.lsp_completion_should_open(typed, trigger)
+            {
                 self.mark_lsp_completion_start(true);
-                self.request_lsp(LspFeature::Completion);
-            } else if changed && self.language.completion_incomplete() && active_attached {
-                self.request_lsp(LspFeature::Completion);
+                self.defer_lsp_completion();
+            } else if completion_open && self.language.completion_incomplete() {
+                self.defer_lsp_completion();
             }
+        }
+        if completion_open {
             self.narrow_lsp_completion();
-        } else if changed
-            && self.configuration.settings().lsp.auto_completion
-            && !sessions.is_empty()
-            && !self.ui.large_file_buffers.contains(&buffer)
-            && self.lsp_completion_should_open(typed, trigger)
-        {
-            self.mark_lsp_completion_start(true);
-            self.request_lsp(LspFeature::Completion);
         }
     }
 }
 
 impl App {
     /// Whether a typed character opens the menu: a server's trigger character, or a letter that
-    /// starts or continues a word. Numbers don't, and a request already out will show its answer.
+    /// starts or continues a word, but not one that starts with a number.
     fn lsp_completion_should_open(&self, typed: Option<char>, trigger: bool) -> bool {
         if !self.lsp_completion_in_insert() {
             return false;
@@ -3752,7 +3787,6 @@ impl App {
             return true;
         }
         typed.is_some_and(completion_word_char)
-            && !self.language.request_pending(self.language.request_id())
             && self
                 .lsp_word_before_cursor()
                 .and_then(|word| word.chars().next())
@@ -3796,6 +3830,41 @@ impl App {
 }
 
 impl App {
+    fn defer_lsp_completion(&mut self) {
+        if let Some(view) = self.state.active_view() {
+            self.language
+                .schedule_completion(self.clock.monotonic(), self.state.views[view].cursor);
+        }
+    }
+
+    pub(super) fn process_lsp_semantic_refresh(&mut self) {
+        if self.language.semantic_refresh_ready(self.clock.monotonic())
+            && self
+                .state
+                .active_buffer_id()
+                .is_some_and(|id| !self.ui.large_file_buffers.contains(&id))
+        {
+            self.request_lsp(LspFeature::SemanticTokensFull);
+        }
+    }
+
+    pub(super) fn process_lsp_completion(&mut self) {
+        let Some(view) = self
+            .state
+            .active_view()
+            .and_then(|view| self.state.views.get(view))
+        else {
+            return;
+        };
+        if self
+            .language
+            .completion_ready(self.clock.monotonic(), view.cursor)
+            && (!self.language.completion_automatic() || self.lsp_completion_in_insert())
+        {
+            self.request_lsp(LspFeature::Completion);
+        }
+    }
+
     /// Notes where this completion starts, which later typing is measured from.
     pub(in crate::app) fn mark_lsp_completion_start(&mut self, automatic: bool) {
         let start = self.lsp_word_start();
@@ -3851,6 +3920,9 @@ impl App {
         let matches = self.language.score_completions(|server, item| {
             // A server's range says where its item begins; other items start at the word.
             let edit_start = item.text_edit.as_ref().and_then(|edit| {
+                if self.language.completion_edits_stale() {
+                    return None;
+                }
                 let encoding = encodings.get(server).copied()?;
                 codec
                     .lsp_to_byte(edit.range.start.line, edit.range.start.character, encoding)
@@ -4349,7 +4421,6 @@ impl App {
 impl App {
     pub(in crate::app) fn select_lsp_session(&mut self, key: &str) {
         if self.language.select(key) {
-            self.ui.lsp_inlay_hints.clear();
             self.schedule_lsp_inlay_refresh(true);
         }
     }

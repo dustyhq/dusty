@@ -30,20 +30,20 @@ use crate::render::editor::LINE_NUMBER_SEPARATOR;
 
 use crate::render::UiState;
 
-#[derive(Clone)]
-pub(super) struct InlayText {
+#[derive(Clone, Copy)]
+pub(super) struct InlayText<'a> {
     pub(super) position: ByteOffset,
-    pub(super) label: String,
+    pub(super) label: &'a str,
     pub(super) style: crate::Style,
     pub(super) ghost: bool,
 }
 
 /// Hints inside a source grapheme are drawn immediately after it. Scan each hinted line once.
-pub(super) fn projected_inlay_hints(
-    state: &EditorState,
+pub(super) fn projected_inlay_hints<'a>(
+    state: &'a EditorState,
     view: crate::editor::ViewId,
-    ui: &UiState,
-) -> Vec<InlayText> {
+    ui: &'a UiState,
+) -> Vec<InlayText<'a>> {
     let buffer = state.views[view].buffer;
     let text = &state.buffers[buffer].text;
     let mut hints = ui
@@ -54,7 +54,7 @@ pub(super) fn projected_inlay_hints(
         .take(10_000)
         .map(|hint| InlayText {
             position: hint.position,
-            label: hint.label.clone(),
+            label: &hint.label,
             style: crate::Style::Muted,
             ghost: false,
         })
@@ -65,7 +65,7 @@ pub(super) fn projected_inlay_hints(
         {
             hints.push(InlayText {
                 position: range.start,
-                label: text.text.text.clone(),
+                label: &text.text.text,
                 style: crate::render::decorations::style(&text.text.style),
                 ghost: false,
             });
@@ -74,7 +74,7 @@ pub(super) fn projected_inlay_hints(
     if let Some(ghost) = crate::render::decorations::ghost(state, view, ui) {
         hints.push(InlayText {
             position: ghost.position,
-            label: ghost.label.lines().next().unwrap_or_default().into(),
+            label: ghost.label.lines().next().unwrap_or_default(),
             style: crate::Style::Muted,
             ghost: true,
         });
@@ -103,7 +103,7 @@ pub(super) fn projected_inlay_hints(
             while boundaries.peek().is_some_and(|at| *at < relative) {
                 boundaries.next();
             }
-            let mut hint = hint.clone();
+            let mut hint = *hint;
             hint.position =
                 ByteOffset(start.get() + boundaries.peek().copied().unwrap_or(source.len()));
             projected.push(hint);
@@ -230,8 +230,8 @@ impl<'a> VisualRowModel<'a> {
                     continue;
                 }
                 *count = count.saturating_add(1);
-                labels.entry(position).or_default().push(&hint.label);
-                let width = cell_text_width(&hint.label, config.editor.ambiguous_width);
+                labels.entry(position).or_default().push(hint.label);
+                let width = cell_text_width(hint.label, config.editor.ambiguous_width);
                 inlay_widths
                     .entry(position)
                     .and_modify(|current| *current = current.saturating_add(width))
@@ -302,7 +302,7 @@ impl<'a> VisualRowModel<'a> {
             let before = hints
                 .iter()
                 .filter(|hint| hint.position == ghost.position && !hint.ghost)
-                .map(|hint| cell_text_width(&hint.label, config.editor.ambiguous_width))
+                .map(|hint| cell_text_width(hint.label, config.editor.ambiguous_width))
                 .sum::<usize>();
             (
                 ghost.position,

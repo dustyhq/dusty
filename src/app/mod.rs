@@ -435,6 +435,8 @@ pub fn run_interactive(
         application.process_search_preview();
         application.process_persistence_events();
         application.sync_lsp_document();
+        application.process_lsp_completion();
+        application.process_lsp_semantic_refresh();
         application.process_lsp_inlay_refresh();
         application.process_lsp_breadcrumbs();
         application.sync_lsp_status_ui();

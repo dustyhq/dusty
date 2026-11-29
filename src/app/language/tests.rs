@@ -118,6 +118,33 @@ fn start_source_completions(app: &mut App) -> (crate::editor::BufferId, crate::e
 }
 
 #[test]
+fn passive_completion_leaves_enter_and_tab_to_the_editor() {
+    for (key, expected) in [("enter", "pr\n"), ("tab", "pr\t")] {
+        let (_dirs, mut app) = app();
+        let (buffer, _) = start_source_completions(&mut app);
+        assert!(app.ui.language_completion.is_some());
+        app.handle_configured_key(key.parse().unwrap());
+        assert_eq!(app.state.buffers[buffer].text.to_string(), expected);
+        assert!(app.ui.language_completion.is_none());
+    }
+
+    let (_dirs, mut app) = app();
+    let (buffer, _) = start_source_completions(&mut app);
+    app.handle_configured_key("down".parse().unwrap());
+    app.handle_configured_key("enter".parse().unwrap());
+    assert_eq!(app.state.buffers[buffer].text.to_string(), "printf");
+}
+
+fn use_completion_test_clock(app: &mut App) -> std::sync::Arc<crate::clock::ManualClock> {
+    let clock = std::sync::Arc::new(crate::clock::ManualClock::new(
+        std::time::UNIX_EPOCH,
+        Instant::now(),
+    ));
+    app.clock = clock.clone();
+    clock
+}
+
+#[test]
 fn completion_sources_merge_sort_filter_and_share_menu_and_inline_selection() {
     let (_dirs, mut app) = app();
     start_source_completions(&mut app);
@@ -505,10 +532,12 @@ fn lsp_documentation_popup_preserves_multiline_kind_and_cancels_without_notifica
         2,
         "textDocument/signatureHelp",
         "file:///tmp/test.rs",
-        crate::language::lsp::LspFeatureResult::Signature(crate::language::lsp::LspMarkupContent {
-            kind: crate::language::lsp::LspMarkupKind::PlainText,
-            value: "fn demo(\n  value: usize\n)".into(),
-        }),
+        crate::language::lsp::LspFeatureResult::Signature(vec![
+            crate::language::lsp::LspMarkupContent {
+                kind: crate::language::lsp::LspMarkupKind::PlainText,
+                value: "fn demo(\n  value: usize\n)".into(),
+            },
+        ]),
     );
     let popup = app
         .ui
@@ -6438,6 +6467,7 @@ fn save_notifications_describe_written_text_not_newer_unsaved_edits() {
 #[test]
 fn leader_u_c_toggles_completion_while_typing_but_keeps_ctrl_space() {
     let (_app_dirs, mut app) = app();
+    let clock = use_completion_test_clock(&mut app);
     let path = app.state.workspace_root.join("completion.rs");
     let (buffer, view) = app
         .state
@@ -6476,6 +6506,8 @@ fn leader_u_c_toggles_completion_while_typing_but_keeps_ctrl_space() {
     }
     app.sync_lsp_document();
     assert_eq!(app.state.buffers[buffer].text.to_string(), "pr");
+    clock.advance(Duration::from_millis(120));
+    app.process_lsp_completion();
     assert_eq!(
         transport.requested_feature_after_sync(),
         Some(LspFeature::Completion)
@@ -6590,6 +6622,7 @@ fn insert_completion_toggle_cancels_only_the_automatic_request() {
         );
         assert!(diagnostic.is_none(), "{diagnostic:?}");
         app.configuration.install_bindings(keymaps, false);
+        let clock = use_completion_test_clock(&mut app);
         app.sync_lsp_document();
 
         let keys = if automatic {
@@ -6606,6 +6639,8 @@ fn insert_completion_toggle_cancels_only_the_automatic_request() {
             app.state.views[view].mode,
             crate::editor::EditorMode::Insert
         );
+        clock.advance(Duration::from_millis(120));
+        app.process_lsp_completion();
         assert_eq!(transport.requested_feature(), Some(LspFeature::Completion));
         assert_eq!(app.language.completion_automatic(), automatic);
         let request = app.language.request_id();
@@ -6660,6 +6695,7 @@ fn start_completion_resolve_after_trigger_refresh(
 ) {
     use crate::language::lsp::LspCapabilities;
 
+    let clock = use_completion_test_clock(app);
     let path = app.state.workspace_root.join("completion.rs");
     let (buffer, view) = app
         .state
@@ -6706,6 +6742,8 @@ fn start_completion_resolve_after_trigger_refresh(
     app.handle_configured_key(KeyEvent::character('.'));
     app.sync_lsp_document();
     assert_eq!(app.state.buffers[buffer].text.to_string(), "receiver.");
+    clock.advance(Duration::from_millis(120));
+    app.process_lsp_completion();
     assert_eq!(
         transport.requested_feature_after_sync(),
         Some(LspFeature::Completion)
@@ -6730,6 +6768,7 @@ fn start_completion_resolve_after_trigger_refresh(
         transport.requested_feature_after_sync(),
         Some(LspFeature::CompletionResolve { .. })
     ));
+    app.handle_configured_key("down".parse().unwrap());
     (buffer, transport, item)
 }
 
@@ -6853,8 +6892,9 @@ fn failed_completion_acceptance_after_trigger_refresh_reports_and_can_retry() {
 }
 
 #[test]
-fn active_document_retries_preserve_automatic_completion_after_typing() {
+fn automatic_completion_waits_for_a_pause_and_requests_the_latest_prefix_once() {
     let (_app_dirs, mut app) = app();
+    let clock = use_completion_test_clock(&mut app);
     let path = app.state.workspace_root.join("completion.rs");
     let (buffer, view) = app
         .state
@@ -6871,15 +6911,18 @@ fn active_document_retries_preserve_automatic_completion_after_typing() {
     app.sync_lsp_document();
     assert!(transport.requested_feature().is_none());
 
-    for typed in ['a', 'b'] {
+    for typed in ['a', 'b', 'c'] {
         app.handle_key_in_context("editor.insert", KeyEvent::character(typed));
         app.sync_lsp_document();
-        assert!(matches!(
-            transport.requested_feature(),
-            Some(crate::language::lsp::LspFeature::Completion)
-        ));
-        app.cancel_lsp_completion();
+        clock.advance(Duration::from_millis(80));
+        app.process_lsp_completion();
+        assert!(transport.requested_feature().is_none());
     }
+    clock.advance(Duration::from_millis(40));
+    app.process_lsp_completion();
+    assert_eq!(transport.requested_feature(), Some(LspFeature::Completion));
+    app.process_lsp_completion();
+    assert!(transport.requested_feature().is_none());
 }
 
 #[test]

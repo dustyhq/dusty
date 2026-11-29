@@ -12,6 +12,7 @@ use crate::app::tasks::RunKey;
 use crate::app::tasks::RunningTask;
 use crate::app::tasks::TaskDiagnosticRun;
 use crate::app::tasks::Tasks;
+use crate::app::tasks::sources::OpenSources;
 use crate::app::workspace::Workspace;
 use crate::editor::EditorState;
 use crate::editor::text::ByteRange;
@@ -85,7 +86,7 @@ impl Linters {
 /// Live source borrow spans request materialization, real submission and registration.
 pub(in crate::app) struct LinterReadLoan<'a> {
     build: &'a mut Build,
-    editor: &'a EditorState,
+    _editor: &'a EditorState,
     _workspace: &'a Workspace,
     _configuration: &'a u64,
     _diagnostics: &'a Diagnostics,
@@ -110,7 +111,6 @@ impl LinterReadLoan<'_> {
             .first_key_value()
             .ok_or("linter read is stale")?
             .0;
-        self.build.source.checked_document(path, self.editor)?;
         Ok((
             path.clone(),
             self.roots
@@ -274,14 +274,10 @@ impl Tasks {
         }
         let mut grouped = BTreeMap::new();
         let mut unread = BTreeMap::new();
+        let open = OpenSources::capture(editor);
         for (path, raw) in raw {
-            source.checked_document(&path, editor)?;
-            if let Some(buffer) = editor.buffers.iter().find_map(|(_, b)| {
-                b.path
-                    .as_ref()
-                    .filter(|p| crate::app::tasks::sources::source_path(p) == path)
-                    .map(|_| b)
-            }) {
+            source.checked_document(&path, editor, &open)?;
+            if let Some(buffer) = open.get(&path).and_then(|id| editor.buffers.get(id)) {
                 grouped.insert(
                     path.clone(),
                     (
@@ -325,7 +321,27 @@ impl Tasks {
         configuration: u64,
         diagnostics: &Diagnostics,
     ) {
-        for build in self.linters.builds.values_mut() {
+        if self.linters.builds.is_empty() {
+            return;
+        }
+        let open = OpenSources::capture(editor);
+        self.check_linter_sources(editor, workspace, configuration, diagnostics, &open);
+    }
+
+    fn check_linter_sources(
+        &mut self,
+        editor: &EditorState,
+        workspace: &Workspace,
+        configuration: u64,
+        diagnostics: &Diagnostics,
+        open: &OpenSources,
+    ) {
+        for build in self
+            .linters
+            .builds
+            .values_mut()
+            .filter(|b| b.failed.is_none())
+        {
             if !build.source.editor_current(editor)
                 || self.closed
                 || !self
@@ -342,7 +358,7 @@ impl Tasks {
                 .keys()
                 .chain(build.grouped.keys())
                 .chain(build.pending.values().map(|read| &read.path))
-                .any(|path| build.source.checked_document(path, editor).is_err())
+                .any(|path| build.source.checked_document(path, editor, open).is_err())
             {
                 build.fail("linter source document changed");
             }
@@ -363,7 +379,7 @@ impl Tasks {
             .find(|b| b.failed.is_none() && !b.unread.is_empty())?;
         Some(LinterReadLoan {
             build,
-            editor,
+            _editor: editor,
             _workspace: workspace,
             _configuration: configuration,
             _diagnostics: diagnostics,
@@ -409,7 +425,6 @@ impl Tasks {
             if path != read.path {
                 return Err("linter read path changed".into());
             }
-            build.source.checked_document(&path, editor)?;
             let bytes = result.map_err(|e| e.to_string())?;
             if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > build.maximum {
                 return Err("linter source exceeds its requested byte limit".into());
@@ -469,7 +484,11 @@ impl Tasks {
         configuration: u64,
         diagnostics: &Diagnostics,
     ) -> Option<LinterUpdate> {
-        self.invalidate_linter_sources(editor, workspace, configuration, diagnostics);
+        if self.linters.builds.is_empty() {
+            return None;
+        }
+        let open = OpenSources::capture(editor);
+        self.check_linter_sources(editor, workspace, configuration, diagnostics, &open);
         let id = *self
             .linters
             .builds
@@ -484,7 +503,7 @@ impl Tasks {
             .grouped
             .into_iter()
             .map(|(path, (mut items, disk_points))| {
-                let document = build.source.document(&path, editor)?;
+                let document = build.source.document(&path, editor, &open)?;
                 // Reads share a canonical identity, but open-buffer diagnostics use the
                 // buffer's own path, as required by the diagnostic publisher and gutter.
                 let uri = crate::language::lsp::file_uri(

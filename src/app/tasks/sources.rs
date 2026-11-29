@@ -75,18 +75,20 @@ impl TaskDiagnosticRun {
             && self.workspace == workspace.version()
             && self.configuration == configuration
     }
-    pub(in crate::app) fn document(
+    pub(super) fn document(
         &self,
         path: &Path,
         state: &EditorState,
+        open: &OpenSources,
     ) -> Result<Option<crate::app::diagnostics::DiagnosticDocument>, String> {
-        self.checked_document(path, state)
+        self.checked_document(path, state, open)
             .map(|document| document.cloned())
     }
-    pub(in crate::app) fn checked_document(
+    pub(super) fn checked_document(
         &self,
         path: &Path,
         state: &crate::editor::EditorState,
+        open: &OpenSources,
     ) -> Result<Option<&crate::app::diagnostics::DiagnosticDocument>, String> {
         if !self.editor.same_editor(&state.window_version())
             || state.window_version().revision().is_none()
@@ -96,25 +98,39 @@ impl TaskDiagnosticRun {
         match self.documents.get(path) {
             Some((document, true))
                 if document.current(state)
-                    && state.buffers.iter().any(|(_, b)| {
-                        b.path.as_deref().is_some_and(|p| source_path(p) == path) && !b.dirty
+                    && open.get(path).is_some_and(|id| {
+                        state.buffers.get(id).is_some_and(|buffer| !buffer.dirty)
+                            && document.matches_buffer(id)
                     }) =>
             {
                 Ok(Some(document))
             }
-            None if !state
-                .buffers
-                .iter()
-                .any(|(_, b)| b.path.as_deref().is_some_and(|p| source_path(p) == path)) =>
-            {
-                Ok(None)
-            }
+            None if open.get(path).is_none() => Ok(None),
             _ => Err("linter source document changed or was unsaved".into()),
         }
     }
 }
 
-pub(super) fn source_path(path: &Path) -> PathBuf {
+/// One filesystem lookup per open path, shared by all the reports checked together.
+pub(super) struct OpenSources(BTreeMap<PathBuf, BufferId>);
+
+impl OpenSources {
+    pub(super) fn capture(editor: &EditorState) -> Self {
+        let mut paths = BTreeMap::new();
+        for (id, buffer) in editor.buffers.iter() {
+            if let Some(path) = buffer.path.as_deref() {
+                paths.insert(source_path(path), id);
+            }
+        }
+        Self(paths)
+    }
+
+    pub(super) fn get(&self, path: &Path) -> Option<BufferId> {
+        self.0.get(path).copied()
+    }
+}
+
+fn source_path(path: &Path) -> PathBuf {
     resolve_source_path(path).unwrap_or_else(|_| path.to_path_buf())
 }
 

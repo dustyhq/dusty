@@ -568,10 +568,7 @@ pub(super) fn normalize_result(
         LspFeature::CompletionResolve { .. } => Ok(LspFeatureResult::CompletionResolved(Box::new(
             completion_item(result, true)?,
         ))),
-        LspFeature::SignatureHelp => Ok(LspFeatureResult::Signature(LspMarkupContent {
-            kind: LspMarkupKind::PlainText,
-            value: signature_text(result),
-        })),
+        LspFeature::SignatureHelp => Ok(LspFeatureResult::Signature(signature_sections(result))),
         LspFeature::Definition
         | LspFeature::Declaration
         | LspFeature::TypeDefinition
@@ -1244,19 +1241,84 @@ pub(super) fn diagnostics(value: &Value) -> Vec<LspDiagnostic> {
         .collect()
 }
 
-pub(super) fn signature_text(result: &Value) -> String {
-    let signatures = result.get("signatures").and_then(Value::as_array);
-    let active = result
-        .get("activeSignature")
-        .and_then(Value::as_u64)
-        .and_then(|index| usize::try_from(index).ok())
-        .unwrap_or(0);
-    signatures
-        .and_then(|items| items.get(active).or_else(|| items.first()))
-        .and_then(|signature| signature.get("label"))
-        .and_then(Value::as_str)
-        .unwrap_or("no signature information")
-        .to_owned()
+fn signature_sections(result: &Value) -> Vec<LspMarkupContent> {
+    let index = |value: &Value| usize::try_from(value.as_u64()?).ok();
+    let signature = result["signatures"].as_array().and_then(|items| {
+        index(&result["activeSignature"])
+            .and_then(|active| items.get(active))
+            .or_else(|| items.first())
+    });
+    let label = signature
+        .and_then(|signature| signature["label"].as_str())
+        .unwrap_or("no signature information");
+    let parameter = signature.and_then(|signature| {
+        let parameters = signature["parameters"].as_array()?;
+        let active = index(&signature["activeParameter"])
+            .or_else(|| index(&result["activeParameter"]))
+            .unwrap_or(0);
+        parameters.get(active)
+    });
+    let active_range = parameter.and_then(|parameter| {
+        let name = &parameter["label"];
+        if let Some(name) = name.as_str() {
+            let start = label.find(name)?;
+            return Some(start..start + name.len());
+        }
+        let offsets = name.as_array()?;
+        let [start, end] = offsets.as_slice() else {
+            return None;
+        };
+        let byte = |offset: usize| {
+            let mut utf16 = 0;
+            for (at, ch) in label.char_indices() {
+                if utf16 >= offset {
+                    return (utf16 == offset).then_some(at);
+                }
+                utf16 += ch.len_utf16();
+            }
+            (utf16 == offset).then_some(label.len())
+        };
+        let start = byte(index(start)?)?;
+        let end = byte(index(end)?)?;
+        (start < end).then_some(start..end)
+    });
+    let highlighted = active_range.and_then(|range| {
+        let active = label.get(range.clone())?;
+        if active.trim().is_empty() || label.contains('\n') {
+            return None;
+        }
+        let mut value = String::new();
+        let mut escape = |source: &str, bold: bool| {
+            if bold {
+                value.push_str("**");
+            }
+            for ch in source.chars() {
+                if ch.is_ascii_punctuation() {
+                    value.push('\\');
+                }
+                value.push(ch);
+            }
+            if bold {
+                value.push_str("**");
+            }
+        };
+        escape(&label[..range.start], false);
+        escape(active, true);
+        escape(&label[range.end..], false);
+        Some(value)
+    });
+    let mut sections = vec![highlighted.map_or_else(
+        || LspMarkupContent {
+            kind: LspMarkupKind::PlainText,
+            value: label.into(),
+        },
+        |value| LspMarkupContent {
+            kind: LspMarkupKind::Markdown,
+            value,
+        },
+    )];
+    sections.extend(parameter.and_then(|parameter| markup_content(&parameter["documentation"])));
+    sections
 }
 
 pub(super) fn markup_content(value: &Value) -> Option<LspMarkupContent> {

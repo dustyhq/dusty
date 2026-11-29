@@ -3238,6 +3238,20 @@ impl App {
         key: KeyEvent,
         kind: KeyInputKind,
     ) {
+        let passive_completion = context == "completion"
+            && !self.language.completion_engaged()
+            && !key.modifiers.control
+            && !key.modifiers.alt
+            && !key.modifiers.shift
+            && matches!(key.code, KeyCode::Enter | KeyCode::Tab);
+        let editor_context;
+        let context = if passive_completion {
+            self.cancel_lsp_completion();
+            editor_context = self.active_input_context();
+            &editor_context
+        } else {
+            context
+        };
         let scrolls_completion_documentation = context == "completion"
             && key.modifiers.control
             && matches!(key.code, crate::editor::input::KeyCode::Char('d' | 'u'));

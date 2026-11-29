@@ -496,7 +496,7 @@ pub enum LspFeatureResult {
         incomplete: bool,
     },
     CompletionResolved(Box<LspCompletionItem>),
-    Signature(LspMarkupContent),
+    Signature(Vec<LspMarkupContent>),
     Locations(Vec<LspLocation>),
     Symbols(Vec<LspSymbol>),
     WorkspaceEdit(LspWorkspaceEdit),

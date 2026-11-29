@@ -1095,13 +1095,26 @@ fn signature_help_selects_the_active_overload_with_a_safe_fallback() {
         )
         .unwrap();
         assert!(
-            matches!(result, LspFeatureResult::Signature(content) if content.value == expected)
+            matches!(result, LspFeatureResult::Signature(sections) if sections[0].value == expected)
         );
     }
-    assert_eq!(
-        crate::language::lsp::protocol::signature_text(&json!({"signatures":[]})),
-        "no signature information"
-    );
+    let result = normalize_result(
+        &LspFeature::SignatureHelp,
+        &json!({
+            "activeParameter": 0,
+            "signatures": [{
+                "label": "f(🦀, arg)",
+                "activeParameter": 1,
+                "parameters": [{"label":"🦀"},{"label":[6,9],"documentation":"Second argument"}],
+            }],
+        }),
+    )
+    .unwrap();
+    let LspFeatureResult::Signature(sections) = result else {
+        panic!("expected signature help");
+    };
+    assert!(sections[0].value.contains("**arg**"));
+    assert_eq!(sections[1].value, "Second argument");
 }
 
 #[test]
