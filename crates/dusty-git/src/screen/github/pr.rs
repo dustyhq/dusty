@@ -188,14 +188,14 @@ pub(super) fn rows(workspace: &Workspace, width: usize, mode: ExplorerIconMode) 
     if loaded.is_none() {
         if let Some(Err(error)) = workspace.cache.get(&key) {
             super::issue::unavailable(workspace, &mut rows, error, "R");
-        } else {
-            rows.push(muted("Loading details…"));
         }
-        rows.push(blank());
         // A list row that omitted the body says nothing about it: no "No description".
         // Indented as the description card's body, so the text stays put when it loads.
         if workspace.pr_tab == CONVERSATION && !value["body"].is_null() {
             prose::markdown(&mut rows, &record.body, width, "  ");
+        }
+        if workspace.read_progress(&key) && !workspace.cache.contains_key(&key) {
+            rows.push(muted("Loading details…"));
         }
         return rows;
     }
@@ -244,7 +244,9 @@ fn loading(workspace: &Workspace, key: &Key, rows: &mut Vec<Line>) -> bool {
             true
         }
         None => {
-            rows.push(muted("Loading…"));
+            if workspace.read_progress(key) {
+                rows.push(muted("Loading…"));
+            }
             true
         }
     }
@@ -1138,7 +1140,10 @@ fn merge(
             gate(rows, "◔", GitRole::Modified, &what, &place);
             blockers.push((rows.len() - 1, what, place, None));
         }
-        None => gate(rows, wait, GitRole::Muted, "Conversations loading", ""),
+        None if workspace.read_progress(&Key::Threads(id)) => {
+            gate(rows, wait, GitRole::Muted, "Conversations loading", "");
+        }
+        None => {}
     }
     // Every required check, failing ones included, from the same checks the blockers read
     // (r12 gitlab-01: a list of the passing ones read as "all required passed").

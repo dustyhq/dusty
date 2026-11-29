@@ -219,12 +219,14 @@ mod tests {
             key,
             op: Op::Read(ForgeTarget::remote(), Read::Repository),
             read_scope: None,
+            queued_at: std::time::Instant::now(),
         }
     }
 
     fn write(number: u64) -> Request {
         Request {
             read_scope: None,
+            queued_at: std::time::Instant::now(),
             key: Key::Write,
             op: Op::Write(
                 ForgeTarget::remote(),

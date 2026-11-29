@@ -106,7 +106,7 @@ fn project_header_is_compact_and_branch_badges_are_separate() {
             assert!(header.contains(glyph), "{width}: {header}");
         }
         if width >= 120 {
-            for label in ["Git", "Issues", "Pull requests", "Actions"] {
+            for label in ["Git", "Issues", "Reviews", "CI"] {
                 assert!(header.contains(label), "{width}: {header}");
             }
         }
@@ -1455,6 +1455,12 @@ fn all_files_browses_clean_tracked_source_with_syntax() {
     let mut screen = GitScreen::open(dir.path()).unwrap();
     wait(&mut screen, |s| view(s).contains("Working tree clean"));
     key(&mut screen, KeyCode::Char('F'));
+    let pending = view(&mut screen);
+    assert!(
+        pending
+            .lines()
+            .any(|line| line.starts_with('╭') && line.contains("Changes"))
+    );
     wait(&mut screen, |s| view(s).contains("sample.rs"));
     key(&mut screen, KeyCode::Down);
     wait(&mut screen, |s| view(s).contains("pub fn answer"));
@@ -1665,7 +1671,19 @@ fn branch_tabs_all_count_and_an_empty_pane_speaks_inside_its_frame() {
     let dir = repo();
     git(dir.path(), &["branch", "side"]);
     let mut screen = GitScreen::open(dir.path()).unwrap();
-    wait(&mut screen, |s| view(s).contains("side"));
+    let cold = view(&mut screen);
+    assert!(
+        !cold.contains("No references") && !cold.contains("No stashes"),
+        "{cold}"
+    );
+    assert!(
+        !cold.contains("Local 0") && !cold.contains("Remotes 0") && !cold.contains("Tags 0"),
+        "{cold}"
+    );
+    wait(&mut screen, |s| {
+        let shown = view(s);
+        shown.contains("side") && shown.contains("Tags 0") && shown.contains("No stashes")
+    });
     for (width, height) in [(100, 30), (120, 36), (190, 48)] {
         let frame = screen.frame(width, height);
         let rows = (0..height)

@@ -664,7 +664,7 @@ fn list(
             // count, for a failure as for no matches, so the problem is said once.
             _ if layout_mode != Mode::Narrow
                 && (failed
-                    || matches!(workspace.cache.get(&key), Some(Ok(_)) if !workspace.pending(&key) && !workspace.inbox.enabled)) =>
+                    || matches!(workspace.cache.get(&key), Some(Ok(_)) if !workspace.inbox.enabled)) =>
             {
                 if !failed {
                     let footer: Vec<Span> = vec![("Showing 0".into(), st(GitRole::Muted, PANE))];
@@ -685,8 +685,16 @@ fn list(
                     ("Couldn't load this view", "R retry")
                 }
             }
-            None => blocked.unwrap_or(("Loading…", "")),
-            Some(Ok(_)) if workspace.pending(&key) => ("Refreshing…", ""),
+            None => match blocked {
+                Some(message) => message,
+                None if layout_mode == Mode::Narrow
+                    && (workspace.read_progress(&key)
+                        || workspace.read_progress(&Key::Repository)) =>
+                {
+                    ("Loading…", "")
+                }
+                None => return,
+            },
             Some(Ok(_)) if workspace.inbox.enabled => ("No matches", "/ filter · R reload"),
             // Alone (Narrow), the list says what the reader would.
             Some(Ok(_)) => (
@@ -1120,9 +1128,7 @@ fn list(
         },
         st(GitRole::Muted, PANE),
     )];
-    if workspace.loading_more() {
-        footer.push((" · loading more…".into(), st(GitRole::Muted, PANE)));
-    } else if workspace.list_may_have_more() {
+    if workspace.list_may_have_more() {
         if workspace.list_limit() >= LIST_CEILING {
             // The forge stops at 1000 results; a narrower filter is the way on.
             footer.push((" · limit · / refine".into(), st(GitRole::Modified, PANE)));
@@ -1669,14 +1675,8 @@ fn reader(
         at = put(&mut frame.grid, at, y, &facts, right);
         // Detail freshness on the right.
         let key = Key::Item(workspace.page, id);
-        let status = match workspace.cache.get(&key) {
-            Some(Err(_)) => Some(("details unavailable", GitRole::Modified)),
-            None => Some(("loading details…", GitRole::Muted)),
-            Some(Ok(_)) if workspace.pending(&key) && !workspace.fresh.implicit.contains(&key) => {
-                Some(("⟳ refreshing", GitRole::Muted))
-            }
-            _ => None,
-        };
+        let status = matches!(workspace.cache.get(&key), Some(Err(_)))
+            .then_some(("details unavailable", GitRole::Modified));
         if let Some((text, role)) = status {
             let w = chrome::width(text);
             if right > at + w + 2 {
@@ -1851,6 +1851,10 @@ pub(super) fn record_rows(
             "No {} match this filter",
             what.to_ascii_lowercase()
         ))]
+    } else if workspace.number() == 0 && !workspace.cache.contains_key(&workspace.list_key()) {
+        let mut rows = Vec::new();
+        lines::error_or_loading(workspace, &workspace.list_key(), &mut rows);
+        rows
     } else if workspace.page == 1 {
         issue::rows(workspace, width, mode)
     } else {
@@ -2627,7 +2631,7 @@ fn footer(app: &GitScreen, frame: &mut Frame, rect: Rect, filter: bool) {
     });
     let refresh = if workspace.page < 3
         && !workspace.fresh.implicit.contains(&workspace.list_key())
-        && workspace.pending(&workspace.list_key())
+        && workspace.read_progress(&workspace.list_key())
         && workspace
             .cache
             .get(&workspace.list_key())
@@ -2641,10 +2645,10 @@ fn footer(app: &GitScreen, frame: &mut Frame, rect: Rect, filter: bool) {
     } else if workspace.page < 3 && workspace.number() != 0 && {
         let item = Key::Item(workspace.page, workspace.number());
         workspace.item().is_some()
-            && workspace.pending(&item)
+            && workspace.read_progress(&item)
             && !workspace.fresh.implicit.contains(&item)
     } {
-        "Refreshing details… · showing what was loaded"
+        "Refreshing details…"
     } else {
         ""
     };

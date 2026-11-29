@@ -713,7 +713,7 @@ impl Workspace {
             return Ok(None);
         }
         if matches!(key.code, KeyCode::Char('r' | 'R')) {
-            self.notice = "Refreshing notifications…".into();
+            self.notice.clear();
             self.notice_error = false;
             self.notification_reads(true);
             return Ok(None);
@@ -1632,7 +1632,12 @@ fn list(
                 .to_owned(),
             _ => match workspace.blocked(&Key::Notifications) {
                 Some((headline, hint)) => format!("{headline} · {hint}"),
-                None => "Loading…".to_owned(),
+                None if workspace.read_progress(&Key::Notifications)
+                    || workspace.read_progress(&Key::Repository) =>
+                {
+                    "Loading…".to_owned()
+                }
+                None => return,
             },
         };
         frame.grid.put_text_clipped(

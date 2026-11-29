@@ -1124,10 +1124,7 @@ pub(super) fn pull(
             }
         }
     }
-    if workspace.value(&Key::Timeline(number)).is_none() {
-        rows.push(blank());
-        rows.push(muted("Loading the conversation…"));
-    }
+    timeline_status(workspace, &Key::Timeline(number), rows);
     rows.push(rail());
     // The comment box, as on GitHub and as the issue page ends (`C` from anywhere).
     let mut comment = Rich::new()
@@ -1142,6 +1139,21 @@ pub(super) fn pull(
     comment.action = Some(Action::Comment(2, number));
     rows.push(comment);
     rows.push(rail());
+}
+
+fn timeline_status(workspace: &Workspace, key: &Key, rows: &mut Vec<Line>) {
+    match workspace.cache.get(key) {
+        Some(Err(error)) => {
+            rows.push(blank());
+            rows.push(Line::text("Couldn't load the conversation.", Style::Error));
+            rows.push(muted(&workspace.explain(error).hint));
+        }
+        None if workspace.read_progress(key) => {
+            rows.push(blank());
+            rows.push(muted("Loading the conversation…"));
+        }
+        _ => {}
+    }
 }
 
 /// The issue's Conversation: the sidebar, the timeline and the close/reopen box.
@@ -1208,7 +1220,8 @@ pub(super) fn issue(
         }
     }
     if !loaded {
-        if !matches!(workspace.cache.get(&Key::Item(1, number)), Some(Err(_))) {
+        let key = Key::Item(1, number);
+        if !workspace.cache.contains_key(&key) && workspace.read_progress(&key) {
             rows.push(blank());
             rows.push(muted("Loading details…"));
         }
@@ -1273,10 +1286,7 @@ pub(super) fn issue(
             TimelineEntry::Review { .. } => {}
         }
     }
-    if workspace.value(&Key::IssueTimeline(number)).is_none() {
-        rows.push(blank());
-        rows.push(muted("Loading the conversation…"));
-    }
+    timeline_status(workspace, &Key::IssueTimeline(number), rows);
     rows.push(rail());
     // GitLab's `Close issue` is a plain button; GitHub's carries the closed-issue mark, which
     // on GitLab reads as a passed check (R16 gitlab-11).
@@ -1888,6 +1898,22 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_timeline_explains_that_the_conversation_is_unavailable() {
+        let mut workspace = Workspace::new(PathBuf::new());
+        for key in [Key::Timeline(3), Key::IssueTimeline(3)] {
+            workspace
+                .cache
+                .insert(key.clone(), Err("server closed the connection".into()));
+            let mut rows = Vec::new();
+            timeline_status(&workspace, &key, &mut rows);
+            let text: Vec<_> = rows.iter().map(|row| row.text.as_str()).collect();
+            assert!(text.contains(&"Couldn't load the conversation."));
+            assert!(text.contains(&"R retry"));
+            assert!(!text.contains(&"Loading the conversation…"));
+        }
+    }
 
     fn plain_rows(texts: &[&str]) -> Vec<Line> {
         texts

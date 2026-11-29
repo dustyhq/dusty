@@ -80,7 +80,9 @@ fn loading_or_error(workspace: &Workspace, key: &Key, rows: &mut Vec<Line>) -> b
             true
         }
         None => {
-            rows.push(muted("Loading…"));
+            if workspace.read_progress(key) {
+                rows.push(muted("Loading…"));
+            }
             true
         }
     }

@@ -16,7 +16,7 @@ static ENABLED: AtomicBool = AtomicBool::new(false);
 static WRITES: AtomicU64 = AtomicU64::new(0);
 
 /// The format; an entry of another version is ignored.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 /// History lines kept: more than any screen shows.
 const HISTORY_LINES: usize = 200;
 /// The revision of a status read from the disk cache: never one the status worker gives, so
@@ -132,9 +132,9 @@ impl GitScreen {
         }
         self.warm_history = warm.history;
         self.refs = warm.refs;
-        self.stashes = warm.stashes;
-        self.tags = warm.tags;
-        self.remotes = warm.remotes;
+        self.stashes = Some(warm.stashes);
+        self.tags = Some(warm.tags);
+        self.remotes = Some(warm.remotes);
     }
 
     /// Writes what the screen shows to the cache once git has answered for all of it, on a
@@ -169,7 +169,11 @@ impl GitScreen {
             .as_ref()
             .map(|refs| refs.request_id.0)
             .hash(&mut hasher);
-        (&self.stashes, &self.tags, &self.remotes).hash(&mut hasher);
+        let (Some(stashes), Some(tags), Some(remotes)) = (&self.stashes, &self.tags, &self.remotes)
+        else {
+            return;
+        };
+        (stashes, tags, remotes).hash(&mut hasher);
         let fingerprint = hasher.finish();
         if self.warm_saved == Some(fingerprint) {
             return;
@@ -191,9 +195,9 @@ impl GitScreen {
                 .collect(),
             history: self.warm_history.clone(),
             refs: self.refs.clone(),
-            stashes: self.stashes.clone(),
-            tags: self.tags.clone(),
-            remotes: self.remotes.clone(),
+            stashes: stashes.clone(),
+            tags: tags.clone(),
+            remotes: remotes.clone(),
         };
         let _ = std::thread::Builder::new()
             .name("dusty-git-warm".into())

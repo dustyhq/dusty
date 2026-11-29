@@ -67,7 +67,10 @@ impl GitScreen {
         self.last_list = self.focus;
         self.notice.clear();
         match self.focus {
-            0 => self.files_view = (self.files_view + if next { 1 } else { 2 }) % 3,
+            0 => {
+                self.files_requested = false;
+                self.files_view = (self.files_view + if next { 1 } else { 2 }) % 3;
+            }
             1 => {
                 let tabs = [0, 2, 3];
                 let at = tabs
@@ -127,7 +130,7 @@ impl GitScreen {
 
     pub(super) fn remote_rows(&self) -> Vec<Row> {
         let mut rows = std::collections::BTreeMap::new();
-        for remote in &self.remotes {
+        for remote in self.remotes.iter().flatten() {
             let Some((name, rest)) = remote.split_once(char::is_whitespace) else {
                 continue;
             };
@@ -449,6 +452,7 @@ impl GitScreen {
         let name = self
             .remotes
             .iter()
+            .flatten()
             .filter_map(|line| line.split_whitespace().next())
             .filter(|name| selected == *name || selected.starts_with(&format!("{name}/")))
             .max_by_key(|name| name.len())
@@ -463,11 +467,8 @@ impl GitScreen {
     }
 
     pub(super) fn reload_reflog(&mut self) -> Result<(), String> {
-        if self.reflog.is_empty() {
-            self.preview = "Loading reflog…".into();
-        }
         self.reflog_error = None;
-        let result = self.run(
+        self.run(
             Request::Reflog,
             [
                 "log",
@@ -480,9 +481,7 @@ impl GitScreen {
             ]
             .map(Into::into)
             .into(),
-        );
-        self.reflog_loading = result.is_ok();
-        result
+        )
     }
 }
 

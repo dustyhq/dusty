@@ -701,10 +701,11 @@ fn job(
                 "This job is not in the {}'s latest attempt",
                 workspace.terms().run_noun
             ))),
-            None => rows.push(muted(&format!(
+            None if workspace.read_progress(&Key::Run(run, 0)) => rows.push(muted(&format!(
                 "Loading the {}…",
                 workspace.terms().run_noun
             ))),
+            None => {}
         }
         return;
     }

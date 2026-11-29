@@ -417,7 +417,22 @@ impl Workspace {
 
     /// Whether the disk is being read for `key`.
     pub(super) fn disk_loading(&self, key: &Key) -> bool {
-        self.fresh.disk.loading.contains(key)
+        self.fresh.disk.loading.contains_key(key)
+    }
+
+    pub(super) fn warm_read_starts(&self) -> impl Iterator<Item = (&Key, Instant)> {
+        self.fresh
+            .warm_active
+            .iter()
+            .filter(|request| self.request_is_current(request))
+            .map(|request| (&request.key, request.queued_at))
+            .chain(
+                self.fresh
+                    .disk
+                    .loading
+                    .iter()
+                    .map(|(key, started)| (key, *started)),
+            )
     }
 
     /// Entries the disk worker read; returns whether any was painted.
@@ -928,7 +943,7 @@ impl Workspace {
             return None;
         }
         let meta = self.fresh.meta.get(key)?;
-        let busy = self.pending(key) || self.warm_pending(key);
+        let busy = self.read_progress(key);
         let age = ago(meta.age());
         // One string at every width: a border too narrow for it drops the label whole
         // rather than shortening `updated just now` to `now`.

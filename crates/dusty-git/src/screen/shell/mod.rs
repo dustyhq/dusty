@@ -135,7 +135,7 @@ pub(super) fn top_bar(app: &GitScreen, grid: &mut CellGrid, width: u16) {
         marks: Vec::new(),
     };
     // GitLab says "Merge requests" and "Pipelines".
-    let terms = app.github.terms();
+    let (pull_requests, actions, notifications) = app.github.tab_names();
     let active = GitScreen::TAB_PAGES
         .iter()
         .position(|&page| page == app.page)
@@ -153,7 +153,7 @@ pub(super) fn top_bar(app: &GitScreen, grid: &mut CellGrid, width: u16) {
                 tab(Glyph::Repo, GitRole::Focus, "Git"),
                 Tab {
                     count: app.github.tab_count(2).map(|count| count.to_string()),
-                    ..tab(Glyph::PullRequest, GitRole::Ref, terms.pr_plural)
+                    ..tab(Glyph::PullRequest, GitRole::Ref, pull_requests)
                 },
                 Tab {
                     count: app.github.tab_count(1).map(|count| count.to_string()),
@@ -185,7 +185,7 @@ pub(super) fn top_bar(app: &GitScreen, grid: &mut CellGrid, width: u16) {
                             failed.into_iter().chain(dot).collect()
                         })
                         .unwrap_or_default(),
-                    ..tab(Glyph::Actions, GitRole::Modified, terms.actions_tab)
+                    ..tab(Glyph::Actions, GitRole::Modified, actions)
                 },
             ]
             .into_iter()
@@ -199,7 +199,7 @@ pub(super) fn top_bar(app: &GitScreen, grid: &mut CellGrid, width: u16) {
                         .filter(|count| *count > 0)
                         .map(|count| count.to_string()),
                     badge: true,
-                    ..tab(Glyph::Notification, GitRole::Focus, terms.notifications_tab)
+                    ..tab(Glyph::Notification, GitRole::Focus, notifications)
                 }
             }))
             .collect(),
@@ -253,7 +253,6 @@ pub(super) fn frame(app: &mut GitScreen, width: u16, height: u16) -> Frame {
         st(GitRole::Text, GitSurface::Canvas),
     );
     top_bar(app, &mut frame.grid, width);
-    let empty = [false, false, false, app.stashes.is_empty()];
     // The tutor banner gets its own three rows above the footer instead of covering
     // the bottom of the rail, where the Stashes pane lives.
     let tutor_rows =
@@ -262,12 +261,21 @@ pub(super) fn frame(app: &mut GitScreen, width: u16, height: u16) -> Frame {
         } else {
             0
         };
+    let (rows, stashes_empty) = if matches!(
+        layout::mode(width, height - tutor_rows),
+        Mode::Wide | Mode::Medium
+    ) && !(app.rail_hidden && app.focus == 4)
+    {
+        rail_sizing(app)
+    } else {
+        ([0; 4], false)
+    };
     let mut lay = layout::fitted(
         width,
         height - tutor_rows,
         app.operation_bar.is_some(),
-        empty,
-        rail_rows(app),
+        [false, false, false, stashes_empty],
+        rows,
     );
     lay.footer.y = height.saturating_sub(1);
     if let Some(rect) = lay.banner {
@@ -332,31 +340,11 @@ pub(super) fn frame(app: &mut GitScreen, width: u16, height: u16) -> Frame {
     frame
 }
 
-/// How long the rail may wait at its budgets for content counts (a cold open, with no
-/// warm cache): long enough for a usual status read, short enough not to be noticed.
-const RAIL_SETTLE: std::time::Duration = std::time::Duration::from_millis(250);
-
-/// The interior rows each rail pane's content wants: changed files, the
-/// sub-tab row plus local branches, and stashes. History takes what is left, so its own
-/// count is not an input; nor is an open commit's file count (Changes keeps its budget).
-/// Counted once, when status and refs first arrive, and kept for the session: focus,
-/// cursor, refreshes, new branches or files never move a rectangle. Until then every
-/// count is 0 (unknown) and the panes keep their budgets. Panes shown at their budgets
-/// for [`RAIL_SETTLE`] keep them: counts that come later would move what was read.
-fn rail_rows(app: &mut GitScreen) -> [u16; 4] {
-    if let Some(rows) = app.rail_rows {
-        return rows;
-    }
-    let settled = app
-        .rail_unsized
-        .is_some_and(|since| since.elapsed() >= RAIL_SETTLE);
-    if settled {
-        app.rail_rows = Some([0; 4]);
-        return [0; 4];
-    }
-    if app.snapshot.is_none() || app.refs.is_none() {
-        app.rail_unsized.get_or_insert_with(std::time::Instant::now);
-        return [0; 4];
+/// Fit what is already known on the first visible frame. Unread lists get their
+/// budgets; their replies must not move borders the user is already looking at.
+fn rail_sizing(app: &mut GitScreen) -> ([u16; 4], bool) {
+    if let Some(sizing) = app.rail_sizing {
+        return sizing;
     }
     let clamp = |rows: usize| u16::try_from(rows).unwrap_or(u16::MAX);
     let tabs = app.refs.as_ref().is_some_and(|refs| {
@@ -365,19 +353,22 @@ fn rail_rows(app: &mut GitScreen) -> [u16; 4] {
     let changes = app
         .snapshot
         .as_ref()
-        .map_or(0, |snapshot| snapshot.entries.len())
-        + usize::from(tabs);
+        .map_or(0, |snapshot| snapshot.entries.len() + usize::from(tabs));
     let branches = app.refs.as_ref().map_or(0, |refs| {
-        refs.branches.iter().filter(|branch| !branch.remote).count()
+        1 + refs.branches.iter().filter(|branch| !branch.remote).count()
     });
-    let rows = [
-        clamp(changes),
-        clamp(1 + branches),
-        0,
-        clamp(app.stashes.len()),
-    ];
-    app.rail_rows = Some(rows);
-    rows
+    let stashes = app.stashes.as_ref();
+    let sizing = (
+        [
+            clamp(changes),
+            clamp(branches),
+            0,
+            clamp(stashes.map_or(0, Vec::len)),
+        ],
+        stashes.is_some_and(Vec::is_empty),
+    );
+    app.rail_sizing = Some(sizing);
+    sizing
 }
 
 fn banner(app: &GitScreen, grid: &mut CellGrid, rect: Rect) {

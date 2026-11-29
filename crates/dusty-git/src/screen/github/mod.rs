@@ -96,6 +96,7 @@ struct Request {
     key: Key,
     op: Op,
     read_scope: Option<ReadScope>,
+    queued_at: Instant,
 }
 
 /// The target is in `Request::op`; these complete its identity at enqueue time.
@@ -141,6 +142,7 @@ impl Request {
             key,
             op: Op::Read(ForgeTarget::remote(), Read::Repository),
             read_scope: None,
+            queued_at: Instant::now(),
         }
     }
 }
@@ -178,6 +180,8 @@ fn shape(key: &Key) -> Shape {
         | Key::WorktreeWrite(_) => Shape::Text,
     }
 }
+use std::time::Instant;
+
 const LIST_BATCH: usize = 100;
 const LIST_CEILING: usize = 1000;
 /// The pull request a deep link left from: Enter on a check opens its run in
@@ -313,6 +317,8 @@ pub(super) struct Workspace {
     /// Actions: runs page, drilldown, logs and artifacts (`runs.rs`).
     actions: runs::View,
     refreshed_at: std::time::Instant,
+    progress_checked: Instant,
+    remote_kind: Option<crate::forge::provider::ProviderKind>,
     collapsed: BTreeSet<(u64, String)>,
     selected_files: BTreeMap<u64, String>,
     /// The Checks tab's selected check, by pull request (`checks.rs`).
@@ -351,6 +357,9 @@ pub(super) struct Workspace {
 impl Workspace {
     pub fn new(root: PathBuf) -> Self {
         let hide_list = views::list_hidden_preference(&root);
+        let remote_kind = crate::forge::detect::choose_remote(&root)
+            .ok()
+            .and_then(|remote| Self::forge_kind_for_host(&remote.host.to_string()));
         Self {
             root,
             active: lanes::Lanes::default(),
@@ -405,6 +414,8 @@ impl Workspace {
             attempt: 0,
             actions: runs::View::default(),
             refreshed_at: std::time::Instant::now(),
+            progress_checked: Instant::now(),
+            remote_kind,
             collapsed: BTreeSet::new(),
             selected_files: BTreeMap::new(),
             checks_selected: BTreeMap::new(),
@@ -543,14 +554,31 @@ impl Workspace {
         self.queue.is_empty() && self.active.idle()
     }
 
+    fn display_kind(&self) -> Option<crate::forge::provider::ProviderKind> {
+        if self.host.is_empty() {
+            self.remote_kind
+        } else {
+            self.forge_kind()
+        }
+    }
+
     pub fn terms(&self) -> &'static crate::forge::capability::Terms {
-        crate::forge::capability::terms_for(self.forge_kind())
+        crate::forge::capability::terms_for(self.display_kind())
+    }
+
+    pub(super) fn tab_names(&self) -> (&'static str, &'static str, &'static str) {
+        if self.display_kind().is_none() {
+            ("Reviews", "CI", "Notifications")
+        } else {
+            let terms = self.terms();
+            (terms.pr_plural, terms.actions_tab, terms.notifications_tab)
+        }
     }
 
     /// How this forge names a pull request's CI: (tab, field, the things counted). GitLab
     /// runs a pipeline of jobs; GitHub and Gitea/Forgejo report checks.
     pub(super) fn ci_words(&self) -> (&'static str, &'static str, &'static str) {
-        match self.forge_kind() {
+        match self.display_kind() {
             Some(crate::forge::provider::ProviderKind::GitLab) => ("Pipelines", "Pipeline", "jobs"),
             _ => ("Checks", "Checks", "checks"),
         }
@@ -941,6 +969,7 @@ impl Workspace {
             key,
             op,
             read_scope,
+            queued_at: Instant::now(),
         }
     }
 
@@ -1076,6 +1105,21 @@ impl Workspace {
             self.queue.push_back(request);
         }
     }
+    fn read_starts(&self) -> impl Iterator<Item = (&Key, Instant)> {
+        self.active
+            .requests()
+            .chain(&self.queue)
+            .filter(|request| matches!(request.op, Op::Read(..)))
+            .map(|request| (&request.key, request.queued_at))
+            .chain(self.warm_read_starts())
+    }
+
+    fn read_progress(&self, key: &Key) -> bool {
+        self.read_starts().any(|(pending, started)| {
+            pending == key && started.elapsed() >= super::READ_PROGRESS_DELAY
+        })
+    }
+
     fn value(&self, key: &Key) -> Option<&Value> {
         self.cache.get(key)?.as_ref().ok().map(|reply| &reply.value)
     }
@@ -1721,7 +1765,14 @@ impl Workspace {
         if self.page == 3 {
             self.poll_actions();
         }
+        // Repaint once as work crosses the delay, even if no key or reply arrives.
+        let now = Instant::now();
+        let previous = std::mem::replace(&mut self.progress_checked, now);
         changed
+            || self.read_starts().any(|(_, started)| {
+                let due = started + super::READ_PROGRESS_DELAY;
+                previous < due && due <= now
+            })
     }
     /// Start what the queue holds on the free lanes, in its order.
     ///
@@ -2512,6 +2563,21 @@ fn login(value: &Value) -> &str {
 mod list_tests {
     use super::*;
     use crate::screen::GitScreen;
+
+    #[test]
+    fn gitlab_tab_names_are_set_before_repository_discovery() {
+        let directory = tempfile::tempdir().unwrap();
+        let repo = git2::Repository::init(directory.path()).unwrap();
+        repo.remote("origin", "git@gitlab.com:group/repo.git")
+            .unwrap();
+
+        let workspace = Workspace::new(directory.path().to_path_buf());
+        assert!(workspace.host.is_empty());
+        assert_eq!(
+            workspace.tab_names(),
+            ("Merge requests", "Pipelines", "To-dos")
+        );
+    }
 
     #[test]
     fn advertised_commit_base_keeps_the_gitlab_fallback_before_detection() {

@@ -43,6 +43,7 @@ struct WriteOptions {
 
 struct Pending {
     request: Request,
+    started: std::time::Instant,
     stdout: Vec<u8>,
     stderr: Vec<u8>,
     clipped: bool,
@@ -82,6 +83,13 @@ impl Drop for Jobs {
 impl Jobs {
     fn count(&self) {
         RUNNING.store(self.pending.len(), Ordering::Relaxed);
+    }
+
+    pub fn read_started(&self, request: Request) -> Option<std::time::Instant> {
+        self.pending
+            .values()
+            .find(|pending| pending.request == request)
+            .map(|pending| pending.started)
     }
 
     pub fn preview_loading(&self) -> bool {
@@ -178,6 +186,7 @@ impl Jobs {
                 | Request::StagedPatch
                 | Request::Reflog
                 | Request::Stashes
+                | Request::Files
                 | Request::CommitInfo
         ) {
             let ids = self
@@ -248,6 +257,7 @@ impl Jobs {
             id,
             Pending {
                 request,
+                started: std::time::Instant::now(),
                 stdout: Vec::new(),
                 stderr: Vec::new(),
                 clipped: false,

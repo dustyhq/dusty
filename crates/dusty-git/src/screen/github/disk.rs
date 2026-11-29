@@ -6,7 +6,7 @@ use super::Key;
 use crate::forge::cache::{Cache, CacheKey, Envelope};
 use crate::forge::request::Payload;
 use crate::forge::request::Read;
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Instant;
@@ -52,7 +52,7 @@ pub(super) struct Disk {
     jobs: Option<Sender<Job>>,
     replies: Option<Receiver<Loaded>>,
     /// Keys asked of the disk and not answered yet.
-    pub(super) loading: HashSet<Key>,
+    pub(super) loading: HashMap<Key, Instant>,
     /// Answers that landed while `wait` waited for another key.
     early: Vec<Loaded>,
 }
@@ -67,7 +67,7 @@ impl Disk {
         cache_key: CacheKey,
         epoch: u64,
     ) {
-        if self.loading.contains(&key) {
+        if self.loading.contains_key(&key) {
             return;
         }
         if self.jobs.is_none() {
@@ -100,7 +100,7 @@ impl Disk {
         if let Some(jobs) = &self.jobs
             && jobs.send((key.clone(), what, cache_key, epoch)).is_ok()
         {
-            self.loading.insert(key);
+            self.loading.insert(key, Instant::now());
         }
     }
 

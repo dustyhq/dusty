@@ -489,7 +489,9 @@ pub(super) fn error_or_loading(workspace: &Workspace, key: &Key, rows: &mut Vec<
             true
         }
         None => {
-            rows.push(Line::text("Loading…", Style::Muted));
+            if workspace.read_progress(key) {
+                rows.push(Line::text("Loading…", Style::Muted));
+            }
             true
         }
     }
@@ -1704,6 +1706,10 @@ mod tests {
                 let list_key = app.github.list_key();
                 app.github.queue.push_back(Request::placeholder(list_key));
                 if width >= 190 {
+                    let row = app.frame(width, height).grid.row_text(footer);
+                    assert!(!row.contains("Refreshing…"), "{row}");
+                    app.github.queue.back_mut().unwrap().queued_at -=
+                        crate::screen::READ_PROGRESS_DELAY;
                     let row = app.frame(width, height).grid.row_text(footer);
                     assert!(row.contains("Refreshing…"), "{row}");
                 }

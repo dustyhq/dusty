@@ -214,7 +214,7 @@ fn fit(
     };
     let room = total.saturating_sub(budget[2]);
     let mut sizes = [0u16; 4];
-    if LISTS.iter().map(|&pane| want(pane)).sum::<u16>() <= room {
+    if LISTS.iter().map(|&pane| u32::from(want(pane))).sum::<u32>() <= u32::from(room) {
         for pane in LISTS {
             sizes[pane] = want(pane);
         }
@@ -339,6 +339,16 @@ mod tests {
                 "{width}x{height}: {lopsided:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_saturated_row_count_still_fits_the_rail() {
+        let lay = fitted(190, 48, false, [false; 4], [u16::MAX, 5, 0, 1]);
+        assert_eq!(lay.rail[0].y, lay.body.y);
+        for panes in lay.rail.windows(2) {
+            assert_eq!(panes[0].bottom(), panes[1].y);
+        }
+        assert_eq!(lay.rail[3].bottom(), lay.body.bottom());
     }
 
     #[test]

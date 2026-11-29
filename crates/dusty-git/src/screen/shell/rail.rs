@@ -1,5 +1,5 @@
 //! Rail panes: Changes, Branches, History and Stashes.
-use super::super::GitScreen;
+use super::super::{GitScreen, READ_PROGRESS_DELAY};
 use super::chrome::{self, Span, bold, st};
 use super::glyphs::{Glyph, glyph, lane};
 use super::layout::Rect;
@@ -47,17 +47,13 @@ pub(super) fn paint(app: &mut GitScreen, frame: &mut Frame, pane: usize, rect: R
         ),
         _ => (Glyph::Stash, "Stashes".into()),
     };
-    let loading = pane == 2
-        && (app.history_view == 0 && app.history_loading
-            || app.history_view == 1 && app.reflog_loading);
-    let mut count = if loading {
-        "…".to_owned()
-    } else {
+    let (known, started) = app.rail_read(pane);
+    let mut count = if known {
         match pane {
             0 if app.files_view == 0 && !app.all_files => app
                 .snapshot
                 .as_ref()
-                .map_or_else(|| "…".into(), |snapshot| snapshot.entries.len().to_string()),
+                .map_or_else(String::new, |snapshot| snapshot.entries.len().to_string()),
             1 if app.subview == 0 => app
                 .refs
                 .as_ref()
@@ -65,10 +61,12 @@ pub(super) fn paint(app: &mut GitScreen, frame: &mut Frame, pane: usize, rect: R
                 .to_string(),
             _ => rows.iter().filter(|row| !row.directory).count().to_string(),
         }
+    } else {
+        String::new()
     };
     if pane == 0 && app.file_selection_context() && !app.file_selection.marked.is_empty() {
         count = format!("{count} · {} marked", app.file_selection.marked.len());
-    } else if pane == 0 && app.files_view == 0 && !app.changes_flat() && !app.all_files {
+    } else if known && pane == 0 && app.files_view == 0 && !app.changes_flat() && !app.all_files {
         count = format!("{count} · tree");
     }
     // The working tree's total, as GitHub's `7 files changed, +21 −5`: `7 · +21 −5`.
@@ -84,10 +82,24 @@ pub(super) fn paint(app: &mut GitScreen, frame: &mut Frame, pane: usize, rect: R
         }
     }
     if filtering {
-        count = format!(
-            "/{query} · {}",
-            rows.iter().filter(|row| !row.directory).count()
-        );
+        count = format!("/{query}");
+        if known {
+            count = format!(
+                "{count} · {}",
+                rows.iter().filter(|row| !row.directory).count()
+            );
+        }
+    }
+    let opening_files = pane == 0
+        && app
+            .files_progress_started()
+            .is_some_and(|since| since.elapsed() >= READ_PROGRESS_DELAY);
+    if opening_files {
+        count = if count.is_empty() {
+            "Loading files…".into()
+        } else {
+            format!("{count} · Loading files…")
+        };
     }
     let title_spans: Vec<Span> = vec![
         (
@@ -147,22 +159,26 @@ pub(super) fn paint(app: &mut GitScreen, frame: &mut Frame, pane: usize, rect: R
             })
         }
         1 => {
-            let remotes = app
-                .refs
-                .as_ref()
-                .map_or(0, |refs| refs.branches.iter().filter(|b| b.remote).count());
             let locals = app
                 .refs
                 .as_ref()
-                .map_or(0, |refs| refs.branches.iter().filter(|b| !b.remote).count());
+                .map(|refs| refs.branches.iter().filter(|b| !b.remote).count());
+            let remotes = app
+                .remotes
+                .as_ref()
+                .and_then(|_| app.refs.as_ref())
+                .map(|refs| refs.branches.iter().filter(|b| b.remote).count());
+            let tags = app.tags.as_ref().map(Vec::len);
+            let label = |name: &str, count: Option<usize>| {
+                count.map_or_else(|| name.to_owned(), |count| format!("{name} {count}"))
+            };
             Some((
                 fit_tabs(
                     &[
-                        // Counts on every tab or on none.
                         vec![
-                            format!("Local {locals}"),
-                            format!("Remotes {remotes}"),
-                            format!("Tags {}", app.tags.len()),
+                            label("Local", locals),
+                            label("Remotes", remotes),
+                            label("Tags", tags),
                         ],
                         vec!["Local".into(), "Remotes".into(), "Tags".into()],
                     ],
@@ -203,13 +219,16 @@ pub(super) fn paint(app: &mut GitScreen, frame: &mut Frame, pane: usize, rect: R
     }
     let offset = app.offsets[pane];
     if rows.is_empty() {
-        let text = if filter.active() {
-            "No matches · / edit"
-        } else if pane == 0 && app.files_view != 0 && app.refs.is_none()
-            || pane == 0 && app.refreshing && app.snapshot.is_none()
-            || loading
-        {
+        let text = if pane == 2 && app.history_view == 1 && app.reflog_error.is_some() {
+            "Reflog unavailable"
+        } else if !known {
+            if opening_files || !started.is_some_and(|since| since.elapsed() >= READ_PROGRESS_DELAY)
+            {
+                return;
+            }
             "Loading…"
+        } else if filter.active() {
+            "No matches · / edit"
         } else if pane == 0 && app.files_view == 1 {
             "No worktrees"
         } else if pane == 0 && app.files_view == 2 {
@@ -219,8 +238,8 @@ pub(super) fn paint(app: &mut GitScreen, frame: &mut Frame, pane: usize, rect: R
                 .map_or("No submodules", String::as_str)
         } else if pane == 0 && app.changes_collapsed {
             "l / Enter expand"
-        } else if pane == 2 && app.history_view == 1 && app.reflog_error.is_some() {
-            "Reflog unavailable"
+        } else if pane == 0 && app.all_files {
+            "No files"
         } else if pane == 2 && app.history_view == 1 {
             "No reflog entries"
         } else {
@@ -812,7 +831,7 @@ fn ref_chips(app: &GitScreen, refs: &[String]) -> Vec<(String, GitChip)> {
             } else if reference == "HEAD" {
                 return None;
             } else if reference.contains('/')
-                && app.remotes.iter().any(|remote| {
+                && app.remotes.iter().flatten().any(|remote| {
                     remote
                         .split_whitespace()
                         .next()

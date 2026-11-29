@@ -1105,18 +1105,24 @@ impl Workspace {
     }
 
     /// `All 10`, `Failing 1`, `Running 0`, `Mine 3` (Mine only when the login is known):
-    /// every tab counted, 0 included, so the row never mixes counted and bare tabs (r15
-    /// gitlab-01). The list pane paints only the state filters; `All` is the selected
+    /// counts are shown only once the selected source has loaded. The list pane paints only the state filters; `All` is the selected
     /// source above it, so section 0 is no chip.
     fn section_tabs(&self) -> Vec<String> {
         let login = self.viewer_login();
         let runs = self.filtered_runs();
+        let known = self.value(&Key::Runs(self.workflow_id())).is_some();
         let count = |section| {
             runs.iter()
                 .filter(|run| self.in_section(run, section, login.as_deref()))
                 .count()
         };
-        let tab = |name: &str, count: usize| format!("{name} {count}");
+        let tab = |name: &str, count: usize| {
+            if known {
+                format!("{name} {count}")
+            } else {
+                name.to_owned()
+            }
+        };
         let mut tabs = vec![
             tab("All", runs.len()),
             tab("Failing", count(1)),
@@ -1149,7 +1155,8 @@ impl Workspace {
             Some(Err(error)) => (calm(self, error), GitRole::Removed),
             None => match self.blocked(&key) {
                 Some((headline, hint)) => (format!("{headline} · {hint}"), GitRole::Muted),
-                None => ("Loading…".into(), GitRole::Muted),
+                None if self.read_progress(&key) => ("Loading…".into(), GitRole::Muted),
+                None => (String::new(), GitRole::Muted),
             },
             Some(Ok(_)) if self.runs().is_empty() => (format!("No {noun}s yet"), GitRole::Muted),
             Some(Ok(_)) => {
@@ -1541,7 +1548,14 @@ impl Workspace {
                     GitRole::Muted,
                 );
             }
-            None => return Body::Message("Loading log…".into(), GitRole::Muted),
+            None => {
+                let text = if self.read_progress(&Key::Log(id)) {
+                    "Loading log…"
+                } else {
+                    ""
+                };
+                return Body::Message(text.into(), GitRole::Muted);
+            }
         };
         if raw == crate::forge::provider::gitea::NEVER_RAN {
             return Body::Message(raw.to_owned(), GitRole::Muted);
@@ -1615,11 +1629,12 @@ impl Workspace {
         let id = number(job, "databaseId");
         let at = step.map_or(0, |step| step.number);
         match self.log_body(job, step, step.is_none()) {
-            Body::Message(text, role) => rows.push(Row::new(
+            Body::Message(text, role) if !text.is_empty() => rows.push(Row::new(
                 Node::Note(id, at),
                 depth,
                 vec![(text, st(role, PANE))],
             )),
+            Body::Message(..) => {}
             Body::Lines { lines, skip } => {
                 for (index, line) in lines.iter().enumerate().skip(skip) {
                     let mut row = Row::new(Node::Line(id, at, index), depth, Vec::new());
@@ -1796,7 +1811,10 @@ impl Workspace {
         }
         let note = |text: String, role| Row::new(Node::Note(0, 0), 1, vec![(text, st(role, PANE))]);
         match state {
-            None => rows.push(note("Loading artifacts…".into(), GitRole::Muted)),
+            None if self.read_progress(&Key::Artifacts(id)) => {
+                rows.push(note("Loading artifacts…".into(), GitRole::Muted));
+            }
+            None => {}
             Some(Err(error)) => rows.push(note(calm(self, error), GitRole::Removed)),
             Some(Ok(_)) => {
                 for artifact in artifacts {
@@ -1838,9 +1856,10 @@ impl Workspace {
                         continue;
                     }
                     match self.cache.get(&files_key) {
-                        None => {
-                            rows.push(member_note("Reading the archive…".into(), GitRole::Muted))
+                        None if self.read_progress(&files_key) => {
+                            rows.push(member_note("Reading the archive…".into(), GitRole::Muted));
                         }
+                        None => {}
                         Some(Err(error)) => {
                             rows.push(member_note(calm(self, error), GitRole::Removed))
                         }
@@ -3985,7 +4004,7 @@ pub(in crate::screen) fn frame(app: &mut GitScreen, width: u16, height: u16) -> 
             &mut frame.grid,
             body,
             &[(
-                app.github.terms().actions_tab.to_owned(),
+                app.github.tab_names().1.to_owned(),
                 bold(GitRole::Text, PANE),
             )],
             "",
@@ -3994,7 +4013,7 @@ pub(in crate::screen) fn frame(app: &mut GitScreen, width: u16, height: u16) -> 
         let text = Rect::new(2, 2, body.w - 4, body.h - 2);
         if let Some(Err(error)) = app.github.cache.get(&Key::Repository) {
             paint_connection_error(&mut frame.grid, &app.github, text, error);
-        } else {
+        } else if app.github.read_progress(&Key::Repository) {
             frame.grid.put_text_clipped(
                 text.x,
                 text.y,
@@ -4483,10 +4502,13 @@ fn paint_run(
         let (text, role) = if let Some(id) = ws.run_target() {
             match ws.cache.get(&Key::Run(id, ws.attempt)) {
                 Some(Err(error)) => (calm(ws, error), GitRole::Removed),
-                _ => ("Loading…".to_owned(), GitRole::Muted),
+                None if ws.read_progress(&Key::Run(id, ws.attempt)) => {
+                    ("Loading…".to_owned(), GitRole::Muted)
+                }
+                _ => return,
             }
-        } else if history.is_some_and(Result::is_err) {
-            // The history pane already explains why the list could not be loaded.
+        } else if history.is_none_or(Result::is_err) && rect.w < frame.grid.width() {
+            // The list pane shows progress or explains why its own read failed.
             return;
         } else if history.is_some_and(Result::is_ok) && ws.runs().is_empty() {
             // Why `d` would refuse stays on screen here, not only in a toast that fades.
@@ -4685,9 +4707,12 @@ fn paint_run(
         paint_attempts(frame, ws, area, mode);
         return;
     }
-    let message = match ws.cache.get(&Key::Run(id, ws.attempt)) {
+    let key = Key::Run(id, ws.attempt);
+    let jobs_known = ws.value(&key).is_some();
+    let message = match ws.cache.get(&key) {
         Some(Err(error)) => Some((calm(ws, error), GitRole::Removed)),
-        None => Some(("Loading jobs…".to_owned(), GitRole::Muted)),
+        None if ws.read_progress(&key) => Some(("Loading jobs…".to_owned(), GitRole::Muted)),
+        None => return,
         Some(Ok(_)) => None,
     };
     let rows = if message.is_some() {
@@ -4706,7 +4731,8 @@ fn paint_run(
         let finished = ws
             .run_value(id)
             .is_some_and(|run| State::of(run).finished());
-        if rows.is_empty()
+        if jobs_known
+            && rows.is_empty()
             && finished
             && area.h > 1
             && ws.capabilities().artifacts_list.reason().is_none()
@@ -5817,6 +5843,19 @@ mod tests {
         workspace.run_id = Some(501);
         workspace.sync_actions();
         workspace
+    }
+
+    #[test]
+    fn section_counts_wait_for_the_selected_runs() {
+        let mut workspace = workspace();
+        let key = Key::Runs(workspace.workflow_id());
+        let result = workspace.cache.remove(&key).unwrap();
+        let tabs = workspace.section_tabs();
+        assert_eq!(&tabs[..3], ["All", "Failing", "Running"]);
+
+        workspace.cache.insert(key, result);
+        let tabs = workspace.section_tabs();
+        assert_eq!(&tabs[..3], ["All 1", "Failing 1", "Running 0"]);
     }
 
     fn actions_screen() -> (tempfile::TempDir, GitScreen) {

@@ -37,7 +37,9 @@ const DIFF_REFRESHING: &str = "The diff is refreshing; wait before changing code
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+const READ_PROGRESS_DELAY: Duration = Duration::from_millis(300);
 use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Debug, Eq, PartialEq)]
@@ -473,6 +475,7 @@ pub struct GitScreen {
     history_info: Vec<shell::HistoryInfo>,
     history_graph: Vec<shell::graph::GraphRow>,
     history_loading: bool,
+    history_known: bool,
     /// How many commits History reads (`HISTORY_PAGE` at first, more as the cursor nears
     /// the end, all of them on `End`), and whether the last read stopped at that limit.
     history_limit: usize,
@@ -491,14 +494,14 @@ pub struct GitScreen {
     /// The last action's receipt, shown at the top of the reader until the next action.
     receipt: Option<(ReceiptTone, String)>,
     reflog: Vec<sidebar::ReflogEntry>,
-    reflog_loading: bool,
+    reflog_known: bool,
     reflog_error: Option<String>,
     /// Keep identity-bound recovery/reference forms until the worker accepts the effect.
     reflog_submitting: bool,
     history_target: Option<(PathBuf, OsString)>,
-    stashes: Vec<StashEntry>,
-    tags: Vec<String>,
-    remotes: Vec<String>,
+    stashes: Option<Vec<StashEntry>>,
+    tags: Option<Vec<String>>,
+    remotes: Option<Vec<String>>,
     focus: usize,
     last_list: usize,
     subview: usize,
@@ -531,6 +534,8 @@ pub struct GitScreen {
     message_visible: usize,
     staged: bool,
     all_files: bool,
+    files_requested: bool,
+    files_known: bool,
     files: memo::Files,
     /// `rows(pane)` for Changes and History, kept until what they are built from changes.
     rows_memo: memo::RowsMemo,
@@ -555,6 +560,8 @@ pub struct GitScreen {
     branch_mutation: bool,
     refreshing: bool,
     refs_loading: bool,
+    refresh_started: Instant,
+    progress_checked: Instant,
     refreshing_after_write: bool,
     /// The embedded host updates this before every input event.
     pub write_refusal: Option<String>,
@@ -568,11 +575,8 @@ pub struct GitScreen {
     mode_labels: [String; 3],
     /// `<leader> e` hid the rail: the reader takes the Git tab's whole width.
     rail_hidden: bool,
-    /// The rail's content counts (`shell::rail_rows`), taken once status and refs first
-    /// arrive: panes are sized by content at open and never move after.
-    rail_rows: Option<[u16; 4]>,
-    /// The first rail frame painted before those counts were known (`shell::rail_rows`).
-    rail_unsized: Option<std::time::Instant>,
+    /// Counts and stash collapse state from the first visible four-pane rail.
+    rail_sizing: Option<([u16; 4], bool)>,
     /// A modal screen's commit message closed with Esc or `q`: the next `c` starts from it.
     commit_draft: Option<(String, String)>,
     /// `s` (stage only) or `u` (unstage only) for the staging key being handled; `-` toggles.
@@ -633,6 +637,7 @@ impl GitScreen {
             history_info: Vec::new(),
             history_graph: Vec::new(),
             history_loading: false,
+            history_known: false,
             history_limit: HISTORY_PAGE,
             history_more: false,
             history_to_end: false,
@@ -643,13 +648,13 @@ impl GitScreen {
             changes_tree: false,
             receipt: None,
             reflog: Vec::new(),
-            reflog_loading: false,
+            reflog_known: false,
             reflog_error: None,
             reflog_submitting: false,
             history_target: None,
-            stashes: Vec::new(),
-            tags: Vec::new(),
-            remotes: Vec::new(),
+            stashes: None,
+            tags: None,
+            remotes: None,
             focus: 0,
             last_list: 0,
             subview: 0,
@@ -680,6 +685,8 @@ impl GitScreen {
             message_visible: 0,
             staged: false,
             all_files: false,
+            files_requested: false,
+            files_known: false,
             files: Default::default(),
             rows_memo: Default::default(),
             status_rows: None,
@@ -698,6 +705,8 @@ impl GitScreen {
             branch_mutation: false,
             refreshing: false,
             refs_loading: false,
+            refresh_started: Instant::now(),
+            progress_checked: Instant::now(),
             refreshing_after_write: false,
             write_refusal: None,
             modal: false,
@@ -705,8 +714,7 @@ impl GitScreen {
             box_registers: crate::editor::RegisterStore::default(),
             mode_labels: ["NORMAL".into(), "INSERT".into(), "VISUAL".into()],
             rail_hidden: false,
-            rail_rows: None,
-            rail_unsized: None,
+            rail_sizing: None,
             commit_draft: None,
             stage_intent: None,
             stage_notice: None,
@@ -753,11 +761,11 @@ impl GitScreen {
             self.github.open_link(page, item);
         }
     }
-    /// The rail's panes have their sizes for the session (`shell::rail_rows`): a
+    /// The rail's panes have their sizes for the session: a
     /// readiness wait for tests that compare pane positions. Sizes are taken while a frame
     /// paints, so a wait on this must paint too.
     pub fn panes_sized(&self) -> bool {
-        self.rail_rows.is_some()
+        self.rail_sizing.is_some()
     }
     pub fn busy(&self) -> bool {
         self.busy || self.refreshing_after_write || self.github.writing()
@@ -787,6 +795,58 @@ impl GitScreen {
             2 => 5,
             _ => 6,
         }
+    }
+    // A missing result stays unknown even if its read fails. Known rows (including
+    // a known empty list) stay on screen while a refresh runs.
+    fn rail_read(&self, pane: usize) -> (bool, Option<Instant>) {
+        let (known, request) = match pane {
+            0 if self.files_view != 0 => {
+                return (
+                    self.refs.is_some(),
+                    self.refs_loading.then_some(self.refresh_started),
+                );
+            }
+            0 => {
+                return (
+                    self.snapshot.is_some(),
+                    self.refreshing.then_some(self.refresh_started),
+                );
+            }
+            1 if self.subview == 2 => (self.remotes.is_some(), Request::Remotes),
+            1 if self.subview == 3 => (self.tags.is_some(), Request::Tags),
+            1 => {
+                return (
+                    self.refs.is_some(),
+                    self.refs_loading.then_some(self.refresh_started),
+                );
+            }
+            2 if self.history_view == 1 => (self.reflog_known, Request::Reflog),
+            2 => (self.history_known, Request::History),
+            _ => (self.stashes.is_some(), Request::Stashes),
+        };
+        (known, self.jobs.read_started(request))
+    }
+    fn files_progress_started(&self) -> Option<Instant> {
+        if !self.files_requested || self.last_list != 0 || self.files_view != 0 {
+            return None;
+        }
+        self.jobs.read_started(Request::Files).or_else(|| {
+            (self.snapshot.is_none() && self.refreshing).then_some(self.refresh_started)
+        })
+    }
+    fn poll_rail_progress(&mut self) -> bool {
+        let now = Instant::now();
+        let previous = std::mem::replace(&mut self.progress_checked, now);
+        (0..4)
+            .filter_map(|pane| {
+                let (known, started) = self.rail_read(pane);
+                started.filter(|_| !known)
+            })
+            .chain(self.files_progress_started())
+            .any(|started| {
+                let due = started + READ_PROGRESS_DELAY;
+                previous < due && due <= now
+            })
     }
     /// The rows of rail pane `pane`, built afresh; `rows` keeps them (`memo.rs`).
     fn build_rows(&self, pane: usize) -> Vec<Row> {
@@ -830,6 +890,7 @@ impl GitScreen {
                 _ => self
                     .tags
                     .iter()
+                    .flatten()
                     .map(|r| plain(r.clone(), r.into()))
                     .collect(),
             },
@@ -853,6 +914,7 @@ impl GitScreen {
             _ => self
                 .stashes
                 .iter()
+                .flatten()
                 .map(|stash| {
                     plain(
                         format!("{}: {}", stash.reference, stash.subject),
@@ -875,6 +937,7 @@ impl GitScreen {
     fn stash_for_row(&self, row: &Row) -> Option<&StashEntry> {
         self.stashes
             .iter()
+            .flatten()
             .find(|stash| row.value == Path::new(&stash.reference))
     }
     fn preview_staged(&self) -> bool {
@@ -894,6 +957,7 @@ impl GitScreen {
             self.history_target = None;
         }
         self.jobs.cancel_reads();
+        self.refresh_started = Instant::now();
         self.ref_preview = None;
         self.refreshing = true;
         self.status
@@ -914,7 +978,7 @@ impl GitScreen {
             .map_err(|e| e.to_string());
         self.refs_loading = refs.is_ok();
         refs?;
-        if self.all_files {
+        if self.all_files || self.files_requested {
             self.list_files()?;
         }
         self.refresh_head_context();
@@ -1000,6 +1064,7 @@ impl GitScreen {
     }
     /// History's commits and their graph.
     fn set_history(&mut self, history: Vec<(String, String)>, info: Vec<shell::HistoryInfo>) {
+        self.history_known = true;
         self.history_graph = shell::graph::rows(
             &info
                 .iter()
@@ -1360,15 +1425,15 @@ impl GitScreen {
                     reload_preview |= self.last_list == 2 && self.history_view == 0;
                 }
                 (Request::Reflog, Ok(text)) => {
-                    self.reflog_loading = false;
                     self.reflog_error = None;
+                    self.reflog_known = true;
                     self.reflog = sidebar::ReflogEntry::parse(&text);
                     reload_preview |= self.last_list == 2 && self.history_view == 1;
                 }
                 (Request::Reflog, Err(error)) => {
-                    self.reflog_loading = false;
                     if git_head_id(&self.root).ok() == Some(None) {
                         self.reflog.clear();
+                        self.reflog_known = true;
                     } else {
                         self.reflog_error = Some(error.clone());
                         self.notice = error;
@@ -1387,21 +1452,26 @@ impl GitScreen {
                 (Request::StagedPatch, Ok(text)) => self.staged_patch = text,
                 (Request::StagedPatch, Err(_)) => self.staged_patch.clear(),
                 (Request::Stashes, Ok(text)) => {
-                    self.stashes = text.lines().filter_map(StashEntry::parse).collect();
+                    self.stashes = Some(text.lines().filter_map(StashEntry::parse).collect());
                     reload_preview |= self.last_list == 3;
                 }
                 (Request::Files, Ok(text)) => {
                     self.files = std::sync::Arc::new(
                         text.split_terminator('\0').map(PathBuf::from).collect(),
                     );
+                    self.files_known = true;
                     reload_preview |= self.last_list == 0 && self.all_files;
                 }
+                (Request::Files, Err(_)) => {
+                    self.files_requested = false;
+                    self.notice = "Couldn't list files. Press F to try again.".into();
+                }
                 (Request::Tags, Ok(text)) => {
-                    self.tags = text.lines().map(Into::into).collect();
+                    self.tags = Some(text.lines().map(Into::into).collect());
                     reload_preview |= self.last_list == 1 && self.subview == 3;
                 }
                 (Request::Remotes, Ok(text)) => {
-                    self.remotes = text.lines().map(Into::into).collect();
+                    self.remotes = Some(text.lines().map(Into::into).collect());
                     reload_preview |= self.last_list == 1 && self.subview == 2;
                 }
                 (Request::History, Err(_))
@@ -1411,13 +1481,21 @@ impl GitScreen {
                         .is_some_and(|_| git_head_id(&self.root).ok() == Some(None)) =>
                 {
                     self.history_loading = false;
-                    self.history = Default::default();
+                    self.set_history(Vec::new(), Vec::new());
                 }
                 (Request::History, Err(error)) => {
                     self.history_loading = false;
                     self.notice = error;
                 }
                 (_, Err(e)) => self.notice = e,
+            }
+        }
+        if self.files_requested && self.files_known && self.snapshot.is_some() {
+            self.files_requested = false;
+            if self.page == 0 && self.last_list == 0 && self.files_view == 0 {
+                self.set_all_files(true);
+                changed = true;
+                reload_preview = true;
             }
         }
         if changed {
@@ -1450,11 +1528,12 @@ impl GitScreen {
             false
         };
         self.restore_rewrite_diagnostic();
+        let progress_changed = self.poll_rail_progress();
         if let Some(error) = web_pr_error {
             self.notice = error;
             changed = true;
         }
-        changed || github_changed || tutor_changed
+        changed || github_changed || tutor_changed || progress_changed
     }
     fn poll_conflict_continue(&mut self) -> bool {
         let Some(result) = self.continue_worker.poll() else {
@@ -1566,15 +1645,15 @@ impl GitScreen {
                 if let Some(id) = id {
                     self.load_commit(id);
                 }
-            } else if !(self.history_view == 0 && self.history_loading
-                || self.history_view == 1 && self.reflog_loading)
-            {
+            } else {
                 self.commit = None;
                 self.jobs.cancel_preview();
                 self.preview_args = None;
                 self.preview_cursor = None;
                 self.preview = if self.history_view == 1 && self.reflog_error.is_some() {
-                    self.reflog_error.as_deref().unwrap_or("Reflog unavailable")
+                    "Reflog unavailable"
+                } else if !self.rail_read(2).0 {
+                    ""
                 } else if self.filters[self.slot(2)].active() {
                     "No history matches · / edit filter · Esc clear"
                 } else if self.history_view == 1 {
@@ -1593,10 +1672,10 @@ impl GitScreen {
         let Some(row) = self.selected_row() else {
             self.preview_args = None;
             self.preview_cursor = None;
-            self.preview = if self.filters[self.slot(self.last_list)].active() {
+            self.preview = if !self.rail_read(self.last_list).0 {
+                ""
+            } else if self.filters[self.slot(self.last_list)].active() {
                 "No matches · / edit filter · Esc clear"
-            } else if self.last_list == 0 && self.files_view != 0 && self.refs.is_none() {
-                "Loading repository data…"
             } else if self.last_list == 0 && self.files_view == 1 {
                 "No worktrees"
             } else if self.last_list == 0 && self.files_view == 2 {
@@ -1607,6 +1686,8 @@ impl GitScreen {
                     .unwrap_or("No submodules")
             } else if self.last_list == 0 && self.changes_collapsed {
                 "Changes folded · l / Enter expand"
+            } else if self.last_list == 0 && self.all_files {
+                "No files"
             } else if self.last_list == 0 {
                 "Working tree clean"
             } else {
@@ -1627,6 +1708,7 @@ impl GitScreen {
             self.preview = self
                 .remotes
                 .iter()
+                .flatten()
                 .filter(|line| {
                     line.split_whitespace()
                         .next()
@@ -1797,9 +1879,7 @@ impl GitScreen {
         // No commits yet: an empty History, not `fatal: bad revision 'HEAD'`.
         let unborn = reference == "HEAD" && root == self.root && self.unborn();
         if unborn && !self.any_branch() {
-            self.history = Default::default();
-            self.history_info.clear();
-            self.history_graph.clear();
+            self.set_history(Vec::new(), Vec::new());
             self.history_loading = false;
             return Ok(());
         }
@@ -1855,6 +1935,12 @@ impl GitScreen {
         self.history_to_end = false;
         let result = self.reload_history();
         self.report(result);
+    }
+    fn set_all_files(&mut self, enabled: bool) {
+        self.clear_file_selection();
+        self.all_files = enabled;
+        self.staged = false;
+        self.clamp();
     }
     fn list_files(&mut self) -> Result<(), String> {
         self.run(
@@ -3095,6 +3181,7 @@ impl GitScreen {
                     } else if self.focus == 4 && self.last_list == 0 && self.files_view == 0 {
                         self.clear_file_selection();
                         self.staged = !self.staged;
+                        self.files_requested = false;
                         self.all_files = false;
                         self.load_preview();
                     }
@@ -3367,14 +3454,21 @@ impl GitScreen {
                             self.clamp();
                         }
                         KeyCode::Char('F') if self.last_list == 0 && self.files_view == 0 => {
-                            self.clear_file_selection();
-                            self.all_files = !self.all_files;
-                            self.staged = false;
                             if self.all_files {
+                                self.set_all_files(false);
+                                self.load_preview();
+                            } else if self.files_requested {
+                                self.files_requested = false;
+                            } else if self.files_known && self.snapshot.is_some() {
+                                self.set_all_files(true);
+                                self.load_preview();
                                 let result = self.list_files();
                                 self.report(result);
+                            } else {
+                                let result = self.list_files();
+                                self.files_requested = result.is_ok();
+                                self.report(result);
                             }
-                            self.load_preview();
                         }
                         // Toggle the changed files in the current scope.
                         KeyCode::Char('a')
@@ -3389,6 +3483,7 @@ impl GitScreen {
                         KeyCode::Char('i') if self.last_list == 0 && self.files_view == 0 => {
                             self.clear_file_selection();
                             self.staged = !self.staged;
+                            self.files_requested = false;
                             self.all_files = false;
                         }
                         // On Submodules `u` stays init · update; `-` unstages a pointer there.
@@ -3607,7 +3702,7 @@ impl GitScreen {
         use SpatialDirection::{Down, Left, Right, Up};
 
         // Narrow mode shows a full Stashes pane, even when there are no stashes yet.
-        let stashes_collapsed = self.stashes.is_empty()
+        let stashes_collapsed = self.stashes.as_ref().is_some_and(Vec::is_empty)
             && matches!(
                 self.layout_mode,
                 shell::layout::Mode::Wide | shell::layout::Mode::Medium
@@ -4095,6 +4190,24 @@ mod context_tests {
         assert_eq!((screen.focus, screen.selected[0]), (0, 0));
         assert!(!screen.file_selection.active());
         assert_eq!(screen.file_selection.marked, expected);
+    }
+
+    #[test]
+    fn the_first_rail_keeps_its_boundaries_when_stashes_load() {
+        let directory = tempfile::tempdir().unwrap();
+        git2::Repository::init(directory.path()).unwrap();
+        let mut screen = GitScreen::open(directory.path()).unwrap();
+        let stash_top = |screen: &mut GitScreen| {
+            let frame = screen.frame(190, 100);
+            (0..100)
+                .find(|&y| frame.grid.row_text(y).contains("Stashes"))
+                .unwrap()
+        };
+        // At this height the unknown stash list has more than the three rows an empty
+        // stash list would otherwise get.
+        let before = stash_top(&mut screen);
+        screen.stashes = Some(Vec::new());
+        assert_eq!(stash_top(&mut screen), before);
     }
 
     #[test]
@@ -4824,7 +4937,11 @@ mod context_tests {
         };
         let wait_for_stashes = |screen: &mut GitScreen, count| {
             let deadline = std::time::Instant::now() + Duration::from_secs(20);
-            while screen.stashes.len() != count {
+            while screen
+                .stashes
+                .as_ref()
+                .is_none_or(|stashes| stashes.len() != count)
+            {
                 assert!(
                     std::time::Instant::now() < deadline,
                     "Stashes did not reload"
