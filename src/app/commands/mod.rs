@@ -1487,8 +1487,8 @@ impl App {
         authority: CommandAuthority,
     ) -> bool {
         let authority = self.effect_authority.restrict(&authority);
-        // Keys typed while a command is pending wait for it; only host input is held,
-        // because a held invocation is replayed without the caller's grants.
+        // Internal host continuations retain their order while a command waits. Live input
+        // cancels foreground plugin callbacks before it reaches this path.
         if authority == CommandAuthority::Host
             && !invocation.id.as_str().starts_with("lsp.incoming.")
             && self.input.hold_invocation(&invocation)
@@ -1500,11 +1500,11 @@ impl App {
             return false;
         }
         // Clipboard deferral currently stores native input, not a caller's grants.
-        if authority != CommandAuthority::Host && self.clipboard.waiting() {
-            self.show_error("clipboard input is pending");
-            return false;
-        }
-        if self.clipboard.waiting() {
+        if self.clipboard.waiting() && !invocation.id.as_str().starts_with("lsp.incoming.") {
+            if authority != CommandAuthority::Host {
+                self.show_error("clipboard input is pending");
+                return false;
+            }
             self.clipboard
                 .defer(crate::app::editing::clipboard::DeferredInput::Invocation(
                     invocation,
@@ -1541,6 +1541,12 @@ impl App {
                 )
             }
         {
+            self.clipboard
+                .capture_target(&self.state, invocation.target.view);
+            self.start_progress_notice(
+                crate::app::notifications::ProgressNotice::Clipboard,
+                "Reading clipboard…".into(),
+            );
             return true;
         }
         if invocation.id.as_str() == "edit.operator"
@@ -1742,6 +1748,7 @@ impl App {
         match outcome {
             Ok(outcome) => {
                 if let Some(pending) = outcome.pending {
+                    let foreground = self.input.pending_input_command().is_none();
                     self.plugin_command_pending(pending);
                     self.input.suspend_command(
                         pending,
@@ -1751,6 +1758,12 @@ impl App {
                             suppress_repeat,
                         },
                     );
+                    if foreground && self.input.pending_input_command() == Some(pending) {
+                        self.start_progress_notice(
+                            crate::app::notifications::ProgressNotice::PluginCommand,
+                            "Running command…".into(),
+                        );
+                    }
                     for effect in outcome.effects {
                         if !self.process_effect_checked(AppEffect::Authorized {
                             authority: outcome.authority.clone(),

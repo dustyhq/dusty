@@ -220,15 +220,15 @@ The status line runs along the bottom of the screen, under the terminal panel. I
 
 ## Terminal
 
-`Ctrl-/` and `Ctrl-\\` are aliases for the same `terminal.toggle` command in the editor, explorer, dashboard and terminal contexts. From the editor, explorer or dashboard they open the default terminal or focus the existing dock; from the terminal they return focus to the editor without hiding or stopping the process. Double Escape enters terminal Normal mode; Visual selection and yanks use the ordinary register system. `:terminal.list` opens a selectable terminal-session menu rather than a transient message.
+`Ctrl-/` and `Ctrl-\\` are aliases for the same `terminal.toggle` command in the editor, explorer, dashboard and terminal contexts. From the editor, explorer or dashboard they open the default terminal or focus the existing dock; from the terminal they return focus to the editor without hiding or stopping the process. `Ctrl-]` enters terminal Normal mode; Visual selection and yanks use the ordinary register system. `:terminal.list` opens a selectable terminal-session menu rather than a transient message.
 
 The pane title shows the shell/program and shortened working directory. A program's
 OSC 0/2 title replaces that title until it is cleared. The first focused terminal
-briefly shows the configured key for leaving terminal input mode (Double Escape
+briefly shows the configured key for leaving terminal input mode (`Ctrl-]`
 by default); `[ui.terminal_panel].input_hint_ms` controls its duration, with `0`
 disabling it. The dashboard adapts to the space left above a docked terminal.
 
-For terminal key help, press Escape twice to enter Normal mode, then `?`. Close
+For terminal key help, press `Ctrl-]` to enter Normal mode, then `?`. Close
 help and press `i` to return to shell input; `?` typed in shell input still reaches
 the child process.
 
@@ -257,7 +257,7 @@ Run `agent.float`, `agent.fullscreen`, or `agent.dock` from the command palette 
 move the current session without restarting it or changing the saved setting.
 In a floating or fullscreen agent, Escape in Normal mode hides the window;
 `Ctrl-h/j/k/l` hands the keyboard to the window in that direction when there is
-one. For a terminal agent, press Escape twice to enter terminal Normal mode.
+one. For a terminal agent, press `Ctrl-]` to enter terminal Normal mode.
 
 ## Git
 

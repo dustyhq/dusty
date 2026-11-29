@@ -372,12 +372,8 @@ pub fn run_interactive(
     application.window_session.observe_size(terminal.size()?);
     application.clipboard.enable(&application.state.registers);
 
-    // Polls since the screen last changed or input arrived. Background results are only
-    // picked up between polls, so the loop polls quickly while things happen and slows to
-    // IDLE_POLL once the screen has been still for IDLE_AFTER polls. Input always wakes it.
-    const IDLE_AFTER: u32 = 60;
-    const IDLE_POLL: Duration = Duration::from_millis(250);
-    let mut still_polls = 0u32;
+    // Worker mailboxes cannot interrupt the terminal wait on all platforms. Keep that
+    // wait to a frame even when the screen is unchanged, without repainting idle frames.
     let mut drawn = None;
     let mut drawn_logo = None;
     let mut input_arrived = true;
@@ -411,7 +407,7 @@ pub fn run_interactive(
         application.process_lsp_project_root();
         application.process_nix_lsp_workspace();
         application.process_dap_project_root();
-        application.process_lsp_events();
+        let lsp_busy = application.process_lsp_events();
         application.process_lsp_retry();
         application.process_format_on_save_deadline();
         application.process_disk_changes();
@@ -476,12 +472,6 @@ pub fn run_interactive(
             application.window_session.height(),
         );
         let logo_frame = application.ui.dashboard_logo_frame;
-        // A paint that only moved the logo's dust is not activity: an idle dashboard still
-        // slows down and wakes once per frame of dust.
-        let only_dust = !input_arrived
-            && !terminal.needs_full_draw()
-            && drawn == Some(inputs)
-            && drawn_logo != Some(logo_frame);
         let holding = application.hold_first_frame(user_input);
         let git_frame = if application.git_screen_visible
             && (input_arrived || terminal.needs_full_draw() || drawn != Some(inputs))
@@ -494,7 +484,7 @@ pub fn run_interactive(
         } else {
             None
         };
-        let painted = application.draw_before_startup_reads(|application| {
+        application.draw_before_startup_reads(|application| {
             if holding {
                 Ok(false)
             } else if input_arrived
@@ -517,27 +507,25 @@ pub fn run_interactive(
         input_arrived &= holding;
         user_input &= holding;
         application.schedule_recovery_work();
-        still_polls = if painted && !only_dust {
-            0
+        let poll = if lsp_busy {
+            Duration::ZERO
         } else {
-            still_polls.saturating_add(1)
-        };
-        let poll = Duration::from_millis(EVENT_POLL_MS);
-        let poll = if still_polls < IDLE_AFTER {
-            poll
-        } else {
-            poll.max(IDLE_POLL)
+            Duration::from_millis(EVENT_POLL_MS)
         };
         let poll = logo_wait.map_or(poll, |wait| poll.min(wait));
         let poll = application.media_wait().map_or(poll, |wait| poll.min(wait));
-        let poll = application
-            .terminal_session
-            .sync_deadline()
-            .map_or(poll, |deadline| {
-                poll.min(deadline.saturating_duration_since(std::time::Instant::now()))
-            });
+        let now = Instant::now();
+        let poll = [
+            application.terminal_session.sync_deadline(),
+            application.keymap_deadline(),
+            application.progress_notice_deadline(),
+        ]
+        .into_iter()
+        .flatten()
+        .fold(poll, |poll, deadline| {
+            poll.min(deadline.saturating_duration_since(now))
+        });
         if let Some(event) = terminal.poll_event(poll)? {
-            still_polls = 0;
             input_arrived = true;
             user_input = true;
             if matches!(event, UiEvent::Resize(_, _)) {

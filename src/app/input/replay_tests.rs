@@ -212,30 +212,33 @@ fn resume_wrapper(app: &mut crate::app::App) -> bool {
 }
 
 #[test]
-fn wrapper_pending_holds_keys_and_replays_them_in_order() {
+fn escape_cancels_a_pending_wrapper_without_holding_the_next_keys() {
     let mut session = wrapped_session();
     let app = &mut session.application;
     let buffer = app.state.active_buffer_id().unwrap();
-    keys(app, &["x", "i", "1", "2", "escape"]);
-    assert_eq!(app.state.buffers[buffer].text.to_string(), "abcdef");
-    assert!(resume_wrapper(app));
+    keys(app, &["x"]);
+    let pending = app.input.pending_input_command().unwrap();
+    keys(app, &["escape", "i", "1", "2", "escape"]);
     assert!(!app.input.command_pending());
-    assert_eq!(app.state.buffers[buffer].text.to_string(), "12bcdef");
+    assert!(!app.commands.is_pending(pending));
+    assert_eq!(app.state.buffers[buffer].text.to_string(), "12abcdef");
 }
 
 #[test]
-fn wrapper_completion_records_dot_once_and_dot_waits_before_later_keys() {
+fn wrapper_completion_records_dot_once() {
     let mut session = wrapped_session();
     let app = &mut session.application;
     let before = app.input.repeat_plan(100, None).unwrap();
-    keys(app, &["x", ".", "l"]);
+    keys(app, &["x"]);
     assert_eq!(app.input.repeat_plan(100, None).unwrap(), before);
     assert!(resume_wrapper(app));
     let plan = app.input.repeat_plan(100, None).unwrap();
     assert_eq!(plan.len(), 1);
     assert_eq!(plan[0].id.as_str(), "edit.delete_char");
+    keys(app, &["."]);
     assert!(app.input.command_pending());
     assert!(resume_wrapper(app));
+    keys(app, &["l"]);
     assert!(!app.input.command_pending());
     assert_eq!(
         app.state.buffers[app.state.active_buffer_id().unwrap()]
@@ -255,9 +258,10 @@ fn wrapper_completion_records_dot_once_and_dot_waits_before_later_keys() {
 fn wrapper_completion_records_one_macro_step_and_replay_waits() {
     let mut session = wrapped_session();
     let app = &mut session.application;
-    keys(app, &["q", "a", "x", "l", "q"]);
+    keys(app, &["q", "a", "x"]);
     assert!(app.input.recording_macro.as_ref().unwrap().1.is_empty());
     assert!(resume_wrapper(app));
+    keys(app, &["l", "q"]);
     let recorded = app.state.registers.get_macro('a').unwrap();
     assert_eq!(recorded.len(), 2);
     assert_eq!(recorded[0].id.as_str(), "edit.delete_char");
@@ -275,11 +279,11 @@ fn wrapper_completion_records_one_macro_step_and_replay_waits() {
 }
 
 #[test]
-fn failed_wrapper_resume_releases_keys_without_recording_the_command() {
+fn failed_wrapper_resume_does_not_record_the_command() {
     let mut session = wrapped_session();
     let app = &mut session.application;
     let before = app.input.repeat_plan(100, None).unwrap();
-    keys(app, &["q", "a", "x", "l", "q"]);
+    keys(app, &["q", "a", "x"]);
     let pending = app.input.pending_input_command().unwrap();
     assert!(
         !app.process_effect_checked(crate::app::commands::AppEffect::CommandResume {
@@ -292,18 +296,20 @@ fn failed_wrapper_resume_releases_keys_without_recording_the_command() {
     );
     assert!(!app.input.command_pending());
     assert_eq!(app.input.repeat_plan(100, None).unwrap(), before);
+    keys(app, &["l", "q"]);
     let recorded = app.state.registers.get_macro('a').unwrap();
     assert_eq!(recorded.len(), 1);
     assert_eq!(recorded[0].id.as_str(), "view.cursor.move");
 }
 
 #[test]
-fn unloaded_wrapper_releases_held_keys() {
+fn unloaded_wrapper_releases_pending_command() {
     let mut session = wrapped_session();
     let app = &mut session.application;
-    keys(app, &["x", "l"]);
+    keys(app, &["x"]);
     app.commands.unregister_plugin("wrapper");
     app.flush_keymap_timeout();
+    keys(app, &["l"]);
     assert!(!app.input.command_pending());
     assert_eq!(
         app.state.views[app.state.active_view().unwrap()]
@@ -335,7 +341,7 @@ fn incoming_lsp_wait_does_not_replace_or_release_the_keyboard_command() {
             |_, _, _, _| Ok(CommandWrapperAction::Pending(Vec::new())),
         )
         .unwrap();
-    keys(app, &["x", "l"]);
+    keys(app, &["x"]);
     let keyboard = app.input.pending_input_command().unwrap();
     let incoming = CommandInvocation::new(&command, InvocationSource::Startup)
         .unwrap()
@@ -369,6 +375,7 @@ fn incoming_lsp_wait_does_not_replace_or_release_the_keyboard_command() {
     assert!(resume_wrapper(app));
     assert!(!app.input.command_pending());
     assert!(app.input.pending_commands.is_empty());
+    keys(app, &["l"]);
     assert_eq!(
         app.state.buffers[app.state.active_buffer_id().unwrap()]
             .text

@@ -571,7 +571,17 @@ impl App {
 }
 
 impl App {
+    pub(in crate::app) fn cancel_clipboard_paste(&mut self) {
+        if self.clipboard.cancel_pull() {
+            self.finish_progress_notice(crate::app::notifications::ProgressNotice::Clipboard);
+            self.cancel_macro_replay();
+        }
+    }
+
     pub(in crate::app) fn process_clipboard_paste(&mut self) {
+        if !self.clipboard.target_current(&self.state) {
+            self.cancel_clipboard_paste();
+        }
         let source = self.state.window_version();
         let enabled = self.state.policy.registers_enabled;
         let was_waiting = self.clipboard.waiting();
@@ -581,6 +591,9 @@ impl App {
             .finish_pull(&mut self.state.value.registers, enabled, &source);
         if self.state.registers.revision() != revision {
             self.state.revision = self.state.revision.wrapping_add(1);
+        }
+        if was_waiting && !self.clipboard.waiting() {
+            self.finish_progress_notice(crate::app::notifications::ProgressNotice::Clipboard);
         }
         let cancelled = match paste {
             Ok(Some(invocation)) => {

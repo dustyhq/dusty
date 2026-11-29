@@ -1944,7 +1944,9 @@ fn lsp_feature_label(method: &str) -> &'static str {
 }
 
 impl App {
-    pub(in crate::app) fn process_lsp_events(&mut self) {
+    pub(in crate::app) fn process_lsp_events(&mut self) -> bool {
+        const EVENT_BUDGET: Duration = Duration::from_millis(4);
+        let started = Instant::now();
         for error in self.language.retry_configurations() {
             self.show_error(error);
         }
@@ -1953,9 +1955,12 @@ impl App {
         }
         // Give the terminal a chance to handle input between bursts. Keep command order,
         // but only rebuild Problems once for consecutive diagnostic publications.
-        let started = Instant::now();
+        // A full batch or an exhausted time budget may leave events queued; the caller
+        // polls again without waiting.
+        let mut used_budget = true;
         for _ in 0..32 {
             let Some(owned) = self.language.poll_event() else {
+                used_budget = false;
                 break;
             };
             if matches!(owned.event, LspEvent::Diagnostics { .. }) {
@@ -1964,7 +1969,7 @@ impl App {
                 self.sync_ui_diagnostics();
             }
             self.route_lsp_event(owned);
-            if started.elapsed() >= Duration::from_millis(4) {
+            if started.elapsed() >= EVENT_BUDGET {
                 break;
             }
         }
@@ -1976,6 +1981,7 @@ impl App {
         {
             self.finish_lsp_edit_progress(id);
         }
+        used_budget
     }
 
     fn finish_lsp_edit_progress(&mut self, id: u64) {

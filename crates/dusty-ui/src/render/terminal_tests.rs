@@ -158,13 +158,13 @@ fn terminal_is_a_full_width_bottom_dock_with_direct_cells_and_focus_cursor() {
     assert!(tab_row.contains("shell"));
     assert!(!tab_row.contains("TERMINAL"));
 
-    ui.terminal_panel.as_mut().unwrap().input_hint = Some("Esc Esc → Normal mode".into());
+    ui.terminal_panel.as_mut().unwrap().input_hint = Some("ctrl-] → Normal mode".into());
     let hinted = render(&state, &ui, &config, &loaded.dashboard, 80, 20);
     assert!(
         hinted
             .grid
             .row_text(geometry.top)
-            .contains("Esc Esc → Normal mode")
+            .contains("ctrl-] → Normal mode")
     );
     let mut editor_ui = ui;
     editor_ui.terminal_panel.as_mut().expect("terminal").focused = false;

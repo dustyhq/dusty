@@ -14,7 +14,7 @@ pub(in crate::app) fn press(app: &mut App, key: char) {
 }
 
 #[test]
-pub(in crate::app) fn clipboard_paste_finishes_before_later_input_or_macro_commands() {
+pub(in crate::app) fn clipboard_keys_cancel_a_paste_but_macro_commands_keep_their_order() {
     for macro_commands in [false, true] {
         let (_app_dirs, mut app) = app();
         app.set_dashboard_visibility(false);
@@ -47,9 +47,13 @@ pub(in crate::app) fn clipboard_paste_finishes_before_later_input_or_macro_comma
                 CommandInvocation::new("edit.delete_char", InvocationSource::Macro).unwrap(),
             );
         } else {
-            press(&mut app, 'h');
-            press(&mut app, 'h');
             press(&mut app, 'x');
+            assert!(!app.clipboard.waiting());
+            assert_eq!(app.state.buffers[buffer].text.to_string(), "ac");
+            reply.send(Some("XY".into())).unwrap();
+            app.process_clipboard_paste();
+            assert_eq!(app.state.buffers[buffer].text.to_string(), "ac");
+            continue;
         }
         assert_eq!(app.state.views[view].cursor, ByteOffset(1));
         assert_eq!(app.state.buffers[buffer].text.to_string(), "abc");
@@ -100,7 +104,7 @@ pub(in crate::app) fn clipboard_macro_stops_after_a_failed_command_following_a_p
 }
 
 #[test]
-pub(in crate::app) fn clipboard_failed_reads_stop_suspended_macros_but_release_later_keys() {
+pub(in crate::app) fn clipboard_failed_reads_stop_suspended_macros() {
     let (_app_dirs, mut app) = app();
     app.set_dashboard_visibility(false);
     let (buffer, view) = app
@@ -120,9 +124,9 @@ pub(in crate::app) fn clipboard_failed_reads_stop_suspended_macros_but_release_l
     );
     app.clipboard = session;
     app.clipboard.append_deferred(continuation);
-    press(&mut app, 'l');
     reply.send(None).unwrap();
     app.process_clipboard_paste();
+    press(&mut app, 'l');
     assert_eq!(app.state.buffers[buffer].text.to_string(), "abc");
     assert_eq!(app.state.views[view].cursor, ByteOffset(1));
     assert_eq!(app.input.replay_depth(), 0);
@@ -180,9 +184,9 @@ pub(in crate::app) fn clipboard_deferred_macros_expand_before_later_input() {
     app.invoke(
         invocation("macro.replay").with_argument("register", CommandValue::String("a".into())),
     );
+    app.process_clipboard_paste();
+    app.process_clipboard_paste();
     press(&mut app, 'h');
-    app.process_clipboard_paste();
-    app.process_clipboard_paste();
     assert_eq!(app.state.buffers[buffer].text.to_string(), "aXXc");
     assert_eq!(app.state.views[view].cursor, ByteOffset(2));
     assert_eq!(app.input.replay_depth(), 0);
@@ -198,12 +202,13 @@ pub(in crate::app) fn clipboard_counted_macros_finish_each_replay_before_startin
         .unwrap();
     app.clipboard = Clipboard::pending_copy_fixture(app.state.registers.revision(), "X");
     app.state.registers.set_macro('a', vec![paste()]);
-    for key in "20@ah".chars() {
+    for key in "20@a".chars() {
         press(&mut app, key);
     }
     for _ in 0..20 {
         app.process_clipboard_paste();
     }
+    press(&mut app, 'h');
     assert!(!app.clipboard.waiting());
     assert_eq!(
         app.state.buffers[buffer].text.to_string(),
@@ -215,7 +220,7 @@ pub(in crate::app) fn clipboard_counted_macros_finish_each_replay_before_startin
 }
 
 #[test]
-pub(in crate::app) fn clipboard_failed_paste_reports_error_and_releases_later_input() {
+pub(in crate::app) fn clipboard_failed_paste_reports_error_without_using_the_old_register() {
     let (_app_dirs, mut app) = app();
     app.set_dashboard_visibility(false);
     let (buffer, view) = app
@@ -240,9 +245,9 @@ pub(in crate::app) fn clipboard_failed_paste_reports_error_and_releases_later_in
         app.state.registers.revision(),
     );
     app.clipboard = session;
-    press(&mut app, 'l');
     reply.send(None).unwrap();
     app.process_clipboard_paste();
+    press(&mut app, 'l');
     assert_eq!(app.state.buffers[buffer].text.to_string(), "abc");
     assert_eq!(app.state.views[view].cursor, ByteOffset(1));
     assert!(app.ui.notification_error);

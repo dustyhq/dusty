@@ -1047,9 +1047,10 @@ fn terminal_panel_focus_cycle_resize_and_close_preserve_independent_sessions() {
             .len(),
         2
     );
-    app.handle_configured_key("escape".parse::<KeyEvent>().expect("first Escape"));
+    app.handle_configured_key("escape".parse::<KeyEvent>().expect("Escape"));
+    assert!(app.keymap_deadline().is_none());
     assert_eq!(app.active_input_context(), "terminal");
-    app.handle_configured_key("escape".parse::<KeyEvent>().expect("second Escape"));
+    app.handle_configured_key("ctrl-]".parse::<KeyEvent>().expect("Normal mode shortcut"));
     assert_eq!(app.active_input_context(), "terminal_normal");
     app.handle_configured_key("v".parse::<KeyEvent>().expect("visual"));
     assert_eq!(app.active_input_context(), "terminal_visual");
@@ -1941,8 +1942,7 @@ fn real_pty_geometry_ack_focus_placement_and_cross_tab_keep_one_process() {
         ),
         (Some(1), Some(1), Some(1))
     );
-    driver.key("escape");
-    driver.key("escape");
+    driver.key("ctrl-]");
     assert_eq!(
         driver.terminal_mode(),
         Some(crate::ui::TerminalPanelMode::Normal)
@@ -2110,8 +2110,7 @@ fn real_pty_geometry_ack_focus_placement_and_cross_tab_keep_one_process() {
         thread::sleep(Duration::from_millis(2));
     }
     assert!(!contains(&driver, "ACK:hidden-must-not-route"));
-    driver.key("escape");
-    driver.key("escape");
+    driver.key("ctrl-]");
     assert_eq!(
         driver.terminal_mode(),
         Some(crate::ui::TerminalPanelMode::Normal)
@@ -2694,7 +2693,7 @@ fn typing_after_terminal_exit_keeps_the_editor_unchanged() {
         driver.key(key);
     }
     assert_eq!(driver.context(), "terminal");
-    driver.key("escape");
+    driver.key("ctrl-]");
     assert_eq!(driver.context(), "terminal_normal");
 
     driver.key("shift-enter");
@@ -2756,7 +2755,7 @@ fn exited_terminal_footer_keeps_the_normal_and_visual_cursor_visible() {
     let rect = driver.application().terminal_rect(exited).unwrap();
     assert_eq!(rect.width, 40);
     let footer_y = rect.y + rect.height - 1;
-    for key in ["escape", "escape", "G"] {
+    for key in ["ctrl-]", "G"] {
         driver.key(key);
     }
     assert_eq!(driver.terminal_mode(), Some(TerminalPanelMode::Normal));
@@ -2808,8 +2807,7 @@ fn close_exited_shell_over_insert_buffer(driver: &mut crate::app::tests::driver:
     app.terminal_session.select(id);
     app.set_terminal_focus(true);
     app.sync_terminal_panel();
-    driver.key("escape");
-    driver.key("escape");
+    driver.key("ctrl-]");
     assert_eq!(driver.context(), "terminal_normal");
 
     driver.key("q");

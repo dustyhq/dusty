@@ -22,7 +22,8 @@ use std::time::Instant;
 
 use crate::editor::CommandInvocation;
 
-use crate::editor::EditorWindowVersion;
+use crate::editor::text::{ByteOffset, TextVersion};
+use crate::editor::{BufferId, EditorMode, EditorState, EditorWindowVersion, Selection, ViewId};
 
 use crate::editor::RegisterShape;
 
@@ -81,6 +82,31 @@ pub(in crate::app) enum DeferredInput {
     MacroReplay(char, u64),
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct PasteTarget {
+    view: ViewId,
+    buffer: BufferId,
+    text: TextVersion,
+    cursor: ByteOffset,
+    mode: EditorMode,
+    selection: Option<Selection>,
+}
+
+impl PasteTarget {
+    fn capture(state: &EditorState, id: ViewId) -> Option<Self> {
+        let view = state.views.get(id)?;
+        let buffer = state.buffers.get(view.buffer)?;
+        Some(Self {
+            view: id,
+            buffer: view.buffer,
+            text: buffer.text.source_version(),
+            cursor: view.cursor,
+            mode: view.mode,
+            selection: view.selection,
+        })
+    }
+}
+
 #[derive(Debug, Default)]
 pub(in crate::app) struct Clipboard {
     enabled: bool,
@@ -90,7 +116,9 @@ pub(in crate::app) struct Clipboard {
     copying: Option<(mpsc::Receiver<bool>, String)>,
     queued: Option<String>,
     reading: Option<mpsc::Receiver<Option<String>>>,
+    discard_read: bool,
     paste: Option<(CommandInvocation, EditorWindowVersion, u64)>,
+    target: Option<PasteTarget>,
     deferred: VecDeque<DeferredInput>,
     paste_ready: bool,
 }
@@ -169,6 +197,28 @@ impl Clipboard {
         self.paste.is_some()
     }
 
+    pub(in crate::app) fn capture_target(&mut self, state: &EditorState, view: Option<ViewId>) {
+        self.target = view.and_then(|id| PasteTarget::capture(state, id));
+    }
+
+    pub(in crate::app) fn target_current(&self, state: &EditorState) -> bool {
+        self.target
+            .as_ref()
+            .is_none_or(|target| PasteTarget::capture(state, target.view).as_ref() == Some(target))
+    }
+
+    pub(in crate::app) fn cancel_pull(&mut self) -> bool {
+        if self.paste.take().is_none() {
+            return false;
+        }
+        // Keep the old worker until it finishes so repeated cancellations cannot pile up
+        // providers. A new paste never uses the abandoned result.
+        self.discard_read = self.reading.is_some();
+        self.target = None;
+        self.deferred.clear();
+        true
+    }
+
     pub(in crate::app) fn defer(&mut self, input: DeferredInput) {
         self.deferred.push_back(input);
     }
@@ -199,13 +249,22 @@ impl Clipboard {
         if std::mem::take(&mut self.paste_ready) {
             return false;
         }
-        let Some(tool) = self.tool.filter(|_| self.enabled) else {
+        if self.tool.is_none() || !self.enabled {
             return false;
-        };
+        }
         if shared {
             self.queue_copy(registers);
         }
         let primary = invocation.register == Some('*');
+        self.paste = Some((invocation.clone(), source, registers.revision()));
+        if self.reading.is_none() {
+            self.start_read(primary);
+        }
+        true
+    }
+
+    fn start_read(&mut self, primary: bool) {
+        let Some(tool) = self.tool else { return };
         let pending_copy = (!primary)
             .then(|| {
                 self.queued
@@ -214,20 +273,16 @@ impl Clipboard {
                     .cloned()
             })
             .flatten();
-        if self.reading.is_none() {
-            let (sender, receiver) = mpsc::channel();
-            if let Some(text) = pending_copy {
-                // A paste immediately after a yank must not race the clipboard writer.
-                let _ = sender.send(Some(text));
-            } else {
-                thread::spawn(move || {
-                    let _ = sender.send(read(tool, primary));
-                });
-            }
-            self.reading = Some(receiver);
+        let (sender, receiver) = mpsc::channel();
+        if let Some(text) = pending_copy {
+            // A paste immediately after a yank must not race the clipboard writer.
+            let _ = sender.send(Some(text));
+        } else {
+            thread::spawn(move || {
+                let _ = sender.send(read(tool, primary));
+            });
         }
-        self.paste = Some((invocation.clone(), source, registers.revision()));
-        true
+        self.reading = Some(receiver);
     }
 
     pub(in crate::app) fn finish_pull(
@@ -245,7 +300,19 @@ impl Clipboard {
             Err(mpsc::TryRecvError::Disconnected) => None,
         };
         self.reading = None;
+        if std::mem::take(&mut self.discard_read) {
+            if let Some((invocation, source, revision)) = &self.paste {
+                if source == current && *revision == registers.revision() {
+                    self.start_read(invocation.register == Some('*'));
+                } else {
+                    self.paste = None;
+                    self.target = None;
+                }
+            }
+            return Ok(None);
+        }
         let (invocation, source, revision) = self.paste.take().expect("pending clipboard paste");
+        self.target = None;
         if &source != current || revision != registers.revision() {
             return Ok(None);
         }

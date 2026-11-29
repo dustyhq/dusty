@@ -23,6 +23,8 @@ pub(in crate::app) enum ProgressNotice {
     ExplorerMutation,
     WorkspaceSearch,
     GitAbort,
+    Clipboard,
+    PluginCommand,
 }
 
 /// Owns notification insertion, expiry, history and telemetry writers.
@@ -277,6 +279,20 @@ impl App {
         if visible {
             self.project_notice();
         }
+    }
+
+    pub(super) fn progress_notice_deadline(&self) -> Option<Instant> {
+        if self.notices.current().is_some_and(|(error, _)| error)
+            || self.notices.is_warning()
+            || self.notices.visible_progress.is_some()
+        {
+            return None;
+        }
+        self.notices
+            .pending_progress
+            .iter()
+            .map(|(_, due, _)| *due)
+            .min()
     }
 
     pub(in crate::app) fn update_notification_timer(&mut self) {

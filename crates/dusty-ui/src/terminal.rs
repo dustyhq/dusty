@@ -1347,13 +1347,16 @@ fn normalize_keyboard_event(event: Event, legacy: bool) -> Option<UiEvent> {
     match event {
         Event::Key(key) => {
             let code = match key.code {
-                // Legacy terminal protocols encode Ctrl+\\ as 0x1c and
-                // Ctrl+/ (Ctrl+_) as 0x1f. Crossterm exposes those bytes as
-                // Ctrl+4 and Ctrl+7; restore the conventional logical keys so
+                // Legacy terminal protocols encode Ctrl+\\, Ctrl+], and Ctrl+/
+                // (Ctrl+_) as 0x1c, 0x1d, and 0x1f. Crossterm exposes those bytes
+                // as Ctrl+4, Ctrl+5, and Ctrl+7; restore the logical keys so
                 // configurable bindings behave the same with and without an
                 // enhanced keyboard protocol.
                 CtKeyCode::Char('4') if legacy && key.modifiers.contains(KeyModifiers::CONTROL) => {
                     KeyCode::Char('\\')
+                }
+                CtKeyCode::Char('5') if legacy && key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    KeyCode::Char(']')
                 }
                 CtKeyCode::Char('7') if legacy && key.modifiers.contains(KeyModifiers::CONTROL) => {
                     KeyCode::Char('/')

@@ -720,12 +720,12 @@ keys = "<ctrl-/><wait>"
 
 [[step]]
 chapter = "Terminal"
-text = "In the terminal `esc` `esc` switches to Normal mode to scroll and copy with `v` and `y`; `i` types again and `ctrl-/` hides it."
-press = "Press `esc` twice."
+text = "Press `ctrl-]` in the terminal to enter Normal mode and scroll or copy with `v` and `y`. Press `i` to type again."
+press = "Press `ctrl-]`."
 done = ["terminal.mode.normal"]
 resume_from_previous = true
 terminal = true
-keys = "<escape><escape>"
+keys = "<ctrl-]>"
 
 [[step]]
 chapter = "Terminal"

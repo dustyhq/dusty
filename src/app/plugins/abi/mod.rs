@@ -410,6 +410,15 @@ impl App {
             .waiting
             .remove(&key)
             .expect("matched callback");
+        if waiting
+            .pending
+            .is_some_and(|pending| !self.commands.is_pending(pending))
+        {
+            source.source_actions_allowed = false;
+            source.execution.error = None;
+            source.execution.confirmation_requests.clear();
+            return;
+        }
         let execution = &mut source.execution;
         if !self.extension.is_active_load(&key.0, waiting.origin.load())
             || Instant::now() > waiting.deadline
@@ -994,7 +1003,9 @@ impl App {
             if !current {
                 self.extension.abi.waiting.remove(&key);
             }
-            if let Some(pending) = pending {
+            if let Some(pending) = pending
+                && self.commands.is_pending(pending)
+            {
                 self.cancel_plugin_pending_command(pending);
                 self.show_error("plugin command timed out or unloaded");
             }

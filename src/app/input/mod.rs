@@ -2442,15 +2442,21 @@ impl App {
             self.cancel_debug_threads();
             self.cancel_tutor_start();
         }
+        if matches!(
+            event,
+            UiEvent::Key {
+                kind: KeyInputKind::Press | KeyInputKind::Repeat,
+                ..
+            } | UiEvent::Paste(_)
+                | UiEvent::FocusLost
+        ) || matches!(&event, UiEvent::Mouse { key, .. } if key.code != KeyCode::MouseMove)
+        {
+            self.cancel_interrupted_input();
+        }
         if self.input.command_pending() && !matches!(event, UiEvent::Resize(_, _)) {
             self.input
                 .held_input
                 .push_back(crate::app::editing::clipboard::DeferredInput::Event(event));
-            return;
-        }
-        if self.clipboard.waiting() && !matches!(event, UiEvent::Resize(_, _)) {
-            self.clipboard
-                .defer(crate::app::editing::clipboard::DeferredInput::Event(event));
             return;
         }
         if matches!(event, UiEvent::Key { .. }) {
@@ -3061,6 +3067,7 @@ impl App {
 impl App {
     #[cfg(test)]
     pub(in crate::app) fn handle_configured_key(&mut self, key: KeyEvent) {
+        self.cancel_interrupted_input();
         self.handle_configured_key_with_kind(key, KeyInputKind::Press);
     }
 
@@ -3087,13 +3094,6 @@ impl App {
             return;
         }
         self.reconcile_named_mode();
-        if self.clipboard.waiting() {
-            self.clipboard
-                .defer(crate::app::editing::clipboard::DeferredInput::Event(
-                    UiEvent::Key { key, kind },
-                ));
-            return;
-        }
         let context = self.active_input_context();
         if matches!(
             context.as_str(),
@@ -3106,8 +3106,8 @@ impl App {
     }
 
     /// A terminal whose program ended reads like a pager: unmodified `q` or Enter closes it,
-    /// and in Input mode other plain keys are swallowed without moving focus. Two consecutive
-    /// Escapes still enter Normal mode; navigation, copy, and Ctrl/Alt bindings work as usual.
+    /// and in Input mode other plain keys are swallowed without moving focus.
+    /// The Normal mode shortcut and other Ctrl/Alt bindings work as usual.
     fn handle_ended_terminal_key(
         &mut self,
         key: &KeyEvent,
@@ -3441,6 +3441,7 @@ impl App {
 
 impl App {
     pub(in crate::app) fn handle_configured_paste(&mut self, text: String) {
+        self.cancel_interrupted_input();
         if self.input_replacement_pending() || self.select_replacement_pending() {
             return;
         }
@@ -3565,6 +3566,25 @@ impl App {
 }
 
 impl App {
+    pub(super) fn keymap_deadline(&self) -> Option<Instant> {
+        if self.input.command_pending() || self.clipboard.waiting() {
+            return None;
+        }
+        self.input
+            .pending
+            .as_ref()
+            .and_then(|pending| pending.deadline)
+            .into_iter()
+            .chain(
+                self.input
+                    .release_keymap
+                    .pending
+                    .as_ref()
+                    .map(|pending| pending.deadline),
+            )
+            .min()
+    }
+
     pub(in crate::app) fn flush_keymap_timeout(&mut self) {
         let cancelled: Vec<_> = self
             .input
@@ -3731,8 +3751,8 @@ impl InputState {
         if self.pending_commands.contains_key(&id) {
             return;
         }
-        // Incoming server handlers can wait without stopping typing. Nested plugin calls
-        // share the outer command's input hold, but retain their own continuation.
+        // Incoming server handlers do not own foreground input. Nested plugin calls
+        // retain their own continuation, while the outer command owns replay.
         if !invocation
             .invocation
             .id
@@ -3853,6 +3873,26 @@ impl InputState {
 }
 
 impl App {
+    fn cancel_interrupted_input(&mut self) {
+        self.cancel_clipboard_paste();
+        if let Some(id) = self.input.pending_input
+            && self.input.pending_commands.get(&id).is_some_and(|pending| {
+                // These built-ins carry the actual keystrokes, not an optional action.
+                // Dropping an asynchronous wrapper would silently lose typed text.
+                pending.wrapper
+                    && !matches!(
+                        pending.invocation.id.as_str(),
+                        "edit.insert_text"
+                            | "edit.backspace"
+                            | "edit.replace_text"
+                            | "edit.replace_backspace"
+                    )
+            })
+        {
+            self.cancel_plugin_pending_command(id);
+        }
+    }
+
     pub(in crate::app) fn complete_input_command(
         &mut self,
         id: crate::editor::PendingCommandId,
@@ -3865,6 +3905,7 @@ impl App {
         {
             return;
         }
+        self.finish_progress_notice(crate::app::notifications::ProgressNotice::PluginCommand);
         if succeeded {
             self.continue_macro_replay();
         } else {

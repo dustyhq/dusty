@@ -3614,9 +3614,9 @@ keys = "escape"
 command = "terminal.send"
 arguments = { text = "\u001b" }
 [[keymap]]
-id = "builtin.terminal.surface.terminal-mode-normal.double-escape"
+id = "builtin.terminal.surface.terminal-mode-normal.ctrl-right-bracket"
 context = "terminal"
-keys = "escape escape"
+keys = "ctrl-]"
 command = "terminal.mode.normal"
 [[keymap]]
 id = "builtin.terminal.surface.terminal-send.enter"
