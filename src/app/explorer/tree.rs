@@ -44,6 +44,7 @@ pub(in crate::app) struct ExplorerNode {
     pub(in crate::app) root: RootId,
     pub(in crate::app) path: PathBuf,
     pub(in crate::app) name: String,
+    folded_name: String,
     pub(in crate::app) kind: ExplorerKind,
     pub(in crate::app) load: ExplorerLoadState,
     pub(in crate::app) pending_load: Option<u64>,
@@ -51,12 +52,13 @@ pub(in crate::app) struct ExplorerNode {
 }
 
 #[derive(Clone, Debug, Default)]
-struct ExplorerData {
+pub(super) struct ExplorerData {
     nodes: BTreeMap<ExplorerNodeId, ExplorerNode>,
     by_path: HashMap<PathBuf, ExplorerNodeId>,
     roots: Vec<ExplorerNodeId>,
     next_id: u64,
     root_revision: u64,
+    structure_revision: u64,
 }
 
 /// One tree view over shared directory data. Selection, expansion, filter and
@@ -67,6 +69,9 @@ pub(in crate::app) struct ExplorerState {
     selected: Option<ExplorerNodeId>,
     expanded: BTreeSet<ExplorerNodeId>,
     filter: String,
+    needle: String,
+    matches: usize,
+    first_match: Option<ExplorerNodeId>,
     visible_nodes: Vec<ExplorerNodeId>,
     visible_positions: HashMap<ExplorerNodeId, usize>,
     projection_revision: u64,
@@ -79,6 +84,9 @@ impl Default for ExplorerState {
             selected: None,
             expanded: BTreeSet::new(),
             filter: String::new(),
+            needle: String::new(),
+            matches: 0,
+            first_match: None,
             visible_nodes: Vec::new(),
             visible_positions: HashMap::new(),
             projection_revision: 0,
@@ -93,10 +101,18 @@ impl ExplorerState {
         self.clone()
     }
 
-    /// Adopt a newer shared data snapshot without adopting another view's
-    /// selection, expansion or filter state.
-    pub(in crate::app) fn synchronize_data_from(&mut self, source: &Self) {
-        self.data = source.data.clone();
+    pub(super) fn shared_data(&self) -> Arc<ExplorerData> {
+        Arc::clone(&self.data)
+    }
+
+    /// Adopt listing data, not another view's selection, expansion or filter.
+    pub(super) fn synchronize_data_from(&mut self, source: &Arc<ExplorerData>) {
+        let changed = self.data.structure_revision != source.structure_revision;
+        self.data = Arc::clone(source);
+        if !changed {
+            self.touch_projection();
+            return;
+        }
         self.selected = self
             .selected
             .filter(|id| self.data.nodes.contains_key(id))
@@ -138,6 +154,7 @@ impl ExplorerState {
                     root: root.id,
                     path: root.identity.canonical_path.clone(),
                     name: root.name.clone(),
+                    folded_name: root.name.to_lowercase(),
                     kind: ExplorerKind::Root,
                     load: ExplorerLoadState::Unloaded,
                     pending_load: None,
@@ -146,6 +163,7 @@ impl ExplorerState {
             );
         }
         data.root_revision = root_revision;
+        data.structure_revision = data.structure_revision.saturating_add(1);
         self.selected = self
             .selected
             .filter(|id| data.nodes.contains_key(id))
@@ -162,15 +180,17 @@ impl ExplorerState {
         if !matches!(node.kind, ExplorerKind::Root | ExplorerKind::Directory) {
             return false;
         }
-        if matches!(
+        let expanded = matches!(
             node.load,
             ExplorerLoadState::Unloaded | ExplorerLoadState::Error
         ) && self.filter.is_empty()
-        {
-            self.expanded.insert(node.id);
-        }
+            && self.expanded.insert(node.id);
         node.pending_load = Some(request_id);
-        self.rebuild_visible_projection();
+        if expanded && !node.children.is_empty() {
+            self.rebuild_visible_projection();
+        } else {
+            self.touch_projection();
+        }
         true
     }
 
@@ -199,6 +219,7 @@ impl ExplorerState {
             .filter_map(|id| data.nodes.get(id).map(|child| (child.path.clone(), *id)))
             .collect::<HashMap<_, _>>();
         let mut ids = Vec::new();
+        let mut names_changed = false;
         for child in children {
             if child.path.parent() != Some(parent_path.as_path())
                 || data
@@ -216,8 +237,11 @@ impl ExplorerState {
                 if let Some(old) = data.nodes.get_mut(&id) {
                     old.parent = Some(node);
                     old.root = root;
-                    old.name = child.name;
-                    old.path = child.path.clone();
+                    if old.name != child.name {
+                        old.folded_name = child.name.to_lowercase();
+                        old.name = child.name;
+                        names_changed = true;
+                    }
                 }
                 id
             } else {
@@ -233,6 +257,7 @@ impl ExplorerState {
                         parent: Some(node),
                         root,
                         path: child.path,
+                        folded_name: child.name.to_lowercase(),
                         name: child.name,
                         kind: child.kind,
                         load: ExplorerLoadState::Unloaded,
@@ -244,6 +269,7 @@ impl ExplorerState {
             };
             ids.push(id);
         }
+        let structure_changed = names_changed || ids != old_children;
         let retained = ids.iter().copied().collect::<HashSet<_>>();
         for old in old_children {
             if !retained.contains(&old) {
@@ -262,7 +288,12 @@ impl ExplorerState {
             parent.load = ExplorerLoadState::Loaded;
             parent.pending_load = None;
         }
-        self.rebuild_visible_projection();
+        if structure_changed {
+            data.structure_revision = data.structure_revision.saturating_add(1);
+            self.rebuild_visible_projection();
+        } else {
+            self.touch_projection();
+        }
         true
     }
 
@@ -278,7 +309,7 @@ impl ExplorerState {
             changed = true;
         }
         if changed {
-            self.rebuild_visible_projection();
+            self.touch_projection();
         }
     }
 
@@ -291,15 +322,41 @@ impl ExplorerState {
         if !self.expanded.remove(&id) {
             self.expanded.insert(id);
         }
-        self.rebuild_visible_projection();
+        if self.filter.is_empty() {
+            self.rebuild_visible_projection();
+        } else {
+            self.touch_projection();
+        }
     }
 
     pub(in crate::app) fn set_filter(&mut self, filter: impl Into<String>) {
         let filter = filter.into();
         if self.filter != filter {
+            let needle = filter.to_lowercase();
             self.filter = filter;
-            self.rebuild_visible_projection();
+            if self.needle != needle {
+                self.needle = needle;
+                self.rebuild_visible_projection();
+            }
         }
+    }
+
+    pub(super) fn match_count(&self) -> usize {
+        if self.needle.is_empty() {
+            self.visible_nodes.len()
+        } else {
+            self.matches
+        }
+    }
+
+    pub(super) fn first_match(&self) -> Option<ExplorerNodeId> {
+        self.first_match
+    }
+
+    pub(super) fn selected_matches_filter(&self) -> bool {
+        self.selected_node().is_some_and(|node| {
+            node.kind != ExplorerKind::Root && node.folded_name.contains(&self.needle)
+        })
     }
 
     #[must_use]
@@ -430,45 +487,58 @@ impl ExplorerState {
                 && (node.load == ExplorerLoadState::Loaded || node.pending_load.is_some())
         })
     }
+    fn touch_projection(&mut self) {
+        self.projection_revision = self.projection_revision.saturating_add(1);
+    }
+
     fn rebuild_visible_projection(&mut self) {
-        let mut visible = Vec::new();
+        let mut visible = std::mem::take(&mut self.visible_nodes);
+        visible.clear();
+        let mut matches = 0;
+        let mut first_match = None;
         for root in &self.data.roots {
-            self.collect_visible_ids(*root, &mut visible);
+            self.collect_visible_ids(*root, &mut visible, &mut matches, &mut first_match);
         }
         self.visible_positions.clear();
         self.visible_positions
             .extend(visible.iter().enumerate().map(|(index, id)| (*id, index)));
         self.visible_nodes = visible;
-        self.projection_revision = self.projection_revision.saturating_add(1);
+        self.matches = matches;
+        self.first_match = first_match;
+        self.touch_projection();
     }
-    fn collect_visible_ids(&self, id: ExplorerNodeId, out: &mut Vec<ExplorerNodeId>) -> bool {
+
+    fn collect_visible_ids(
+        &self,
+        id: ExplorerNodeId,
+        out: &mut Vec<ExplorerNodeId>,
+        matches: &mut usize,
+        first_match: &mut Option<ExplorerNodeId>,
+    ) {
         let Some(node) = self.data.nodes.get(&id) else {
-            return false;
+            return;
         };
-        if self.filter.is_empty() {
-            out.push(id);
+        let start = out.len();
+        out.push(id);
+        if self.needle.is_empty() {
             if self.expanded.contains(&id) {
                 for child in &node.children {
-                    self.collect_visible_ids(*child, out);
+                    self.collect_visible_ids(*child, out, matches, first_match);
                 }
             }
-            return true;
+            return;
         }
-        let mut descendants = Vec::new();
-        let mut descendant_matches = false;
+        let matches_name = node.folded_name.contains(&self.needle);
+        if matches_name && node.kind != ExplorerKind::Root {
+            *matches += 1;
+            first_match.get_or_insert(id);
+        }
         for child in &node.children {
-            descendant_matches |= self.collect_visible_ids(*child, &mut descendants);
+            self.collect_visible_ids(*child, out, matches, first_match);
         }
-        let matches = node
-            .name
-            .to_lowercase()
-            .contains(&self.filter.to_lowercase());
-        if matches || descendant_matches {
-            out.push(id);
-            out.extend(descendants);
-            true
-        } else {
-            false
+        // Reserve the ancestor's position in preorder. Drop it if the whole branch missed.
+        if !matches_name && out.len() == start + 1 {
+            out.pop();
         }
     }
     pub(in crate::app) fn move_selection(&mut self, delta: isize) {
@@ -500,7 +570,11 @@ impl ExplorerState {
     pub(in crate::app) fn collapse_or_parent(&mut self) {
         let Some(id) = self.selected else { return };
         if self.expanded.remove(&id) {
-            self.rebuild_visible_projection();
+            if self.filter.is_empty() {
+                self.rebuild_visible_projection();
+            } else {
+                self.touch_projection();
+            }
         } else if let Some(parent) = self.data.nodes.get(&id).and_then(|node| node.parent)
             && self.visible_positions.contains_key(&parent)
         {

@@ -55,9 +55,9 @@ pub(in crate::app) struct Search {
     files: WorkspaceFileWorker,
     file_stream_id: Option<u64>,
     pub(in crate::app) file_scope: Option<(WorkspaceVersion, u64)>,
-    file_entries: Vec<WorkspaceFileEntry>,
     grep: WorkspaceSearchWorker,
     incremental: IncrementalSearch,
+    pub(in crate::app) skipped_too_large: usize,
     stream_id: Option<u64>,
     pub(in crate::app) scope: Option<(WorkspaceVersion, u64)>,
     workflow: Option<SearchWorkflowBroker>,
@@ -120,6 +120,7 @@ pub(in crate::app) enum SearchUpdate {
         intent: Intent,
         files: usize,
         truncated: bool,
+        skipped_too_large: usize,
     },
     Failed(String),
 }
@@ -164,6 +165,7 @@ impl Search {
     pub(in crate::app) fn pending(&self) -> bool {
         self.stream_id.is_some()
     }
+    #[cfg(test)]
     pub(in crate::app) fn files_pending(&self) -> bool {
         self.file_stream_id.is_some()
     }
@@ -189,6 +191,7 @@ impl Search {
     }
     pub(in crate::app) fn cancel_grep(&mut self) {
         self.grep.cancel();
+        self.skipped_too_large = 0;
         self.stream_id = None;
         self.scope = None;
         self.workflow = None;
@@ -202,7 +205,6 @@ impl Search {
         self.files.cancel();
         self.file_stream_id = None;
         self.file_scope = None;
-        self.file_entries.clear();
     }
     pub(in crate::app) fn cancel(&mut self) {
         self.cancel_files();
@@ -255,14 +257,13 @@ impl Search {
         let stream_id = self.files.start(policy).map_err(|e| e.to_string())?;
         self.file_stream_id = Some(stream_id);
         self.file_scope = Some((scope, configuration));
-        self.file_entries.clear();
         Ok(())
     }
     pub(in crate::app) fn poll_files(
         &mut self,
         scope: WorkspaceVersion,
         configuration: u64,
-    ) -> Option<Result<Vec<WorkspaceFileEntry>, String>> {
+    ) -> Option<Result<(Vec<WorkspaceFileEntry>, bool), String>> {
         if self
             .file_scope
             .as_ref()
@@ -271,8 +272,9 @@ impl Search {
             self.cancel_files();
             return None;
         }
-        let mut changed = false;
-        for _ in 0..256 {
+        let mut batch = Vec::new();
+        // Bound the amount of new inventory installed per editor tick.
+        for _ in 0..SEARCH_QUEUE_CAPACITY {
             self.file_stream_id?;
             let event = match self.files.poll_event() {
                 Ok(Some(event)) => event,
@@ -286,15 +288,14 @@ impl Search {
                 WorkspaceFileEvent::Batch {
                     stream_id, entries, ..
                 } if Some(stream_id) == self.file_stream_id => {
-                    self.file_entries.extend(entries);
-                    changed = true;
+                    batch.extend(entries);
                 }
                 WorkspaceFileEvent::Complete { stream_id, .. }
                     if Some(stream_id) == self.file_stream_id =>
                 {
                     self.file_stream_id = None;
                     self.files.cancel();
-                    return Some(Ok(std::mem::take(&mut self.file_entries)));
+                    return Some(Ok((batch, true)));
                 }
                 WorkspaceFileEvent::Failed {
                     stream_id, error, ..
@@ -311,7 +312,7 @@ impl Search {
                 _ => {}
             }
         }
-        changed.then(|| Ok(self.file_entries.clone()))
+        (!batch.is_empty()).then_some(Ok((batch, false)))
     }
     pub(in crate::app) fn start(
         &mut self,
@@ -337,6 +338,7 @@ impl Search {
             .begin(SearchRequestId(stream_id), SearchStreamId(stream_id), "")
             .map_err(|e| e.to_string())?;
         self.query = query;
+        self.skipped_too_large = 0;
         self.stream_id = Some(stream_id);
         self.scope = Some((scope, configuration));
         self.workflow = Some(workflow);
@@ -456,10 +458,12 @@ impl Search {
                 }
                 self.stream_id = None;
                 self.grep.cancel();
+                self.skipped_too_large = summary.skipped_too_large;
                 self.intent.take().map(|intent| SearchUpdate::Complete {
                     intent,
                     files: summary.files_searched,
                     truncated: summary.truncated,
+                    skipped_too_large: summary.skipped_too_large,
                 })
             }
             WorkspaceSearchEvent::Failed { error, .. } => {
@@ -643,8 +647,8 @@ impl App {
         ) else {
             return;
         };
-        let entries = match result {
-            Ok(entries) => entries,
+        let (entries, complete) = match result {
+            Ok(update) => update,
             Err(error) => {
                 self.close_picker();
                 self.show_error(error);
@@ -680,14 +684,22 @@ impl App {
                 )
             })
             .collect();
-        self.install_surface_picker_state(
-            PickerSurfaceKind::Files,
-            "Files".into(),
-            items,
-            String::new(),
-            !self.search.files_pending(),
-            PickerOrigin::Files,
-        );
+        if self.search.files_picker_open() {
+            self.search
+                .append_file_picker_items(items, complete, self.clock.monotonic());
+            self.sync_picker_ui();
+            self.request_select_replacement();
+        } else {
+            self.install_surface_picker_state(
+                PickerSurfaceKind::Files,
+                "Files".into(),
+                items,
+                String::new(),
+                complete,
+                PickerOrigin::Files,
+            );
+        }
+        self.ui.revision = self.ui.revision.wrapping_add(1);
     }
 }
 
@@ -808,8 +820,24 @@ impl App {
                     intent: Intent::Find,
                     files,
                     truncated,
+                    skipped_too_large,
                 } => {
-                    if self.search.live() || !self.search.matches().is_empty() {
+                    if skipped_too_large != 0 {
+                        let live = self.search.live();
+                        let found = !self.search.matches().is_empty();
+                        if live || found {
+                            self.open_workspace_search_picker();
+                        }
+                        if !live && !found {
+                            self.notify_warning(format!(
+                                "No matches in the files searched. {}",
+                                large_search_files_notice(skipped_too_large),
+                            ));
+                        } else if truncated {
+                            self.notify_warning("Showing only some matches.".into());
+                        }
+                        self.ui.revision = self.ui.revision.wrapping_add(1);
+                    } else if self.search.live() || !self.search.matches().is_empty() {
                         self.open_workspace_search_picker();
                         if truncated {
                             self.notify_message(
@@ -854,9 +882,15 @@ impl App {
                 SearchUpdate::Complete {
                     intent: Intent::Replace(replacement),
                     truncated,
+                    skipped_too_large,
                     ..
                 } => {
-                    if truncated {
+                    if skipped_too_large != 0 {
+                        self.show_error(format!(
+                            "Replace was not run. {}",
+                            large_search_files_notice(skipped_too_large),
+                        ));
+                    } else if truncated {
                         self.show_error(
                             "There were too many matches to replace safely. Try a narrower search.",
                         );
@@ -868,6 +902,14 @@ impl App {
                 }
             }
         }
+    }
+}
+
+pub(super) fn large_search_files_notice(count: usize) -> String {
+    if count == 1 {
+        "Skipped 1 large file. Open it to search inside it.".into()
+    } else {
+        format!("Skipped {count} large files. Open a file to search inside it.")
     }
 }
 

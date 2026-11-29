@@ -1053,6 +1053,11 @@ pub struct PickerUiState {
     pub title: String,
     pub query: String,
     pub rows: Vec<PickerRow>,
+    /// When set, `rows` contains only the viewport starting at `scroll`, and this
+    /// gives the full count of entries matching the query.
+    pub visible_entries: Option<usize>,
+    /// An explanation to show in place of the usual empty-list message.
+    pub empty_hint: Option<String>,
     /// How many entries there are before the query filters them, for the `shown/total` count.
     pub total: usize,
     pub selected: Option<usize>,

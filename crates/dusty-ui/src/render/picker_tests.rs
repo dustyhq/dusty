@@ -27,6 +27,8 @@ fn theme_geometry_is_compact_and_bounded_without_resizing_other_pickers() {
         total: 0,
         loading: false,
         loading_hint: false,
+        visible_entries: None,
+        empty_hint: None,
         preview: None,
     };
     for count in [0, 1, 7, 14, 46] {
@@ -97,6 +99,8 @@ fn picker_sources_share_a_right_column_and_do_not_overwrite_labels_or_borders() 
                 total: 0,
                 loading: false,
                 loading_hint: false,
+                visible_entries: None,
+                empty_hint: None,
                 preview: None,
             };
             let mut frame = Frame {
@@ -148,6 +152,8 @@ fn generic_picker_is_centered_filtered_presentation_with_configured_markers() {
             total: 0,
             loading: false,
             loading_hint: false,
+            visible_entries: None,
+            empty_hint: None,
             preview: Some(crate::render::PickerPreview::text(
                 "health.rs",
                 crate::render::PickerTextPreview::new(
@@ -243,6 +249,8 @@ fn picker_stacks_preview_when_two_readable_columns_do_not_fit() {
             total: 0,
             loading: false,
             loading_hint: false,
+            visible_entries: None,
+            empty_hint: None,
             preview: Some(crate::render::PickerPreview::text(
                 "src/long.rs",
                 crate::render::PickerTextPreview::new(
@@ -300,6 +308,8 @@ fn grep_keeps_code_and_location_readable_and_centres_the_preview() {
         total: 1,
         loading: false,
         loading_hint: false,
+        visible_entries: None,
+        empty_hint: None,
         preview: Some(PickerPreview::text(
             path,
             PickerTextPreview::new(
@@ -634,6 +644,8 @@ fn a_debug_view_survives_a_narrow_width_in_the_shared_picker() {
         total: 0,
         loading: false,
         loading_hint: false,
+        visible_entries: None,
+        empty_hint: None,
         preview: None,
     });
 
@@ -704,6 +716,8 @@ fn a_row_with_cells_draws_each_column_at_its_own_width_and_style() {
             total: 0,
             loading: false,
             loading_hint: false,
+            visible_entries: None,
+            empty_hint: None,
             preview: None,
         }),
         ..UiState::default()
@@ -862,6 +876,8 @@ fn a_structured_diff_preview_draws_provenance_hunks_and_classified_lines() {
             total: 0,
             loading: false,
             loading_hint: false,
+            visible_entries: None,
+            empty_hint: None,
             preview: Some(super::PickerPreview {
                 title: "src/main.rs".into(),
                 body: PickerPreviewBody::Diff(diff),
@@ -954,6 +970,8 @@ pub(super) fn diff_picker(diff: super::DiffPreview) -> UiState {
             total: 0,
             loading: false,
             loading_hint: false,
+            visible_entries: None,
+            empty_hint: None,
             preview: Some(super::PickerPreview {
                 title: "f.txt".into(),
                 body: super::PickerPreviewBody::Diff(diff),
@@ -1341,6 +1359,8 @@ fn picker_diff_geometry_does_not_count_line_numbers_twice() {
         total: 0,
         loading: false,
         loading_hint: false,
+        visible_entries: None,
+        empty_hint: None,
     };
     let rect = WindowRect {
         x: 0,

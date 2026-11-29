@@ -607,11 +607,13 @@ pub(super) fn render_picker(
     let query_y = top + 1;
 
     // As in LazyVim: how many entries the query leaves, of how many there are.
-    let shown = picker
-        .rows
-        .iter()
-        .filter(|row| row.kind == PickerRowKind::Entry)
-        .count();
+    let shown = picker.visible_entries.unwrap_or_else(|| {
+        picker
+            .rows
+            .iter()
+            .filter(|row| row.kind == PickerRowKind::Entry)
+            .count()
+    });
     let search = matches!(
         picker.surface,
         PickerSurfaceKind::Files | PickerSurfaceKind::Grep
@@ -687,22 +689,24 @@ pub(super) fn render_picker(
         } else {
             "picker_empty"
         };
-        if let Some(hint) = config.messages.get(key) {
+        if let Some(hint) = picker
+            .empty_hint
+            .as_ref()
+            .or_else(|| config.messages.get(key))
+        {
             frame
                 .grid
                 .put_text_clipped(content_left, first_row, hint, Style::Muted, list_right);
         }
     }
-    for (display_row, (index, row)) in picker
-        .rows
-        .iter()
-        .enumerate()
-        .skip(picker.scroll)
-        .take(visible_rows)
-        .enumerate()
-    {
+    let skip = if picker.visible_entries.is_some() {
+        0
+    } else {
+        picker.scroll
+    };
+    for (display_row, row) in picker.rows.iter().skip(skip).take(visible_rows).enumerate() {
         let y = first_row + u16::try_from(display_row).unwrap_or(0);
-        let selected = picker.selected == Some(index);
+        let selected = picker.selected == Some(picker.scroll.saturating_add(display_row));
         let marker = if selected { ">" } else { " " };
         // Problems uses its cells as a styled prefix before the usual location and message.
         let problems = picker.surface == PickerSurfaceKind::Problems;
@@ -902,13 +906,7 @@ pub(super) fn render_picker(
             );
         }
     }
-    for (display_row, row) in picker
-        .rows
-        .iter()
-        .skip(picker.scroll)
-        .take(visible_rows)
-        .enumerate()
-    {
+    for (display_row, row) in picker.rows.iter().skip(skip).take(visible_rows).enumerate() {
         if row.kind == PickerRowKind::Entry {
             let prefix = if picker.surface == PickerSurfaceKind::Problems {
                 problem_prefix_width(row, config)

@@ -1924,6 +1924,8 @@ fn filtered_collapsed_directories_are_watched_and_reloaded_across_views() {
         assert!(owner.tree().id_for_path(&old).is_none());
         assert!(owner.tree().id_for_path(&new).is_some());
         let filtered = owner.tree_for_mut(filtered_view).unwrap();
+        assert_eq!(filtered.match_count(), 1);
+        assert_eq!(filtered.first_match(), filtered.id_for_path(&new));
         assert!(!filtered.is_expanded(directory_node));
         let new_node = filtered.id_for_path(&new).unwrap();
         assert!(filtered.visible_index(new_node).is_some());

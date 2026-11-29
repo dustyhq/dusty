@@ -69,7 +69,11 @@ pub struct PickerState {
     title: String,
     query: String,
     items: Vec<PickerItem>,
+    known: HashSet<PickerItemId>,
+    folded_search_text: Vec<Option<String>>,
+    total_entries: usize,
     visible: Vec<usize>,
+    visible_entries: Vec<usize>,
     selected: Option<usize>,
     scroll: usize,
     maximum_items: usize,
@@ -85,7 +89,11 @@ impl PickerState {
             title,
             query: String::new(),
             items: Vec::new(),
+            known: HashSet::new(),
+            folded_search_text: Vec::new(),
+            total_entries: 0,
             visible: Vec::new(),
+            visible_entries: Vec::new(),
             selected: None,
             scroll: 0,
             maximum_items: maximum_items.clamp(1, ABSOLUTE_PICKER_ITEM_LIMIT),
@@ -113,20 +121,38 @@ impl PickerState {
         if stream_id != self.stream_id {
             return false;
         }
-        let remaining = self.maximum_items.saturating_sub(self.items.len());
-        let mut known = self
-            .items
-            .iter()
-            .map(|item| item.id.clone())
-            .collect::<HashSet<_>>();
-        self.items.extend(
-            items
-                .into_iter()
-                .filter(|item| known.insert(item.id.clone()))
-                .take(remaining),
-        );
+        let start = self.items.len();
+        let remaining = self.maximum_items.saturating_sub(start);
+        let unfiltered = self.query.is_empty();
+        for item in items
+            .into_iter()
+            .filter(|item| self.known.insert(item.id.clone()))
+            .take(remaining)
+        {
+            let index = self.items.len();
+            if item.kind == PickerItemKind::Entry {
+                self.total_entries += 1;
+                if unfiltered {
+                    self.visible_entries.push(index);
+                }
+            }
+            self.items.push(item);
+            self.folded_search_text.push(None);
+        }
         self.loading = !complete;
-        self.recompute();
+        if unfiltered {
+            self.visible.extend(start..self.items.len());
+            self.selected = self.selected.or_else(|| self.first_entry());
+        } else if self.items.len() != start {
+            let before = self.selected_item().map(|item| item.id.clone());
+            let offset = self.selected.unwrap_or(0).saturating_sub(self.scroll);
+            self.recompute();
+            if before.as_ref() == self.selected_item().map(|item| &item.id)
+                && let Some(position) = self.selected
+            {
+                self.scroll = position.saturating_sub(offset);
+            }
+        }
         true
     }
 
@@ -143,6 +169,7 @@ impl PickerState {
     pub fn set_unfiltered_query(&mut self, query: String) {
         self.query = query;
         self.visible = (0..self.items.len()).collect();
+        self.index_visible_entries();
         // The cursor opens on the first entry, never on a section header.
         self.selected = self.first_entry();
         self.scroll = 0;
@@ -168,23 +195,8 @@ impl PickerState {
     }
 
     pub fn move_selection(&mut self, direction: i8, wrap: bool) {
-        if self.visible.is_empty() {
-            self.selected = None;
-            return;
-        }
-        // A section header is never an action candidate, so selection steps over it. A
-        // picker whose every row is a header has nothing to select.
-        let entries: Vec<usize> = self
-            .visible
-            .iter()
-            .enumerate()
-            .filter(|(_, index)| {
-                self.items
-                    .get(**index)
-                    .is_some_and(|item| item.kind == PickerItemKind::Entry)
-            })
-            .map(|(position, _)| position)
-            .collect();
+        // Section headers aren't candidates. Reuse the entry positions until the rows change.
+        let entries = &self.visible_entries;
         let Some(&first) = entries.first() else {
             self.selected = None;
             return;
@@ -193,31 +205,21 @@ impl PickerState {
             self.selected = None;
             return;
         };
-        let position = self
-            .selected
-            .filter(|selected| entries.contains(selected))
-            .map_or_else(
-                || {
-                    entries
-                        .iter()
-                        .position(|entry| *entry > self.selected.unwrap_or(0))
-                },
-                |selected| {
-                    let at = entries.iter().position(|entry| *entry == selected);
-                    at.map(|at| {
-                        if direction < 0 {
-                            at.checked_sub(1)
-                                .unwrap_or(if wrap { entries.len() - 1 } else { at })
-                        } else if at + 1 < entries.len() {
-                            at + 1
-                        } else if wrap {
-                            0
-                        } else {
-                            at
-                        }
-                    })
-                },
-            );
+        let selected = self.selected.unwrap_or(0);
+        let position = match entries.binary_search(&selected) {
+            Ok(at) if self.selected.is_some() => Some(if direction < 0 {
+                at.checked_sub(1)
+                    .unwrap_or(if wrap { entries.len() - 1 } else { at })
+            } else if at + 1 < entries.len() {
+                at + 1
+            } else if wrap {
+                0
+            } else {
+                at
+            }),
+            Ok(at) => (at + 1 < entries.len()).then_some(at + 1),
+            Err(at) => (at < entries.len()).then_some(at),
+        };
         self.selected = Some(match position {
             Some(at) => entries[at],
             None => {
@@ -291,12 +293,20 @@ impl PickerState {
 
     #[must_use]
     pub fn presentation(&self) -> PickerPresentation {
+        self.presentation_rows(0, self.visible.len())
+    }
+
+    /// Clone only the requested rows, while keeping global selection and counts.
+    #[must_use]
+    pub fn presentation_rows(&self, start: usize, count: usize) -> PickerPresentation {
         PickerPresentation {
             title: self.title.clone(),
             query: self.query.clone(),
             rows: self
                 .visible
                 .iter()
+                .skip(start)
+                .take(count)
                 .filter_map(|index| self.items.get(*index))
                 .map(|item| PickerRowPresentation {
                     id: item.id.clone(),
@@ -307,11 +317,7 @@ impl PickerState {
                     kind: item.kind,
                 })
                 .collect(),
-            total: self
-                .items
-                .iter()
-                .filter(|item| item.kind == PickerItemKind::Entry)
-                .count(),
+            total: self.total_entries,
             selected: self.selected,
             scroll: self.scroll,
             loading: self.loading,
@@ -321,17 +327,37 @@ impl PickerState {
     /// The first visible position whose row is an entry rather than a section header, so the
     /// cursor never opens on a header and a header can never be accepted.
     fn first_entry(&self) -> Option<usize> {
-        self.visible.iter().position(|index| {
-            self.items
-                .get(*index)
-                .is_some_and(|item| item.kind == PickerItemKind::Entry)
-        })
+        self.visible_entries.first().copied()
+    }
+
+    /// Number of rows matching the query, including section headers.
+    #[must_use]
+    pub fn visible_row_count(&self) -> usize {
+        self.visible.len()
+    }
+
+    /// Number of entries matching the query, not including section headers.
+    #[must_use]
+    pub fn visible_entry_count(&self) -> usize {
+        self.visible_entries.len()
+    }
+
+    fn index_visible_entries(&mut self) {
+        self.visible_entries.clear();
+        self.visible_entries.extend(
+            self.visible
+                .iter()
+                .enumerate()
+                .filter(|&(_, index)| self.items[*index].kind == PickerItemKind::Entry)
+                .map(|(position, _)| position),
+        );
     }
 
     fn recompute(&mut self) {
         if self.query.is_empty() {
             let selected_id = self.selected_item().map(|item| item.id.clone());
             self.visible = (0..self.items.len()).collect();
+            self.index_visible_entries();
             self.selected = selected_id
                 .and_then(|id| {
                     self.visible
@@ -342,18 +368,22 @@ impl PickerState {
             self.scroll = self.scroll.min(self.visible.len().saturating_sub(1));
             return;
         }
+        let query = self.query.to_lowercase();
+        let words: Vec<_> = query.split_whitespace().collect();
         let mut section = None;
         let mut scored = self
             .items
             .iter()
+            .zip(&mut self.folded_search_text)
             .enumerate()
-            .filter_map(|(index, item)| {
+            .filter_map(|(index, (item, folded))| {
                 if item.kind == PickerItemKind::Section {
                     section = Some(index);
                     return None;
                 }
-                fuzzy_score(&self.query, &item.label, &item.detail)
-                    .map(|score| (section, index, score))
+                let haystack =
+                    folded.get_or_insert_with(|| folded_search_text(&item.label, &item.detail));
+                fuzzy_score_words(&words, haystack).map(|score| (section, index, score))
             })
             .collect::<Vec<_>>();
         if !self.preserve_order {
@@ -374,6 +404,7 @@ impl PickerState {
         }
         let selected_id = self.selected_item().map(|item| item.id.clone());
         self.visible.clear();
+        self.visible_entries.clear();
         let mut previous_section = None;
         for (section, index, _) in scored {
             if section != previous_section {
@@ -382,6 +413,7 @@ impl PickerState {
                 }
                 previous_section = section;
             }
+            self.visible_entries.push(self.visible.len());
             self.visible.push(index);
         }
         self.selected = selected_id
@@ -399,12 +431,20 @@ impl PickerState {
 /// match on its own, in any order, as in LazyVim's pickers: `tutor py` finds
 /// `assets/defaults/tutor/python/practice.py`.
 pub fn fuzzy_score(query: &str, label: &str, detail: &str) -> Option<i64> {
-    let haystack = format!("{label} {detail}").to_lowercase();
+    let query = query.to_lowercase();
+    let haystack = folded_search_text(label, detail);
     query
-        .to_lowercase()
         .split_whitespace()
         .map(|word| word_score(&haystack, word))
         .sum()
+}
+
+fn folded_search_text(label: &str, detail: &str) -> String {
+    format!("{label} {detail}").to_lowercase()
+}
+
+fn fuzzy_score_words(words: &[&str], haystack: &str) -> Option<i64> {
+    words.iter().map(|word| word_score(haystack, word)).sum()
 }
 
 fn word_score(haystack: &str, query: &str) -> Option<i64> {

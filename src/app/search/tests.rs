@@ -100,6 +100,33 @@ fn help_filters_do_not_restart_the_suspended_live_grep() {
 }
 
 #[test]
+fn grep_reports_large_files_skipped_instead_of_a_definitive_no_matches() {
+    let (_app_dirs, mut app) = app();
+    let path = app.state.workspace_root.join("large.txt");
+    fs::write(&path, "oversized-needle\n").unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(SEARCH_MAXIMUM_FILE_BYTES as u64 + 1)
+        .unwrap();
+
+    app.invoke_mapped_command("workspace.search.prompt");
+    app.picker_insert("oversized-needle");
+    wait_workspace_search(&mut app);
+
+    let picker = app.ui.picker.as_ref().unwrap();
+    assert_eq!(
+        picker.empty_hint.as_deref(),
+        Some("No matches in the files searched.")
+    );
+    assert_eq!(
+        picker.footer.as_deref(),
+        Some("Skipped 1 large file. Open it to search inside it.")
+    );
+}
+
+#[test]
 fn grep_rows_put_highlighted_code_before_the_coloured_location() {
     let (_app_dirs, mut app) = app();
     fs::write(

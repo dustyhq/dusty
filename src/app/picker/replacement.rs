@@ -36,7 +36,7 @@ impl App {
         self.effect_authority
             .require(crate::editor::CommandAccess::Ui)
             .map_err(|error| error.to_string())?;
-        if self.search.picker_projection().is_some() || self.input.prompt().is_some() {
+        if self.search.picker().is_some() || self.input.prompt().is_some() {
             return Err("another interaction is open".into());
         }
         let items = items
@@ -79,18 +79,18 @@ impl App {
         self.sync_picker_ui();
     }
 
-    pub(super) fn request_select_replacement(&mut self) {
+    pub(in crate::app) fn request_select_replacement(&mut self) {
         self.search.picker.replacement.pending = None;
         if self.search.help_is_open() {
             return;
         }
+        let Some(requests) = &self.search.picker.replacement.requests else {
+            return;
+        };
         let Some(picker) = self.search.picker_projection() else {
             return;
         };
         let Some(epoch) = self.search.picker_epoch().cloned() else {
-            return;
-        };
-        let Some(requests) = &self.search.picker.replacement.requests else {
             return;
         };
         let (reply, receiver) = std::sync::mpsc::sync_channel(1);

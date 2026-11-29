@@ -657,6 +657,13 @@ impl App {
             if let Some(scroll) = self.search.picker_scroll(usize::from(geometry.list.height))
                 && let Some(ui) = &mut self.ui.picker
             {
+                if ui.visible_entries.is_some() {
+                    self.search.project_file_picker_rows(
+                        ui,
+                        scroll,
+                        usize::from(geometry.list.height),
+                    );
+                }
                 ui.scroll = scroll;
             }
             let preview_rows = usize::from(geometry.preview_rows);

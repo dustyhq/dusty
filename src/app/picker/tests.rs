@@ -439,6 +439,15 @@ fn file_picker_can_filter_an_entry_after_the_display_limit() {
         true,
         PickerOrigin::Files,
     );
+    app.search.set_picker_surface(PickerSurfaceKind::Files);
+    app.sync_picker_ui();
+    app.picker_move(-1);
+    let picker = app.ui.picker.as_ref().unwrap();
+    assert_eq!(picker.visible_entries, Some(10_001));
+    assert_eq!(picker.selected, Some(10_000));
+    assert!(picker.rows.len() < 10_001);
+    assert_eq!(picker.rows[10_000 - picker.scroll].label, "file-10000");
+
     app.picker_insert("file-10000");
     assert_eq!(app.ui.picker.as_ref().unwrap().rows[0].label, "file-10000");
 }
@@ -485,6 +494,8 @@ fn dashboard_and_picker_are_stable_graph_overlays_with_projected_geometry() {
         total: 0,
         loading: false,
         loading_hint: false,
+        visible_entries: None,
+        empty_hint: None,
         preview: None,
     });
     app.reconcile_editor_windows();

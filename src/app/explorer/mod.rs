@@ -179,15 +179,15 @@ impl Explorer {
         }
     }
     fn synchronize_tree_data(&mut self, source: ExplorerViewId) {
-        let Some(tree) = self.tree_for(source).cloned() else {
+        let Some(data) = self.tree_for(source).map(ExplorerState::shared_data) else {
             return;
         };
         if source != PRIMARY_EXPLORER_VIEW {
-            self.primary.tree.synchronize_data_from(&tree);
+            self.primary.tree.synchronize_data_from(&data);
         }
         for (id, view) in &mut self.cloned_views {
             if *id != source {
-                view.tree.synchronize_data_from(&tree);
+                view.tree.synchronize_data_from(&data);
             }
         }
         self.view_source = Arc::new(());
@@ -416,19 +416,10 @@ impl Explorer {
     /// background reads finish.
     pub(in crate::app) fn select_search_match(&mut self) {
         let tree = self.tree();
-        let needle = tree.filter().to_lowercase();
-        let matches = |node: &crate::app::explorer::tree::ExplorerNode| {
-            node.kind != ExplorerKind::Root && node.name.to_lowercase().contains(&needle)
-        };
-        if needle.is_empty() || tree.selected_node().is_some_and(matches) {
+        if tree.filter().is_empty() || tree.selected_matches_filter() {
             return;
         }
-        let found = tree
-            .visible_ids()
-            .iter()
-            .find(|id| tree.node(**id).is_some_and(matches))
-            .copied();
-        if let Some(found) = found {
+        if let Some(found) = tree.first_match() {
             self.tree_mut().select(found);
         }
         self.mark_view_changed();
@@ -1062,18 +1053,7 @@ impl Explorer {
                 }
             })
             .collect();
-        let needle = tree.filter().to_lowercase();
-        let matches = if needle.is_empty() {
-            total
-        } else {
-            visible_ids
-                .iter()
-                .filter_map(|id| tree.node(*id))
-                .filter(|node| {
-                    node.kind != ExplorerKind::Root && node.name.to_lowercase().contains(&needle)
-                })
-                .count()
-        };
+        let matches = tree.match_count();
         self.set_active_scroll(scroll);
         ExplorerUiState {
             title,

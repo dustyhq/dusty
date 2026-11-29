@@ -584,6 +584,42 @@ impl Search {
         }
         Ok(epoch)
     }
+    pub(in crate::app) fn files_picker_open(&self) -> bool {
+        self.picker
+            .interaction
+            .as_ref()
+            .is_some_and(|picker| matches!(picker.origin, PickerOrigin::Files))
+    }
+
+    pub(in crate::app) fn append_file_picker_items(
+        &mut self,
+        items: Vec<(PickerItem, PickerPayload)>,
+        complete: bool,
+        now: Instant,
+    ) {
+        let Some(picker) = self.picker.interaction.as_mut() else {
+            return;
+        };
+        let stream = picker.state.stream_id();
+        picker.state.append(
+            stream,
+            items.into_iter().filter_map(|(item, payload)| {
+                if let Entry::Vacant(entry) = picker.payloads.entry(item.id.clone()) {
+                    entry.insert(payload);
+                    Some(item)
+                } else {
+                    None
+                }
+            }),
+            complete,
+        );
+        if complete || picker.state.visible_entry_count() != 0 {
+            picker.waiting_since = None;
+        } else {
+            picker.waiting_since.get_or_insert(now);
+        }
+    }
+
     pub(in crate::app) fn theme_picker_key(&self) -> Option<&crate::app::configuration::ThemeKey> {
         self.picker
             .interaction
@@ -891,8 +927,17 @@ impl Search {
         }
     }
     pub(in crate::app) fn picker_projection(&self) -> Option<PickerUiState> {
+        self.project_picker(None)
+    }
+
+    fn project_picker(&self, viewport: Option<usize>) -> Option<PickerUiState> {
         let picker = self.picker.interaction.as_ref()?;
-        let presentation = picker.state.presentation();
+        let windowed = viewport.filter(|_| picker.surface == PickerSurfaceKind::Files);
+        let presentation = if let Some(rows) = windowed {
+            picker.state.presentation_rows(picker.state.scroll(), rows)
+        } else {
+            picker.state.presentation()
+        };
         let preview_scroll = picker.preview_scroll.unwrap_or(0);
         let grep_matches = if picker.surface == PickerSurfaceKind::Grep {
             self.grep_matches_on_screen(&presentation)
@@ -902,7 +947,13 @@ impl Search {
         Some(PickerUiState {
             input_hint: String::new(),
             surface: picker.surface,
-            footer: picker.footer.clone(),
+            footer: if picker.surface == PickerSurfaceKind::Grep && self.skipped_too_large != 0 {
+                Some(crate::app::search::large_search_files_notice(
+                    self.skipped_too_large,
+                ))
+            } else {
+                picker.footer.clone()
+            },
             // Both sides move together; nothing scrolls one side of a diff alone yet.
             preview_side_scroll: (preview_scroll, preview_scroll),
             title: presentation.title,
@@ -932,18 +983,23 @@ impl Search {
                             choice_row_cells(&row)
                         } else if let Some(found) = grep_matches.get(row.id.0.as_str()) {
                             grep_row_cells(found, &row, self.file_icon.as_deref())
-                        } else if picker.surface == PickerSurfaceKind::Files {
-                            path_cells(&row.label, &row.source, self.file_icon.as_deref())
                         } else {
                             Vec::new()
                         };
-                        let mut rendered =
-                            PickerRow::text(row.id.0, row.label, row.detail, row.source);
-                        rendered.cells = cells;
-                        rendered
+                        if picker.surface == PickerSurfaceKind::Files {
+                            self.file_picker_row(row)
+                        } else {
+                            let mut rendered =
+                                PickerRow::text(row.id.0, row.label, row.detail, row.source);
+                            rendered.cells = cells;
+                            rendered
+                        }
                     }
                 })
                 .collect(),
+            visible_entries: windowed.map(|_| picker.state.visible_entry_count()),
+            empty_hint: (picker.surface == PickerSurfaceKind::Grep && self.skipped_too_large != 0)
+                .then(|| "No matches in the files searched.".into()),
             selected: presentation.selected,
             scroll: presentation.scroll,
             loading: presentation.loading || self.grep_picker_waiting(),
@@ -951,6 +1007,35 @@ impl Search {
             preview: self.preview.clone(),
         })
     }
+    fn file_picker_row(&self, row: crate::workspace::PickerRowPresentation) -> PickerRow {
+        if row.kind == crate::workspace::PickerItemKind::Section {
+            return PickerRow::section(row.label);
+        }
+        let mut rendered = PickerRow::text(row.id.0, row.label, row.detail, row.source);
+        rendered.cells = path_cells(&rendered.label, &rendered.source, self.file_icon.as_deref());
+        rendered
+    }
+
+    pub(in crate::app) fn project_file_picker_rows(
+        &self,
+        ui: &mut PickerUiState,
+        scroll: usize,
+        rows: usize,
+    ) {
+        let Some(picker) = self.picker() else {
+            return;
+        };
+        let expected = picker.visible_row_count().saturating_sub(scroll).min(rows);
+        if scroll != ui.scroll || ui.rows.len() != expected {
+            ui.rows = picker
+                .presentation_rows(scroll, rows)
+                .rows
+                .into_iter()
+                .map(|row| self.file_picker_row(row))
+                .collect();
+        }
+    }
+
     /// The grep matches of the rows a screen can show, by id. Only these are drawn, so only
     /// these get columns and highlighting, however many thousand matches there are.
     fn grep_matches_on_screen(
@@ -1643,7 +1728,12 @@ impl App {
         self.ui.picker = if self.select_replacement_pending() {
             None
         } else {
-            self.search.picker_projection()
+            let viewport = self
+                .window_session
+                .content()
+                .picker
+                .map_or(1, |geometry| usize::from(geometry.list.height));
+            self.search.project_picker(Some(viewport))
         };
         let theme = match self.search.selected_picker_payload() {
             Some(PickerPayload::Theme(key)) => Some(key),
@@ -2106,7 +2196,7 @@ impl App {
         if self.search.help_is_open() {
             self.search.close_picker();
             self.project_input_prompt();
-            if self.search.picker_projection().is_some() {
+            if self.search.picker().is_some() {
                 self.sync_picker_ui();
                 self.refresh_window_content();
                 return;

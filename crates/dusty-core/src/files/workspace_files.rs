@@ -295,14 +295,17 @@ pub(super) fn run_workspace_files(
             .cmp(&b.root)
             .then_with(|| a.relative_path.cmp(&b.relative_path))
     });
-    for batch in accepted.chunks(policy.batch_size) {
+    let files = accepted.len();
+    let mut accepted = accepted.into_iter();
+    while accepted.len() != 0 {
+        let entries = accepted.by_ref().take(policy.batch_size).collect();
         if !send_file_event(
             &sender,
             &cancel,
             WorkspaceFileEvent::Batch {
                 stream_id,
                 root_revision: policy.root_revision,
-                entries: batch.to_vec(),
+                entries,
             },
         ) {
             return;
@@ -315,7 +318,7 @@ pub(super) fn run_workspace_files(
             stream_id,
             root_revision: policy.root_revision,
             summary: WorkspaceFileSummary {
-                files: accepted.len(),
+                files,
                 path_bytes: bytes,
                 truncated,
             },
