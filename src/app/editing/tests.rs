@@ -4584,6 +4584,7 @@ fn persisted_navigation_clamps_multibyte_offsets() {
         crate::persistence::PersistedLocation {
             path,
             byte: 1,
+            line: None,
             anchor: 2,
             scroll_line: 0,
             scroll_column: 0,

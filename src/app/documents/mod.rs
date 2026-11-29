@@ -585,6 +585,17 @@ impl Documents {
         Ok(id)
     }
 
+    pub(in crate::app) fn read_language_location(
+        &mut self,
+        path: PathBuf,
+        canonical_roots: Vec<PathBuf>,
+    ) -> Result<RequestId, VfsError> {
+        self.check_capacity()?;
+        let id = self.vfs.read_language_location(path, canonical_roots)?;
+        self.pending_legacy.insert(id);
+        Ok(id)
+    }
+
     // If queued cancellation fails, keep routing the result: the resource operation
     // may already be running or complete.
     pub(in crate::app) fn cancel_workspace_queued(
@@ -930,7 +941,7 @@ impl Documents {
 pub(in crate::app) mod recovery;
 
 mod navigation;
-pub(in crate::app) use navigation::NavigationOrigin;
+pub(in crate::app) use navigation::{LspNavigation, NavigationOrigin};
 
 pub(in crate::app) mod commands;
 
@@ -1244,11 +1255,9 @@ impl App {
                                 .map(NavigationRead::Persisted)
                         })
                         .or_else(|| {
-                            self.language.take_navigation_read(id).map(
-                                |(range, encoding, navigation, workspace)| {
-                                    NavigationRead::Lsp(range, encoding, navigation, workspace)
-                                },
-                            )
+                            self.language
+                                .take_navigation_read(id)
+                                .map(NavigationRead::Lsp)
                         })
                         .or_else(|| {
                             self.search
@@ -1270,6 +1279,14 @@ impl App {
                     {
                         continue;
                     }
+                    let lsp_activate = if let Some(NavigationRead::Lsp(navigation)) = &pending {
+                        if navigation.workspace != self.workspace.version() {
+                            continue;
+                        }
+                        picker_open || navigation.is_current(self, id)
+                    } else {
+                        true
+                    };
                     if picker_open {
                         self.close_picker();
                     }
@@ -1442,17 +1459,8 @@ impl App {
                                 self.record_recent_file(path);
                                 self.finish_persisted_navigation(buffer, view, &location);
                             }
-                            Some(NavigationRead::Lsp(range, encoding, navigation, workspace)) => {
-                                if workspace != self.workspace.version() {
-                                    continue;
-                                }
-                                if !picker_open
-                                    && !self.window_session.navigation_current(
-                                        &navigation,
-                                        &self.state.window_version(),
-                                        self.state.active_view(),
-                                    )
-                                {
+                            Some(NavigationRead::Lsp(navigation)) => {
+                                if !lsp_activate {
                                     let mut draft = self.state.draft();
                                     let buffer = match draft.load_document(text, path.clone()) {
                                         Ok(buffer) => buffer,
@@ -1484,9 +1492,9 @@ impl App {
                                 let position = self.state.buffers.get(buffer).and_then(|buffer| {
                                     PositionCodec::new(&buffer.text)
                                         .lsp_to_byte(
-                                            range.start.line,
-                                            range.start.character,
-                                            encoding,
+                                            navigation.range.start.line,
+                                            navigation.range.start.character,
+                                            navigation.encoding,
                                         )
                                         .ok()
                                 });
@@ -1555,7 +1563,8 @@ impl App {
                                 &[("path", self.notice_file_label(&path))],
                             )),
                         },
-                        Err(error) => self.show_error(error),
+                        Err(error) if lsp_activate => self.show_error(error),
+                        Err(_) => {}
                     }
                 }
                 VfsResult::Directory {
@@ -2140,6 +2149,15 @@ impl App {
         if let Some((server, request_id)) = pending.request.take() {
             let _ = self.language.cancel(&server, request_id);
             self.language.finish_request(&server, request_id);
+            if !self
+                .format_on_save
+                .values()
+                .any(|pending| pending.request.is_some())
+            {
+                self.finish_progress_notice(
+                    crate::app::notifications::ProgressNotice::FormatOnSave,
+                );
+            }
         }
         if self
             .state

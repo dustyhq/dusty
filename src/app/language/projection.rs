@@ -379,16 +379,17 @@ impl LspSession {
         if !self.synced(server, owner.buffer, &owner.text) {
             self.sync_owned(server, document.clone(), (owner.buffer, owner.text.clone()))?;
         }
-        let roots = workspace
+        let capture = workspace
             .filter(|_| feature.needs_workspace_baseline())
-            .map(super::launch::edit_roots);
+            .map(super::launch::edit_roots)
+            .map(crate::language::lsp::SharedWorkspaceCapture::new);
         self.service.request_with_workspace(
             server,
             self.feature_for_server(&feature, &document, &owner.server, server)?,
             document.clone(),
             offset,
             request_id,
-            roots.clone(),
+            capture.clone(),
         )?;
         self.projection.request = Some((request_id, owner.clone()));
         self.projection.request_servers = vec![server.to_owned()];
@@ -409,7 +410,7 @@ impl LspSession {
                     document.clone(),
                     offset,
                     request_id,
-                    roots.clone(),
+                    capture.clone(),
                 )
                 .is_ok()
             {

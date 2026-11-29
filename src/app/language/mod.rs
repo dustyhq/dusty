@@ -171,15 +171,8 @@ pub(super) struct LspSession {
     detached: HashSet<(String, BufferId)>,
     errors: BTreeMap<String, String>,
     pending_configurations: HashMap<String, LspServerConfiguration>,
-    navigation_reads: HashMap<
-        crate::files::RequestId,
-        (
-            crate::language::lsp::LspRange,
-            crate::editor::text::PositionEncoding,
-            crate::app::windows::NavigationStamp,
-            crate::app::workspace::WorkspaceVersion,
-        ),
-    >,
+    navigation_reads: HashMap<crate::files::RequestId, crate::app::documents::LspNavigation>,
+    latest_navigation_read: Option<crate::files::RequestId>,
     #[cfg(test)]
     fixture_capabilities: Option<LspCapabilities>,
 }
@@ -190,26 +183,28 @@ impl LspSession {
     pub(in crate::app) fn register_navigation_read(
         &mut self,
         id: crate::files::RequestId,
-        range: crate::language::lsp::LspRange,
-        encoding: crate::editor::text::PositionEncoding,
-        navigation: crate::app::windows::NavigationStamp,
-        workspace: crate::app::workspace::WorkspaceVersion,
+        navigation: crate::app::documents::LspNavigation,
     ) {
-        self.navigation_reads
-            .insert(id, (range, encoding, navigation, workspace));
+        self.latest_navigation_read = Some(id);
+        self.navigation_reads.insert(id, navigation);
     }
-    pub(in crate::app) fn navigation_read_pending(&self) -> bool {
-        !self.navigation_reads.is_empty()
+    pub(in crate::app) fn latest_navigation_read(&self) -> Option<crate::files::RequestId> {
+        self.latest_navigation_read
+    }
+    pub(in crate::app) fn supersede_navigation(&mut self) {
+        self.latest_navigation_read = None;
+    }
+    pub(in crate::app) fn navigation_read_pending(&self, app: &App) -> bool {
+        self.latest_navigation_read.is_some_and(|id| {
+            self.navigation_reads.get(&id).is_some_and(|read| {
+                read.workspace == app.workspace.version() && read.is_current(app, id)
+            })
+        })
     }
     pub(in crate::app) fn take_navigation_read(
         &mut self,
         id: crate::files::RequestId,
-    ) -> Option<(
-        crate::language::lsp::LspRange,
-        crate::editor::text::PositionEncoding,
-        crate::app::windows::NavigationStamp,
-        crate::app::workspace::WorkspaceVersion,
-    )> {
+    ) -> Option<crate::app::documents::LspNavigation> {
         self.navigation_reads.remove(&id)
     }
     pub(in crate::app) fn forget_document_request(&mut self, id: crate::files::RequestId) {
@@ -313,16 +308,13 @@ impl LspSession {
     pub(in crate::app) fn clear_offered_actions(&mut self) {
         self.edits.clear_offered_actions();
     }
-    pub(in crate::app) fn has_offered_actions(&self) -> bool {
-        self.edits.has_offered_actions()
-    }
     pub(in crate::app) fn install_offered_actions(
         &mut self,
+        extend: bool,
         maximum: usize,
     ) -> Result<Vec<CodeActionChoice>, String> {
-        let first = self.active.as_deref();
         self.edits
-            .install_offered_actions(first, &self.service, maximum)
+            .install_offered_actions(extend, &self.service, maximum)
     }
     pub(super) fn retain_actions<'a>(
         &mut self,
@@ -435,7 +427,9 @@ impl LspSession {
                 document,
                 crate::editor::text::ByteOffset(0),
                 request_id,
-                Some(launch::edit_roots(workspace)),
+                Some(crate::language::lsp::SharedWorkspaceCapture::new(
+                    launch::edit_roots(workspace),
+                )),
             )
             .map_err(|error| error.to_string())?;
         Ok(())
@@ -1465,12 +1459,7 @@ const LSP_CONTENT_MODIFIED_DELAY: Duration = Duration::from_millis(500);
 pub(in crate::app) enum NavigationRead {
     Matcher(MatcherSource),
     Persisted(PersistedLocation),
-    Lsp(
-        crate::language::lsp::LspRange,
-        PositionEncoding,
-        crate::app::windows::NavigationStamp,
-        crate::app::workspace::WorkspaceVersion,
-    ),
+    Lsp(crate::app::documents::LspNavigation),
     ByteRange(ByteRange, Option<std::sync::Arc<[u8]>>),
     /// The journal path and record to restore after checking the original file.
     Recovered(crate::app::documents::recovery::RecoveryRead),
@@ -1858,7 +1847,11 @@ impl App {
                 self.clear_lsp_loading();
             }
             self.append_lsp_log(format!("{label}: {method} failed: {message}"));
-            if main && !self.language.has_offered_actions() {
+            self.finish_lsp_edit_progress(request_id);
+            if self.lsp_action_picker == Some(request_id) {
+                return;
+            }
+            if main {
                 self.show_error(self.message(
                     "lsp_request_failed",
                     &[
@@ -1869,7 +1862,7 @@ impl App {
                     ],
                 ));
             } else {
-                self.open_lsp_code_actions_picker(&server, request_id);
+                self.show_lsp_no_result(&server, request_id);
             }
             return;
         }
@@ -1956,6 +1949,18 @@ impl App {
         }
         while let Some(owned) = self.language.poll_event() {
             self.route_lsp_event(owned);
+        }
+        if let Some(id) = self.lsp_edit_progress
+            && !self.language.request_pending(id)
+        {
+            self.finish_lsp_edit_progress(id);
+        }
+    }
+
+    fn finish_lsp_edit_progress(&mut self, id: u64) {
+        if self.lsp_edit_progress == Some(id) {
+            self.lsp_edit_progress = None;
+            self.finish_progress_notice(crate::app::notifications::ProgressNotice::LanguageEdit);
         }
     }
 
@@ -2064,13 +2069,16 @@ impl App {
                 if (context.request_document().is_some() || context.document_source(&uri).is_some())
                     && self.lsp_edit_target(&context, &uri).is_none()
                 {
-                    self.discard_lsp_request(&server, request_id, &method);
+                    self.discard_lsp_request(&server, request_id);
                     return;
                 }
                 let current = self.active_lsp_document_without_text();
                 if !current.as_ref().is_some_and(|(_, document)| {
                     document.uri() == uri && document.version == version
                 }) {
+                    if self.lsp_edit_progress == Some(request_id) {
+                        self.discard_lsp_request(&server, request_id);
+                    }
                     return;
                 }
                 if let LspFeatureResult::Colors(colors) = result {
@@ -2182,11 +2190,9 @@ impl App {
                 message,
             } => self.handle_lsp_request_failure(server, request_id, method, message),
             LspEvent::RequestObsolete {
-                server,
-                request_id,
-                method,
+                server, request_id, ..
             } => {
-                self.discard_lsp_request(&server, request_id, &method);
+                self.discard_lsp_request(&server, request_id);
             }
             LspEvent::Stopped { server, success } => {
                 if context.diagnostic_ambiguous() {
@@ -2459,6 +2465,16 @@ impl App {
         let Some((buffer, document)) = self.active_lsp_document() else {
             return;
         };
+        if matches!(
+            feature,
+            LspFeature::Definition
+                | LspFeature::Declaration
+                | LspFeature::References
+                | LspFeature::Implementation
+                | LspFeature::TypeDefinition
+        ) {
+            self.language.supersede_navigation();
+        }
         let server = if matches!(feature, LspFeature::Formatting { .. }) {
             // Not every server on a file formats it: Tailwind sits beside the TypeScript one.
             self.language
@@ -2540,16 +2556,27 @@ impl App {
             }
             return;
         }
-        let show_feedback = show_at.is_some()
-            || self.lsp_server_loading(&server)
-            || matches!(
+        let wait_for_edit = asked
+            && matches!(
                 feature,
-                LspFeature::Completion
-                    | LspFeature::Hover
-                    | LspFeature::SignatureHelp
-                    | LspFeature::CodeAction { .. }
+                LspFeature::Rename { .. } | LspFeature::CodeAction { .. }
             );
+        let show_feedback = !wait_for_edit
+            && (show_at.is_some()
+                || self.lsp_server_loading(&server)
+                || matches!(
+                    feature,
+                    LspFeature::Completion | LspFeature::Hover | LspFeature::SignatureHelp
+                ));
+        if asked {
+            if let Some(id) = self.lsp_edit_progress {
+                self.finish_lsp_edit_progress(id);
+            }
+            self.lsp_asked = Some(feature.clone());
+            self.lsp_asked_request_id = None;
+        }
         if matches!(feature, LspFeature::CodeAction { .. }) {
+            self.lsp_action_picker = None;
             self.language.clear_offered_actions();
             let encoding = self
                 .language
@@ -2650,8 +2677,15 @@ impl App {
         ) {
             Ok(()) => {
                 if asked {
-                    self.lsp_asked_request_id = Some(self.language.request_id());
-                    if show_feedback {
+                    let id = self.language.request_id();
+                    self.lsp_asked_request_id = Some(id);
+                    if wait_for_edit {
+                        self.lsp_edit_progress = Some(id);
+                        self.start_progress_notice(
+                            crate::app::notifications::ProgressNotice::LanguageEdit,
+                            "Loading…".into(),
+                        );
+                    } else if show_feedback {
                         self.delay_lsp_loading(show_at);
                     }
                 }
@@ -2747,21 +2781,16 @@ impl App {
         .then_some(*id)
     }
 
-    fn discard_lsp_request(&mut self, server: &str, request_id: u64, method: &str) {
+    fn discard_lsp_request(&mut self, server: &str, request_id: u64) {
         if let Some(buffer) = self.formatting_save_for_request(server, request_id) {
             self.finish_format_on_save(buffer);
             return;
         }
-        let current_action = method == "textDocument/codeAction"
-            && self.lsp_asked_request_id == Some(request_id)
-            && self.language.request_pending(request_id);
         self.language.finish_request(server, request_id);
         if self.language.request_pending(request_id) {
             return;
         }
-        if current_action && self.language.has_offered_actions() {
-            self.open_lsp_code_actions_picker(server, request_id);
-        }
+        self.finish_lsp_edit_progress(request_id);
         if self.lsp_asked_request_id == Some(request_id) && self.lsp_waiting.is_none() {
             self.clear_lsp_loading();
         }
@@ -2789,6 +2818,9 @@ impl App {
             )
         {
             self.clear_lsp_loading();
+        }
+        if method != "textDocument/codeAction" {
+            self.finish_lsp_edit_progress(request_id);
         }
         let server_label = self.lsp_server_label(server);
         // A null result has the same meaning as an empty list for these features.
@@ -2955,9 +2987,20 @@ impl App {
                 );
             }
             LspFeatureResult::CodeActions(actions) => {
-                self.language.offer_actions(server, uri, actions, context);
+                let shown = self.lsp_action_picker == Some(request_id);
+                if !actions.is_empty()
+                    && (!shown || self.search.owns_code_actions_picker(request_id))
+                {
+                    self.language.offer_actions(server, uri, actions, context);
+                    if self.open_lsp_code_actions_picker(request_id) {
+                        self.lsp_action_picker = Some(request_id);
+                        self.finish_lsp_edit_progress(request_id);
+                    }
+                } else if !shown && !self.language.request_pending(request_id) {
+                    self.show_lsp_no_result(server, request_id);
+                }
                 if !self.language.request_pending(request_id) {
-                    self.open_lsp_code_actions_picker(server, request_id);
+                    self.finish_lsp_edit_progress(request_id);
                 }
             }
             LspFeatureResult::PullDiagnostics(result) => {

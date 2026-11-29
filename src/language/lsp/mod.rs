@@ -61,6 +61,7 @@ pub use server::SyncKind;
 mod session;
 pub use session::LspClient;
 pub use session::LspSessionLaunch;
+pub(crate) use session::SharedWorkspaceCapture;
 mod paths;
 mod protocol;
 mod server_message;

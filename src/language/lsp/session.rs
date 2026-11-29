@@ -127,7 +127,7 @@ pub(super) enum SessionCommand {
         document: LspDocument,
         offset: ByteOffset,
         request_id: u64,
-        workspace_roots: Option<std::sync::Arc<[PathBuf]>>,
+        workspace_capture: Option<SharedWorkspaceCapture>,
     },
     Cancel(u64),
     Configure(LspServerConfiguration),
@@ -385,7 +385,7 @@ impl LspClient {
         document: LspDocument,
         offset: ByteOffset,
         request_id: u64,
-        workspace_roots: Option<std::sync::Arc<[PathBuf]>>,
+        workspace_capture: Option<SharedWorkspaceCapture>,
     ) -> Result<(), LspError> {
         self.send(
             server,
@@ -394,7 +394,7 @@ impl LspClient {
                 document,
                 offset,
                 request_id,
-                workspace_roots,
+                workspace_capture,
             },
         )
     }
@@ -1042,6 +1042,34 @@ fn server_exit_status(child: &mut std::process::Child) -> std::io::Result<Option
 
 type CapturedWorkspace = std::sync::Arc<WorkspaceEditBaseline>;
 
+/// All providers answering one editor request verify edits against the same fresh snapshot.
+#[derive(Clone, Debug)]
+pub(crate) struct SharedWorkspaceCapture {
+    roots: std::sync::Arc<[PathBuf]>,
+    baseline: std::sync::Arc<std::sync::OnceLock<CapturedWorkspace>>,
+}
+
+impl SharedWorkspaceCapture {
+    pub(crate) fn new(roots: std::sync::Arc<[PathBuf]>) -> Self {
+        Self {
+            roots,
+            baseline: Default::default(),
+        }
+    }
+
+    fn capture(&self) -> CapturedWorkspace {
+        // A single server disconnecting must not leave the others a partial snapshot.
+        self.baseline
+            .get_or_init(|| {
+                std::sync::Arc::new(WorkspaceEditBaseline::capture(
+                    self.roots.clone(),
+                    &std::sync::atomic::AtomicBool::new(false),
+                ))
+            })
+            .clone()
+    }
+}
+
 impl LspFeature {
     pub(crate) fn needs_workspace_baseline(&self) -> bool {
         matches!(
@@ -1052,7 +1080,7 @@ impl LspFeature {
 }
 
 struct WorkspaceCapture {
-    roots: Option<std::sync::Arc<[PathBuf]>>,
+    shared: Option<SharedWorkspaceCapture>,
     reply: SyncSender<CapturedWorkspace>,
 }
 
@@ -1072,18 +1100,20 @@ impl WorkspaceCaptures {
         let worker = thread::Builder::new()
             .name("dusty-lsp-edit-baseline".into())
             .spawn(move || {
-                while let Ok(WorkspaceCapture { roots, reply }) = receive.recv() {
+                while let Ok(WorkspaceCapture { shared, reply }) = receive.recv() {
                     if cancelled.load(std::sync::atomic::Ordering::Acquire) {
                         break;
                     }
-                    let roots = roots.unwrap_or_else(|| {
-                        crate::files::canonicalize(&default_root).map_or_else(
+                    let baseline = if let Some(shared) = shared {
+                        shared.capture()
+                    } else {
+                        let roots = crate::files::canonicalize(&default_root).map_or_else(
                             |_| Default::default(),
                             |root| std::sync::Arc::from([root]),
-                        )
-                    });
-                    let baseline = WorkspaceEditBaseline::capture(roots, &cancelled);
-                    let _ = reply.send(std::sync::Arc::new(baseline));
+                        );
+                        std::sync::Arc::new(WorkspaceEditBaseline::capture(roots, &cancelled))
+                    };
+                    let _ = reply.send(baseline);
                 }
             })
             .ok()
@@ -1098,7 +1128,7 @@ impl WorkspaceCaptures {
         let SessionCommand::Request {
             feature,
             request_id,
-            workspace_roots,
+            workspace_capture,
             ..
         } = command
         else {
@@ -1107,13 +1137,13 @@ impl WorkspaceCaptures {
         if !feature.needs_workspace_baseline() {
             return false;
         }
-        let roots = workspace_roots.clone();
+        let shared = workspace_capture.clone();
         let (reply, outcome) = mpsc::sync_channel(1);
         if self.pending.len() < Self::DEPTH
             && self
                 .worker
                 .as_ref()
-                .is_some_and(|worker| worker.try_send(WorkspaceCapture { roots, reply }).is_ok())
+                .is_some_and(|worker| worker.try_send(WorkspaceCapture { shared, reply }).is_ok())
         {
             self.pending.push_back((command.clone(), outcome));
         } else {
@@ -2196,7 +2226,7 @@ while True:
                 document: document.clone(),
                 offset: ByteOffset(1),
                 request_id: 999,
-                workspace_roots: None,
+                workspace_capture: None,
             },
             "owned-edit-fixture",
             Path::new("/fixture"),
@@ -2273,7 +2303,7 @@ while True:
                     document: stale.clone(),
                     offset: ByteOffset(0),
                     request_id: 1000,
-                    workspace_roots: None,
+                    workspace_capture: None,
                 },
                 "owned-edit-fixture",
                 Path::new("/fixture"),
@@ -2528,7 +2558,7 @@ while True:
                 document: original.clone(),
                 offset: ByteOffset(0),
                 request_id: 1,
-                workspace_roots: None,
+                workspace_capture: None,
             },
             SessionCommand::SyncOwned {
                 document: local.clone(),
@@ -2539,7 +2569,7 @@ while True:
                 document: local.clone(),
                 offset: ByteOffset(0),
                 request_id: 2,
-                workspace_roots: None,
+                workspace_capture: None,
             },
         ];
         if save {
@@ -2550,7 +2580,7 @@ while True:
                     document: local.clone(),
                     offset: ByteOffset(0),
                     request_id,
-                    workspace_roots: None,
+                    workspace_capture: None,
                 });
             }
         }
@@ -2691,7 +2721,7 @@ while True:
                     document: current.clone(),
                     offset: ByteOffset(0),
                     request_id: i as u64 + 1,
-                    workspace_roots: None,
+                    workspace_capture: None,
                 });
             }
             let mut client = LspClient::new();

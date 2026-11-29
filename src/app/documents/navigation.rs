@@ -24,6 +24,42 @@ pub(in crate::app) enum NavigationOrigin {
     Debugger,
 }
 
+pub(in crate::app) struct LspNavigation {
+    pub(super) range: crate::language::lsp::LspRange,
+    pub(super) encoding: PositionEncoding,
+    pub(in crate::app) workspace: crate::app::workspace::WorkspaceVersion,
+    window: crate::app::windows::NavigationStamp,
+    source: Option<(
+        crate::editor::BufferId,
+        ByteOffset,
+        crate::editor::text::TextVersion,
+    )>,
+}
+
+impl LspNavigation {
+    fn source(
+        app: &App,
+    ) -> Option<(
+        crate::editor::BufferId,
+        ByteOffset,
+        crate::editor::text::TextVersion,
+    )> {
+        let view = app.state.views.get(app.state.active_view()?)?;
+        let text = &app.state.buffers.get(view.buffer)?.text;
+        Some((view.buffer, view.cursor, text.source_version()))
+    }
+
+    pub(in crate::app) fn is_current(&self, app: &App, id: crate::files::RequestId) -> bool {
+        app.language.latest_navigation_read() == Some(id)
+            && self.source == Self::source(app)
+            && app.window_session.navigation_current(
+                &self.window,
+                &app.state.window_version(),
+                app.state.active_view(),
+            )
+    }
+}
+
 impl App {
     pub(in crate::app) fn navigate_byte_location(
         &mut self,
@@ -97,36 +133,28 @@ impl App {
             .iter()
             .find(|(_, buffer)| buffer.path.as_ref() == Some(&path))
         else {
-            let mut roots: Vec<_> = self
+            let roots = self
                 .workspace
                 .roots()
                 .iter()
                 .map(|root| root.identity.canonical_path.clone())
                 .collect();
-            // A definition in a library or the toolchain opens too, read-only: the reader may
-            // look at it, and nothing here can write it.
-            let mut path = path;
-            if self.workspace.require_path(&path).is_err() {
-                if let Ok(real) = crate::files::canonicalize(&path) {
-                    path = real;
-                }
-                roots.extend(path.parent().map(std::path::Path::to_owned));
-            }
-            match self.documents.read_scoped(path, roots) {
+            match self.documents.read_language_location(path, roots) {
                 Ok(id) => {
                     if origin != NavigationOrigin::Editor {
                         self.track_navigation(origin, id);
                     }
-                    self.language.register_navigation_read(
-                        id,
-                        location.range.clone(),
+                    let navigation = LspNavigation {
+                        range: location.range.clone(),
                         encoding,
-                        self.window_session.navigation_stamp(
+                        workspace: self.workspace.version(),
+                        window: self.window_session.navigation_stamp(
                             self.state.window_version(),
                             self.state.active_view(),
                         ),
-                        self.workspace.version(),
-                    );
+                        source: LspNavigation::source(self),
+                    };
+                    self.language.register_navigation_read(id, navigation);
                 }
                 Err(error) => self.fail_navigation(origin, error),
             }
@@ -165,6 +193,7 @@ impl App {
         Some(PersistedLocation {
             path: buffer.path.clone()?,
             byte: view.cursor.get(),
+            line: buffer.text.byte_to_line(view.cursor).ok(),
             anchor: view
                 .selection
                 .map_or(view.cursor.get(), |selection| selection.anchor.get()),
@@ -177,6 +206,7 @@ impl App {
 impl App {
     /// Remember where the cursor is before it jumps, for `ctrl-o`.
     pub(in crate::app) fn record_jump(&mut self) {
+        self.language.supersede_navigation();
         if let Some(location) = self.current_persisted_location() {
             self.persistence
                 .record_location(location, false, JUMP_LIMIT);
@@ -187,6 +217,7 @@ impl App {
 impl App {
     /// `ctrl-o` (back) and `ctrl-i` (forward) through the jump list.
     pub(in crate::app) fn walk_jumps(&mut self, back: bool) {
+        self.language.supersede_navigation();
         let current = self.current_persisted_location();
         let maximum = JUMP_LIMIT;
         if let Some(location) = self.persistence.walk_jumps(current, back, maximum) {

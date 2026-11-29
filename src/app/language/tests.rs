@@ -2396,7 +2396,7 @@ fn an_unowned_empty_answer_while_the_server_loads_stays_quiet() {
 }
 
 #[test]
-fn code_actions_wait_for_every_server_and_list_them_together() {
+fn code_actions_show_the_first_batch_and_keep_its_selection() {
     use crate::language::lsp::LspCodeAction;
     let (_app_dirs, mut app, _, _, uri) = app_waiting_to_save_formatted("actions.rs");
     app.format_on_save.clear();
@@ -2447,7 +2447,14 @@ fn code_actions_wait_for_every_server_and_list_them_together() {
         LspFeatureResult::CodeActions(vec![action("from types")]),
     );
     app.process_lsp_events();
-    assert!(app.ui.picker.is_none());
+    let selected = app
+        .search
+        .picker()
+        .unwrap()
+        .selected_item()
+        .unwrap()
+        .id
+        .clone();
     assert!(app.language.request_pending(request_id));
     app.handle_lsp_request_failure(
         "linter".into(),
@@ -2455,10 +2462,7 @@ fn code_actions_wait_for_every_server_and_list_them_together() {
         "textDocument/codeAction".into(),
         "late failure".into(),
     );
-    assert!(
-        app.ui.picker.is_none(),
-        "the old failure must not show partial results"
-    );
+    assert_eq!(app.ui.picker.as_ref().unwrap().rows.len(), 1);
     second.publish_result(
         request_id,
         "textDocument/codeAction",
@@ -2467,6 +2471,10 @@ fn code_actions_wait_for_every_server_and_list_them_together() {
     );
     app.process_lsp_events();
     assert!(!app.language.request_pending(request_id));
+    assert_eq!(
+        app.search.picker().unwrap().selected_item().unwrap().id,
+        selected
+    );
     let labels = app
         .ui
         .picker
@@ -2481,7 +2489,7 @@ fn code_actions_wait_for_every_server_and_list_them_together() {
 }
 
 #[test]
-fn null_code_actions_finish_aggregation_after_another_server_offers_actions() {
+fn a_late_code_action_does_not_reopen_the_picker() {
     use crate::language::lsp::*;
     let (_app_dirs, mut app) = app();
     let path = app.state.workspace_root.join("actions.rs");
@@ -2519,25 +2527,24 @@ fn null_code_actions_finish_aggregation_after_another_server_offers_actions() {
         }]),
     );
     app.process_lsp_events();
-    assert!(app.ui.picker.is_none());
+    assert!(app.ui.picker.is_some());
+    app.close_picker();
     assert!(app.language.request_pending(request_id));
     second.publish_result(
         request_id,
         "textDocument/codeAction",
         &document,
-        LspFeatureResult::Empty,
+        LspFeatureResult::CodeActions(vec![LspCodeAction {
+            title: "late action".into(),
+            kind: None,
+            preferred: false,
+            edit: Some(LspWorkspaceEdit::default()),
+            command: None,
+        }]),
     );
     app.process_lsp_events();
     assert!(!app.language.request_pending(request_id));
-    assert!(
-        app.ui
-            .picker
-            .as_ref()
-            .unwrap()
-            .rows
-            .iter()
-            .any(|row| row.label == "available action")
-    );
+    assert!(app.ui.picker.is_none());
 }
 
 #[test]
@@ -3025,12 +3032,13 @@ fn formatting_save_finishes_its_original_buffer_after_focus_changes() {
 }
 
 #[test]
-fn delayed_lsp_navigation_loads_without_stealing_focus() {
+fn delayed_lsp_navigation_loads_without_stealing_the_same_pane() {
     use crate::language::lsp::LspLocation;
     use crate::language::lsp::LspPosition;
     use crate::language::lsp::LspRange;
     let (_app_dirs, mut app) = app();
-    app.state
+    let (buffer, view) = app
+        .state
         .open_text(TextBuffer::from_text("first"), None)
         .unwrap();
     let path = app.state.workspace_root.join("definition.txt");
@@ -3051,12 +3059,11 @@ fn delayed_lsp_navigation_loads_without_stealing_focus() {
         },
         crate::editor::text::PositionEncoding::Utf16,
     );
-    let (_, view) = app
-        .state
-        .open_text(TextBuffer::from_text("second"), None)
-        .unwrap();
+    app.state.views[view].cursor = ByteOffset(1);
     crate::app::tests::wait_vfs(&mut app);
     assert_eq!(app.state.active_view(), Some(view));
+    assert_eq!(app.state.active_buffer_id(), Some(buffer));
+    assert_eq!(app.state.views[view].cursor, ByteOffset(1));
     assert!(
         app.state
             .buffers
@@ -5080,7 +5087,7 @@ fn a_server_that_cannot_run_build_scripts_gets_its_toolchain_repaired_once() {
 }
 
 #[test]
-fn reference_labels_cache_only_bounded_excerpts() {
+fn references_use_one_async_preview_for_the_selected_row() {
     let (_app_dirs, mut app) = app();
     let path = app.state.workspace_root.join("references.rs");
     let location = |line| {
@@ -5093,24 +5100,22 @@ fn reference_labels_cache_only_bounded_excerpts() {
             },
         }
     };
-    fs::write(&path, "x".repeat(900_000) + "\nshort line\n").unwrap();
-    let cache = app.reference_excerpts(&[location(0), location(1)]);
-    assert_eq!(cache[&(path.clone(), 1)], "short line");
-    assert_eq!(cache[&(path.clone(), 0)].len(), 1024);
-    assert_eq!(cache.len(), 2);
-    assert_eq!(
-        cache.values().map(String::len).sum::<usize>(),
-        1024 + "short line".len()
-    );
+    fs::write(&path, "first line\nshort line\n").unwrap();
+    let mut other = location(0);
+    other.uri = file_uri(&app.state.workspace_root.join("unselected.rs"));
+    app.open_lsp_locations_picker(vec![location(1), other], PositionEncoding::Utf16);
 
-    let text = ("🦀".repeat(1024) + "\n").repeat(300);
-    app.state
-        .open_text(TextBuffer::from_text(&text), Some(path.clone()))
-        .unwrap();
-    let locations = (0..300).map(location).collect::<Vec<_>>();
-    let cache = app.reference_excerpts(&locations);
-    assert_eq!(cache.len(), 256);
-    assert_eq!(cache.values().map(String::len).sum::<usize>(), 1024 * 1024);
+    let picker = app.ui.picker.as_ref().unwrap();
+    assert_eq!(picker.rows.len(), 2);
+    assert_eq!(picker.rows[0].label, "references.rs:2");
+    assert_eq!(app.documents.pending_count(), 1);
+
+    crate::app::tests::wait_vfs(&mut app);
+    let picker = app.ui.picker.as_ref().unwrap();
+    assert_eq!(picker.rows[0].label, "references.rs:2");
+    let preview = picker.preview.as_ref().unwrap().as_text().unwrap();
+    assert_eq!(preview.highlight_line, Some(1));
+    assert!(preview.lines().iter().any(|line| line == "short line"));
 }
 
 #[test]

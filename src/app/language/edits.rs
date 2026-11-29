@@ -164,21 +164,43 @@ impl LspEditSources {
     pub(in crate::app) fn clear_offered_actions(&mut self) {
         self.offered.clear();
     }
-    pub(in crate::app) fn has_offered_actions(&self) -> bool {
-        !self.offered.is_empty()
-    }
-    /// Installs what the servers offered, `first`'s actions on top. A server that went away since
-    /// it answered takes its actions with it.
+    /// Append later provider results without invalidating the action IDs already on screen.
     pub(in crate::app) fn install_offered_actions(
         &mut self,
-        first: Option<&str>,
+        extend: bool,
         service: &LspClient,
         maximum: usize,
     ) -> Result<Vec<CodeActionChoice>, String> {
         let mut offered = std::mem::take(&mut self.offered);
-        offered.sort_by_key(|offered| Some(offered.server.as_str()) != first);
-        self.install_actions(offered, service, maximum)
+        let count = offered.len();
+        Self::retain_current_actions(&mut offered, service);
+        let existing = self
+            .actions
+            .as_ref()
+            .filter(|_| extend)
+            .map_or(0, |set| set.actions.len());
+        if offered.len() > maximum.saturating_sub(existing) {
+            return Err("The language server returned too many code actions.".into());
+        }
+        if offered.is_empty() {
+            return if count == 0 {
+                Ok(Vec::new())
+            } else {
+                Err("These code actions are out of date. Try again.".into())
+            };
+        }
+        if !extend {
+            self.actions = None;
+        }
+        let set = self.actions.get_or_insert_with(|| CodeActions {
+            key: std::sync::Arc::new(()),
+            actions: Vec::new(),
+        });
+        set.actions.extend(offered);
+        Ok(Self::choices(set))
     }
+
+    #[cfg(test)]
     pub(in crate::app) fn install_actions(
         &mut self,
         mut actions: Vec<OfferedAction>,
@@ -186,31 +208,42 @@ impl LspEditSources {
         maximum: usize,
     ) -> Result<Vec<CodeActionChoice>, String> {
         let offered = actions.len();
+        Self::retain_current_actions(&mut actions, service);
+        if actions.len() > maximum || (offered > 0 && actions.is_empty()) {
+            return Err("code-action source is stale or exceeded its item limit".into());
+        }
+        let set = CodeActions {
+            key: std::sync::Arc::new(()),
+            actions,
+        };
+        let rows = Self::choices(&set);
+        self.actions = Some(set);
+        Ok(rows)
+    }
+
+    fn retain_current_actions(actions: &mut Vec<OfferedAction>, service: &LspClient) {
         actions.retain(|offered| {
             offered
                 .context
                 .as_ref()
                 .is_none_or(|context| service.edit_context_current(context))
         });
-        if actions.len() > maximum || (offered > 0 && actions.is_empty()) {
-            return Err("code-action source is stale or exceeded its item limit".into());
-        }
-        let key = std::sync::Arc::new(());
-        let rows = actions
+    }
+
+    fn choices(set: &CodeActions) -> Vec<CodeActionChoice> {
+        set.actions
             .iter()
             .enumerate()
             .map(|(index, offered)| CodeActionChoice {
                 key: CodeActionKey {
-                    set: key.clone(),
+                    set: set.key.clone(),
                     index,
                 },
                 title: offered.action.title.clone(),
                 detail: offered.action.kind.clone().unwrap_or_default(),
                 server: offered.server.clone(),
             })
-            .collect();
-        self.actions = Some(CodeActions { key, actions });
-        Ok(rows)
+            .collect()
     }
     pub(in crate::app) fn retain_actions<'a>(
         &mut self,

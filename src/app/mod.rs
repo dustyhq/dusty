@@ -181,6 +181,8 @@ struct App {
     lsp_asked_request_id: Option<u64>,
     lsp_loading_at: Option<Instant>,
     documentation_geometry: Option<(usize, usize)>,
+    lsp_edit_progress: Option<u64>,
+    lsp_action_picker: Option<u64>,
     /// Asked for before its server could answer, and sent again once it has started and
     /// finished loading.
     lsp_waiting: Option<crate::language::lsp::LspFeature>,

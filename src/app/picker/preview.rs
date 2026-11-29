@@ -367,6 +367,13 @@ impl Search {
             }
         }
     }
+    pub(super) fn finish_open_file_preview(&mut self, first_line: usize, lines: Vec<String>) {
+        if let Some(text) = self.preview.as_mut().and_then(PickerPreview::as_text_mut) {
+            text.first_line = first_line;
+            text.set_content(lines, text.language());
+        }
+    }
+
     pub(in crate::app) fn accept_preview(
         &mut self,
         id: RequestId,

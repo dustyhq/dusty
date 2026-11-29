@@ -551,6 +551,8 @@ impl App {
             lsp_asked_request_id: None,
             lsp_loading_at: None,
             documentation_geometry: None,
+            lsp_edit_progress: None,
+            lsp_action_picker: None,
             lsp_waiting: None,
             lsp_waiting_server: None,
             lsp_retry_at: None,

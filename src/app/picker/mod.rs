@@ -119,6 +119,8 @@ pub(in crate::app) enum PickerOrigin {
     WorkspaceEdit(crate::workspace::ProposalId),
     Files,
     Grep,
+    LspLocations,
+    CodeActions(u64),
 }
 pub(in crate::app) struct PickerContent {
     pub surface: PickerSurfaceKind,
@@ -419,6 +421,7 @@ impl Search {
                 | (PickerOrigin::Plugins, PickerOrigin::Plugins)
                 | (PickerOrigin::Breakpoints, PickerOrigin::Breakpoints) => true,
                 (PickerOrigin::Problems(a), PickerOrigin::Problems(b)) => a == b,
+                (PickerOrigin::CodeActions(a), PickerOrigin::CodeActions(b)) => a == b,
                 (PickerOrigin::PluginProvider(a), PickerOrigin::PluginProvider(b)) => a == b,
                 (PickerOrigin::WorkspaceEdit(a), PickerOrigin::WorkspaceEdit(b)) => a == b,
                 _ => false,
@@ -447,7 +450,10 @@ impl Search {
             None
         };
         let mut state = PickerState::new(stream_id, content.title, maximum);
-        if matches!(content.origin, PickerOrigin::Problems(_)) {
+        if matches!(
+            content.origin,
+            PickerOrigin::Problems(_) | PickerOrigin::CodeActions(_)
+        ) {
             state.preserve_item_order();
         }
         let mut payloads = HashMap::new();
@@ -477,6 +483,7 @@ impl Search {
                     | PickerOrigin::WorkspaceEdit(_)
                     | PickerOrigin::Problems(_)
                     | PickerOrigin::Breakpoints
+                    | PickerOrigin::CodeActions(_)
             ) {
                 query = previous_query.to_owned();
             }
@@ -488,6 +495,7 @@ impl Search {
                 | PickerOrigin::WorkspaceEdit(_)
                 | PickerOrigin::Problems(_)
                 | PickerOrigin::Breakpoints
+                | PickerOrigin::CodeActions(_)
         ) {
             state.set_query(query);
         } else {
@@ -624,6 +632,13 @@ impl Search {
     pub(in crate::app) fn picker_epoch(&self) -> Option<&PickerEpoch> {
         self.picker.interaction.as_ref().map(|picker| &picker.epoch)
     }
+    pub(in crate::app) fn owns_code_actions_picker(&self, request: u64) -> bool {
+        [&self.picker.interaction, &self.picker.suspended]
+            .into_iter()
+            .flatten()
+            .any(|picker| matches!(picker.origin, PickerOrigin::CodeActions(id) if id == request))
+    }
+
     pub(in crate::app) fn owns_picker_epoch(&self, epoch: &PickerEpoch) -> bool {
         self.picker
             .interaction
@@ -639,6 +654,8 @@ impl Search {
             picker.source != (scope, configuration)
                 || match picker.origin {
                     PickerOrigin::General
+                    | PickerOrigin::LspLocations
+                    | PickerOrigin::CodeActions(_)
                     | PickerOrigin::Problems(_)
                     | PickerOrigin::Breakpoints
                     | PickerOrigin::Plugins
@@ -917,7 +934,6 @@ use crate::app::search::MAXIMUM_PICKER_ITEMS;
 use crate::app::search::SEARCH_MAXIMUM_FILES;
 use crate::editor::text::ByteOffset;
 use crate::editor::text::PositionEncoding;
-use crate::editor::text::TextBuffer;
 use crate::language::lsp::LspFeature;
 use crate::language::lsp::LspMarkupContent;
 use crate::language::lsp::path_from_file_uri;
@@ -930,6 +946,8 @@ use crate::workspace::PickerAction;
 
 use crate::app::documents::NavigationOrigin;
 use crate::app::documents::RECOVERY_PREVIEW_LINES;
+
+const REFERENCE_PREVIEW_BYTES: usize = 1024 * 1024;
 
 impl App {
     pub(in crate::app) fn install_picker(
@@ -1058,18 +1076,12 @@ impl App {
         locations: Vec<crate::language::lsp::LspLocation>,
         encoding: PositionEncoding,
     ) {
-        let excerpts = self.reference_excerpts(&locations);
         let items = locations
             .into_iter()
             .enumerate()
             .map(|(index, location)| {
                 let line = location.range.start.line;
-                let path = path_from_file_uri(&location.uri);
-                let code = path
-                    .as_deref()
-                    .and_then(|path| excerpts.get(&(path.to_owned(), line)).cloned())
-                    .unwrap_or_default();
-                let path = path.map_or_else(
+                let path = path_from_file_uri(&location.uri).map_or_else(
                     || location.uri.clone(),
                     |path| self.workspace_relative_label(&path),
                 );
@@ -1080,7 +1092,7 @@ impl App {
                         kind: crate::workspace::PickerItemKind::Entry,
                         id,
                         label: format!("{path}:{}", line.saturating_add(1)),
-                        detail: code,
+                        detail: String::new(),
                         source: String::new(),
                         action: PickerAction::None,
                     },
@@ -1088,73 +1100,14 @@ impl App {
                 )
             })
             .collect();
-        self.install_picker(self.message("picker_references_title", &[]), items);
-    }
-}
-
-impl App {
-    /// Read each reference file once and retain only the requested, bounded excerpts.
-    pub(in crate::app) fn reference_excerpts(
-        &self,
-        locations: &[crate::language::lsp::LspLocation],
-    ) -> std::collections::HashMap<(std::path::PathBuf, usize), String> {
-        const MAXIMUM_FILE: u64 = 1024 * 1024;
-        let mut remaining = 1024 * 1024usize;
-        let mut requested = std::collections::BTreeMap::<_, std::collections::BTreeSet<_>>::new();
-        for location in locations {
-            if let Some(path) = path_from_file_uri(&location.uri) {
-                requested
-                    .entry(path)
-                    .or_default()
-                    .insert(location.range.start.line);
-            }
-        }
-        let mut excerpts = std::collections::HashMap::new();
-        for (path, lines) in requested {
-            if remaining < 4096 {
-                break;
-            }
-            let open = self
-                .state
-                .buffers
-                .values()
-                .find(|buffer| buffer.path.as_ref() == Some(&path));
-            let disk = if open.is_none() {
-                crate::files::read_file_bounded(&path, MAXIMUM_FILE)
-                    .ok()
-                    .and_then(|bytes| crate::editor::text::decode_utf8(&bytes).ok())
-            } else {
-                None
-            };
-            // Walk a closed file once, rather than rescanning it for each reference.
-            let mut disk_lines = disk
-                .as_ref()
-                .map(|text| text.text.lines().enumerate().peekable());
-            for line in lines {
-                if remaining < 4096 {
-                    break;
-                }
-                let excerpt = if let Some(buffer) = open {
-                    buffer.text.line(line).ok()
-                } else if let Some(source) = &mut disk_lines {
-                    while source.peek().is_some_and(|(index, _)| *index < line) {
-                        source.next();
-                    }
-                    source
-                        .next()
-                        .filter(|(index, _)| *index == line)
-                        .map(|(_, text)| text.to_owned())
-                } else {
-                    None
-                };
-                if let Some(excerpt) = excerpt {
-                    let excerpt: String = excerpt.trim().chars().take(1024).collect();
-                    remaining -= excerpt.len();
-                    excerpts.insert((path.clone(), line), excerpt);
-                }
-            }
-        }
-        excerpts
+        self.install_surface_picker_state(
+            PickerSurfaceKind::Generic,
+            self.message("picker_references_title", &[]),
+            items,
+            String::new(),
+            true,
+            PickerOrigin::LspLocations,
+        );
     }
 }
 
@@ -1202,17 +1155,20 @@ impl App {
 }
 
 impl App {
-    pub(in crate::app) fn open_lsp_code_actions_picker(&mut self, server: &str, request_id: u64) {
-        let choices = match self.language.install_offered_actions(MAXIMUM_PICKER_ITEMS) {
+    pub(in crate::app) fn open_lsp_code_actions_picker(&mut self, request: u64) -> bool {
+        let extend = self.search.owns_code_actions_picker(request);
+        let choices = match self
+            .language
+            .install_offered_actions(extend, MAXIMUM_PICKER_ITEMS)
+        {
             Ok(choices) => choices,
             Err(error) => {
                 self.show_error(error);
-                return;
+                return false;
             }
         };
         if choices.is_empty() {
-            self.show_lsp_no_result(server, request_id);
-            return;
+            return false;
         }
         let items = choices
             .into_iter()
@@ -1232,7 +1188,15 @@ impl App {
                 )
             })
             .collect();
-        self.install_picker(self.message("picker_code_actions_title", &[]), items);
+        self.install_surface_picker_state(
+            PickerSurfaceKind::Generic,
+            self.message("picker_code_actions_title", &[]),
+            items,
+            String::new(),
+            true,
+            PickerOrigin::CodeActions(request),
+        );
+        self.search.owns_code_actions_picker(request)
     }
 }
 
@@ -1493,6 +1457,7 @@ impl App {
                         let location = PersistedLocation {
                             path: path.clone(),
                             byte: 0,
+                            line: None,
                             anchor: 0,
                             scroll_line: 0,
                             scroll_column: 0,
@@ -1578,48 +1543,18 @@ impl App {
 }
 
 impl App {
-    /// A saved location as `file:line`; its byte offset means nothing to a person. A file that
-    /// isn't open is read only for a nearby offset, because this runs for every row.
+    /// Use the current open buffer, or the line remembered when the location was recorded.
     pub(in crate::app) fn persisted_location_label(&self, location: &PersistedLocation) -> String {
-        const READ_LIMIT: usize = 1024 * 1024;
         let name = self.workspace_relative_label(&location.path);
-        let open = self
+        let line = self
             .state
             .buffers
             .values()
-            .find(|buffer| buffer.path.as_ref() == Some(&location.path));
-        let line = match open {
-            Some(buffer) => buffer.text.byte_to_line(ByteOffset(location.byte)).ok(),
-            None if location.byte <= READ_LIMIT => {
-                use std::io::Read;
-                crate::files::open_read_no_symlinks(&location.path)
-                    .ok()
-                    .and_then(|file| {
-                        if !file.metadata().ok()?.is_file() {
-                            return None;
-                        }
-                        let mut bytes = Vec::new();
-                        // CRLF takes two disk bytes for one normalized byte; allow a BOM
-                        // and a partial final UTF-8 character as well.
-                        file.take((location.byte * 2 + 7) as u64)
-                            .read_to_end(&mut bytes)
-                            .ok()?;
-                        if let Err(error) = std::str::from_utf8(&bytes) {
-                            if error.error_len().is_some() {
-                                return None;
-                            }
-                            bytes.truncate(error.valid_up_to());
-                        }
-                        TextBuffer::from_bytes(&bytes)
-                            .ok()?
-                            .byte_to_line(ByteOffset(location.byte))
-                            .ok()
-                    })
-            }
-            None => None,
-        };
+            .find(|buffer| buffer.path.as_ref() == Some(&location.path))
+            .and_then(|buffer| buffer.text.byte_to_line(ByteOffset(location.byte)).ok())
+            .or(location.line);
         match line {
-            Some(line) => format!("{name}:{}", line + 1),
+            Some(line) => format!("{name}:{}", line.saturating_add(1)),
             None => name,
         }
     }
@@ -1964,6 +1899,20 @@ impl App {
             payload
         };
         match payload {
+            PickerPayload::LspLocation(location, _)
+                if self
+                    .search
+                    .picker
+                    .interaction
+                    .as_ref()
+                    .is_some_and(|picker| matches!(picker.origin, PickerOrigin::LspLocations)) =>
+            {
+                let Some(path) = path_from_file_uri(&location.uri) else {
+                    self.clear_picker_preview();
+                    return;
+                };
+                self.sync_file_picker_preview(path, (location.range.start.line, 0), label, true);
+            }
             PickerPayload::Recovery(journal) => {
                 let preview = self
                     .recovery
@@ -2007,51 +1956,91 @@ impl App {
                 }
             }
             PickerPayload::MatcherSource(source) => {
-                let (previous_request, ticket) = self.search.prepare_preview(
-                    source.path.clone(),
-                    Some((source.line, source.column)),
+                self.sync_file_picker_preview(
+                    source.path,
+                    (source.line, source.column),
                     label,
-                    "loading…".into(),
-                    self.workspace.version(),
-                    self.configuration.binding_revision(),
+                    false,
                 );
-                if let Some(id) = previous_request {
-                    self.documents.cancel_request(id);
-                }
-                let Some(ticket) = ticket else {
-                    return;
-                };
-                let roots = self
-                    .workspace
-                    .roots()
-                    .iter()
-                    .map(|root| root.identity.canonical_path.clone())
-                    .collect();
-                let maximum = PICKER_MAXIMUM_PREVIEW_BYTES;
-                match self
-                    .documents
-                    .read_scoped_bounded(source.path, roots, maximum as u64)
-                {
-                    Ok(id) => {
-                        if !self.search.track_preview_read(ticket, id, maximum) {
-                            self.documents.cancel_request(id);
-                        }
-                    }
-                    Err(error) => {
-                        self.health.record(
-                            crate::telemetry::LogLevel::Warn,
-                            "preview",
-                            "request-failed",
-                            std::collections::BTreeMap::from([(
-                                "error".into(),
-                                format!("{error:?}"),
-                            )]),
-                        );
-                        self.search.preview_failed(ticket, error);
-                    }
-                }
             }
             _ => self.clear_picker_preview(),
+        }
+    }
+
+    fn sync_file_picker_preview(
+        &mut self,
+        path: std::path::PathBuf,
+        location: (usize, usize),
+        label: String,
+        reference: bool,
+    ) {
+        let (previous_request, ticket) = self.search.prepare_preview(
+            path.clone(),
+            Some(location),
+            label,
+            "loading…".into(),
+            self.workspace.version(),
+            self.configuration.binding_revision(),
+        );
+        if let Some(id) = previous_request {
+            self.documents.cancel_request(id);
+        }
+        let Some(ticket) = ticket else {
+            return;
+        };
+        if reference
+            && let Some(buffer) = self
+                .state
+                .buffers
+                .values()
+                .find(|buffer| buffer.path.as_ref() == Some(&path))
+        {
+            let first = location.0.saturating_sub(8);
+            let lines = if buffer.text.len_bytes() <= REFERENCE_PREVIEW_BYTES {
+                preview::picker_preview_lines_from(
+                    &buffer.text.to_string(),
+                    first,
+                    512,
+                    Some(location),
+                )
+            } else {
+                vec!["This file is too large to preview.".into()]
+            };
+            self.search.finish_open_file_preview(first, lines);
+            return;
+        }
+        let mut roots: Vec<_> = self
+            .workspace
+            .roots()
+            .iter()
+            .map(|root| root.identity.canonical_path.clone())
+            .collect();
+        if reference && path.is_absolute() && !roots.iter().any(|root| path.starts_with(root)) {
+            roots.extend(path.parent().map(std::path::Path::to_owned));
+        }
+        let maximum = if reference {
+            REFERENCE_PREVIEW_BYTES
+        } else {
+            PICKER_MAXIMUM_PREVIEW_BYTES
+        };
+        match self
+            .documents
+            .read_scoped_bounded(path, roots, maximum as u64)
+        {
+            Ok(id) => {
+                if !self.search.track_preview_read(ticket, id, maximum) {
+                    self.documents.cancel_request(id);
+                }
+            }
+            Err(error) => {
+                self.health.record(
+                    crate::telemetry::LogLevel::Warn,
+                    "preview",
+                    "request-failed",
+                    std::collections::BTreeMap::from([("error".into(), format!("{error:?}"))]),
+                );
+                self.search.preview_failed(ticket, error);
+            }
         }
     }
 }

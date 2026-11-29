@@ -1029,6 +1029,7 @@ fn restore_reads_preserve_newer_edits_capture_and_original_editor_identity() {
     let location = |byte| PersistedLocation {
         path: path.clone(),
         byte,
+        line: None,
         anchor: byte,
         scroll_line: 0,
         scroll_column: 0,
@@ -1395,6 +1396,7 @@ fn scratch_jump_uses_the_newest_entry_and_live_marks_follow_edits() {
     let location = crate::persistence::PersistedLocation {
         path: path.clone(),
         byte: 2,
+        line: None,
         anchor: 2,
         scroll_line: 0,
         scroll_column: 0,
@@ -1427,6 +1429,7 @@ fn jumps_into_a_tutor_practice_project_are_not_saved() {
     let location = |path: std::path::PathBuf| PersistedLocation {
         path,
         byte: 0,
+        line: None,
         anchor: 0,
         scroll_line: 0,
         scroll_column: 0,

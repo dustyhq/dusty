@@ -11,6 +11,8 @@ pub(in crate::app) const PROGRESS_NOTICE_DELAY: Duration = Duration::from_millis
 pub(in crate::app) enum ProgressNotice {
     OpenFile,
     ReloadFile,
+    LanguageEdit,
+    FormatOnSave,
     Debugger,
     Registry,
     WorkspaceFolder,
@@ -187,7 +189,8 @@ impl App {
     fn update_file_progress(&mut self) {
         let (opening, reloading) = self.documents.reading();
         let work =
-            if opening || self.picker_open.is_some() || self.language.navigation_read_pending() {
+            if opening || self.picker_open.is_some() || self.language.navigation_read_pending(self)
+            {
                 Some((ProgressNotice::OpenFile, "opening_file"))
             } else if reloading {
                 Some((ProgressNotice::ReloadFile, "reloading"))

@@ -2168,22 +2168,6 @@ fn deferred_navigation_does_not_replace_a_newer_buffer_choice() {
 }
 
 #[test]
-fn location_labels_read_only_the_required_prefix_of_a_large_file() {
-    let (_app_dirs, app) = app();
-    let path = app.state.workspace_root.join("sparse.txt");
-    let file = fs::File::create(&path).unwrap();
-    file.set_len(4 * 1024 * 1024 * 1024).unwrap();
-    let label = app.persisted_location_label(&crate::persistence::PersistedLocation {
-        path,
-        byte: 1,
-        anchor: 1,
-        scroll_line: 0,
-        scroll_column: 0,
-    });
-    assert!(label.ends_with(":1"));
-}
-
-#[test]
 fn failed_and_cancelled_staging_never_replays_on_an_ordinary_save() {
     let (_app_dirs, mut app, _repo, path) = near_changes_fixture();
     let index_before = index_bytes(&app.state.workspace_root, "near.txt");
@@ -3198,6 +3182,39 @@ fn configured_file_format_policy_is_applied_at_save_boundary() {
     assert!(!app.ui.notification_error, "{:?}", app.ui.notification);
     assert!(!app.state.buffers[buffer].dirty);
     assert_eq!(fs::read(path).unwrap(), b"a\nb\n");
+}
+
+#[test]
+fn save_skips_an_unavailable_language_server_formatter_immediately() {
+    let (_dirs, mut app) = app();
+    let mut fixture = app.configuration.fixture_snapshot();
+    fixture.settings.lsp.format_on_save = true;
+    app.configuration.install_fixture(fixture);
+    app.documents
+        .set_formatters("rust".into(), vec![super::save_work::Formatter::Lsp]);
+    let path = app.state.workspace_root.join("unformatted.rs");
+    fs::write(&path, "let x=1;\n").unwrap();
+    app.state
+        .open_text(TextBuffer::from_text("let x=1;\n"), Some(path.clone()))
+        .unwrap();
+    app.set_dashboard_visibility(false);
+    app.invoke_insert_text("// keep this spacing\n".into());
+    assert!(app.begin_format_on_save(false));
+
+    assert!(app.format_on_save.is_empty());
+    assert_eq!(app.documents.pending_count(), 1);
+    wait_vfs(&mut app);
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        "// keep this spacing\nlet x=1;\n"
+    );
+    assert!(app.ui.notification_warning);
+    assert_eq!(
+        app.ui.notification.as_deref(),
+        Some(
+            "Saved unformatted.rs without formatting. The language server couldn't format this file."
+        ),
+    );
 }
 
 #[cfg(unix)]
@@ -4427,45 +4444,34 @@ fn an_agent_edit_of_a_file_with_unsaved_changes_warns_in_its_approval() {
 }
 
 #[test]
-fn a_saved_location_reads_as_file_and_line() {
+fn a_saved_location_keeps_its_line_hint_when_the_file_is_not_open() {
     let (_app_dirs, mut app) = app();
     let path = app.state.workspace_root.join("marked-location.txt");
-    std::fs::write(&path, "one\nline two\nline three\n").unwrap();
-    let location = |byte| crate::persistence::PersistedLocation {
-        path: path.clone(),
-        byte,
-        anchor: byte,
-        scroll_line: 0,
-        scroll_column: 0,
-    };
-    assert!(
-        app.persisted_location_label(&location(13))
-            .ends_with("marked-location.txt:3")
-    );
-    assert!(
-        app.persisted_location_label(&location(0))
-            .ends_with("marked-location.txt:1")
-    );
-    std::fs::write(&path, b"\xef\xbb\xbfa\r\nb\r\nc\r\n").unwrap();
-    assert!(
-        app.persisted_location_label(&location(4))
-            .ends_with("marked-location.txt:3")
-    );
-    std::fs::remove_file(&path).unwrap();
-    assert!(
-        app.persisted_location_label(&location(13))
-            .ends_with("marked-location.txt")
-    );
-    let _ = app
+    let (_, view) = app
         .state
         .open_text(
-            crate::editor::text::TextBuffer::from_text("one\nline two\nline three\n"),
+            TextBuffer::from_bytes(b"\xef\xbb\xbfa\r\nb\r\nc\r\n").unwrap(),
             Some(path.clone()),
         )
         .unwrap();
+    app.set_dashboard_visibility(false);
+    app.state.views[view].cursor = ByteOffset(4);
+    let location = app.current_persisted_location().unwrap();
+
+    let (_other_dirs, other) = crate::app::tests::app();
     assert!(
-        app.persisted_location_label(&location(5))
-            .ends_with("marked-location.txt:2")
+        other
+            .persisted_location_label(&location)
+            .ends_with("marked-location.txt:3")
+    );
+    let legacy = crate::persistence::PersistedLocation {
+        line: None,
+        ..location
+    };
+    assert!(
+        other
+            .persisted_location_label(&legacy)
+            .ends_with("marked-location.txt")
     );
 }
 

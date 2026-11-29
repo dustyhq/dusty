@@ -341,6 +341,7 @@ impl App {
             PersistedLocation {
                 path,
                 byte: 0,
+                line: None,
                 anchor: 0,
                 scroll_line: 0,
                 scroll_column: 0,

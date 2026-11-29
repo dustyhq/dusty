@@ -83,6 +83,7 @@ pub enum VfsRequest {
         id: RequestId,
         path: PathBuf,
         canonical_roots: Vec<PathBuf>,
+        allow_external: bool,
     },
     ReadScopedBounded {
         id: RequestId,
@@ -562,13 +563,18 @@ impl VfsWorker {
                                 VfsRequest::ReadScoped {
                                     id,
                                     path,
-                                    canonical_roots,
+                                    mut canonical_roots,
+                                    allow_external,
                                 } => match resolve_scoped_read_path(&path, &canonical_roots) {
                                     Ok(path)
-                                        if canonical_roots
-                                            .iter()
-                                            .any(|root| path.starts_with(root)) =>
+                                        if allow_external
+                                            || canonical_roots
+                                                .iter()
+                                                .any(|root| path.starts_with(root)) =>
                                     {
+                                        if allow_external && let Some(parent) = path.parent() {
+                                            canonical_roots.push(parent.to_owned());
+                                        }
                                         let result = read_scoped_file(
                                             &path,
                                             &canonical_roots,
@@ -888,11 +894,33 @@ impl VfsWorker {
         path: PathBuf,
         canonical_roots: Vec<PathBuf>,
     ) -> Result<RequestId, VfsError> {
+        self.read_scoped_document(path, canonical_roots, false)
+    }
+
+    /// Read an explicit language-server target outside the workspace without
+    /// letting a workspace symlink escape its roots.
+    pub fn read_language_location(
+        &mut self,
+        path: PathBuf,
+        canonical_roots: Vec<PathBuf>,
+    ) -> Result<RequestId, VfsError> {
+        let external =
+            path.is_absolute() && !canonical_roots.iter().any(|root| path.starts_with(root));
+        self.read_scoped_document(path, canonical_roots, external)
+    }
+
+    fn read_scoped_document(
+        &mut self,
+        path: PathBuf,
+        canonical_roots: Vec<PathBuf>,
+        allow_external: bool,
+    ) -> Result<RequestId, VfsError> {
         let id = self.next_request_id()?;
         self.submit(VfsRequest::ReadScoped {
             id,
             path,
             canonical_roots,
+            allow_external,
         })?;
         Ok(id)
     }

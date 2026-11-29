@@ -291,7 +291,16 @@ impl App {
             }
             Formatter::Lsp => {
                 pending.deadline = Instant::now() + Duration::from_secs(1);
-                self.request_save_lsp_format(buffer);
+                if !self.request_save_lsp_format(buffer) {
+                    let pending = self
+                        .format_on_save
+                        .get_mut(&buffer)
+                        .expect("formatting save");
+                    pending.formatter_refusal.get_or_insert_with(|| {
+                        "The language server couldn't format this file".into()
+                    });
+                    self.finish_format_on_save(buffer);
+                }
             }
             Formatter::Text(step) => {
                 let document = &self.state.buffers[buffer];
@@ -320,39 +329,53 @@ impl App {
         }
     }
 
-    fn request_save_lsp_format(&mut self, buffer: BufferId) {
-        let Some(document) = self.state.buffers.get(buffer).and_then(|buffer| {
+    fn request_save_lsp_format(&mut self, buffer: BufferId) -> bool {
+        let Some(mut document) = self.state.buffers.get(buffer).and_then(|buffer| {
             let path = buffer.path.clone()?;
             Some(crate::language::lsp::LspDocument {
                 language_id: crate::language::lsp::language_id_for_path(&path)?.into(),
                 path,
                 version: buffer.text.revision().0,
-                text: buffer.text.to_string(),
+                text: String::new(),
             })
         }) else {
-            return;
+            return false;
         };
         let Some(server) = self.language.formatting_server(buffer, &document) else {
-            return;
+            return false;
         };
-        match self.language.request_buffer_format(
-            &self.state,
-            buffer,
-            &server,
-            crate::language::lsp::LspFeature::Formatting {
-                tab_size: self.state.policy.tab_width,
-                insert_spaces: self.state.policy.expand_tabs,
-            },
-            document,
-        ) {
-            Ok(()) => {
-                self.format_on_save
-                    .get_mut(&buffer)
-                    .expect("formatting save")
-                    .request = Some((server, self.language.request_id()))
-            }
-            Err(error) => self.show_error(error),
+        document.text = self.state.buffers[buffer].text.to_string();
+        if self
+            .language
+            .request_buffer_format(
+                &self.state,
+                buffer,
+                &server,
+                crate::language::lsp::LspFeature::Formatting {
+                    tab_size: self.state.policy.tab_width,
+                    insert_spaces: self.state.policy.expand_tabs,
+                },
+                document,
+            )
+            .is_err()
+        {
+            return false;
         }
+        if !self
+            .format_on_save
+            .values()
+            .any(|pending| pending.request.is_some())
+        {
+            self.start_progress_notice(
+                crate::app::notifications::ProgressNotice::FormatOnSave,
+                "Formatting…".into(),
+            );
+        }
+        self.format_on_save
+            .get_mut(&buffer)
+            .expect("formatting save")
+            .request = Some((server, self.language.request_id()));
+        true
     }
 
     pub(super) fn apply_save_text(&mut self, buffer: BufferId, text: String) -> Result<(), String> {

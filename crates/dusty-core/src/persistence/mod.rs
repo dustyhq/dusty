@@ -46,6 +46,9 @@ pub struct PersistedLocation {
     #[serde(with = "crate::files::path_encoding")]
     pub path: PathBuf,
     pub byte: usize,
+    /// Zero-based display hint; navigation still uses the saved byte offset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
     pub anchor: usize,
     pub scroll_line: usize,
     pub scroll_column: usize,
@@ -1473,6 +1476,7 @@ mod tests {
         let location = PersistedLocation {
             path: path.clone(),
             byte: 1,
+            line: None,
             anchor: 1,
             scroll_line: 0,
             scroll_column: 0,
@@ -1724,6 +1728,7 @@ mod tests {
             location: PersistedLocation {
                 path: crate::files::absolute_test_path("/first"),
                 byte: 0,
+                line: None,
                 anchor: 0,
                 scroll_line: 0,
                 scroll_column: 0,
@@ -1741,6 +1746,7 @@ mod tests {
             location: PersistedLocation {
                 path: crate::files::absolute_test_path("/second"),
                 byte: 0,
+                line: None,
                 anchor: 0,
                 scroll_line: 0,
                 scroll_column: 0,
@@ -2183,6 +2189,7 @@ mod tests {
             jumps: vec![PersistedLocation {
                 path: crate::files::absolute_test_path("/workspace/main.rs"),
                 byte: 27,
+                line: None,
                 anchor: 27,
                 scroll_line: 3,
                 scroll_column: 17,
