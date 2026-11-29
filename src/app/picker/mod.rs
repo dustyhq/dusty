@@ -113,6 +113,7 @@ pub(in crate::app) struct PickerEpoch(Arc<()>);
 pub(in crate::app) enum PickerOrigin {
     Problems(Option<crate::editor::BufferId>),
     General,
+    Output(u64),
     Breakpoints,
     Plugins,
     PluginProvider(u64),
@@ -422,6 +423,7 @@ impl Search {
                 | (PickerOrigin::Breakpoints, PickerOrigin::Breakpoints) => true,
                 (PickerOrigin::Problems(a), PickerOrigin::Problems(b)) => a == b,
                 (PickerOrigin::CodeActions(a), PickerOrigin::CodeActions(b)) => a == b,
+                (PickerOrigin::Output(a), PickerOrigin::Output(b)) => a == b,
                 (PickerOrigin::PluginProvider(a), PickerOrigin::PluginProvider(b)) => a == b,
                 (PickerOrigin::WorkspaceEdit(a), PickerOrigin::WorkspaceEdit(b)) => a == b,
                 _ => false,
@@ -484,6 +486,7 @@ impl Search {
                     | PickerOrigin::Problems(_)
                     | PickerOrigin::Breakpoints
                     | PickerOrigin::CodeActions(_)
+                    | PickerOrigin::Output(_)
             ) {
                 query = previous_query.to_owned();
             }
@@ -496,6 +499,7 @@ impl Search {
                 | PickerOrigin::Problems(_)
                 | PickerOrigin::Breakpoints
                 | PickerOrigin::CodeActions(_)
+                | PickerOrigin::Output(_)
         ) {
             state.set_query(query);
         } else {
@@ -514,7 +518,38 @@ impl Search {
             self.live = false;
             self.query.clear();
         }
-        let interaction = if let Some(mut previous) = previous {
+        const OUTPUT_LINE_GONE: &str = "The selected line is no longer available.";
+        let output_footer = if matches!(content.origin, PickerOrigin::Output(_)) {
+            match &previous {
+                _ if state.query().is_empty()
+                    && previous.as_ref().is_none_or(|picker| {
+                        picker.state.query().is_empty() && picker.state.selected_is_last()
+                    }) =>
+                {
+                    state.select_last();
+                    None
+                }
+                Some(previous)
+                    if previous.state.selected_item().is_some()
+                        && previous.state.selected_item().map(|item| &item.id)
+                            != state.selected_item().map(|item| &item.id) =>
+                {
+                    Some(OUTPUT_LINE_GONE.to_owned())
+                }
+                Some(previous)
+                    if previous
+                        .footer
+                        .as_deref()
+                        .is_some_and(|footer| footer.starts_with(OUTPUT_LINE_GONE)) =>
+                {
+                    Some(OUTPUT_LINE_GONE.to_owned())
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let mut interaction = if let Some(mut previous) = previous {
             previous.state = state;
             previous.payloads = payloads;
             previous.waiting_since = None;
@@ -534,6 +569,9 @@ impl Search {
                 waiting_since: None,
             }
         };
+        if matches!(content.origin, PickerOrigin::Output(_)) {
+            interaction.footer = output_footer.or_else(|| surface_footer(content.surface));
+        }
         if refresh_suspended {
             self.picker.suspended = Some(interaction);
         } else {
@@ -657,6 +695,7 @@ impl Search {
                     | PickerOrigin::LspLocations
                     | PickerOrigin::CodeActions(_)
                     | PickerOrigin::Problems(_)
+                    | PickerOrigin::Output(_)
                     | PickerOrigin::Breakpoints
                     | PickerOrigin::Plugins
                     | PickerOrigin::WorkspaceEdit(_)
@@ -812,6 +851,15 @@ impl Search {
             picker.preview_scroll = None;
         }
     }
+    pub(in crate::app) fn add_output_footer(&mut self, notice: String) {
+        if let Some(picker) = &mut self.picker.interaction {
+            picker.footer = Some(match &picker.footer {
+                Some(footer) => format!("{footer} · {notice}"),
+                None => notice,
+            });
+        }
+    }
+
     pub(in crate::app) fn picker_follows_tail(&self) -> bool {
         self.picker().is_none_or(PickerState::selected_is_last)
     }

@@ -887,11 +887,13 @@ impl From<&str> for ConfigurationCandidateError {
 pub struct ConfigurationWorkerResult {
     pub reload_id: u64,
     pub automatic: bool,
+    pub settings_save: bool,
     pub candidate: Result<LoadedConfig, ConfigurationCandidateError>,
 }
 
 pub(super) enum ConfigurationRequest {
     Reload,
+    Save(Box<dyn FnOnce() -> Result<(), String> + Send>),
     Themes(ThemeRead),
     VerifyWatch,
     Shutdown,
@@ -939,31 +941,45 @@ impl ConfigurationWorker {
                         Ok(ConfigurationRequest::Themes(request)) => {
                             crate::config::themes::discover(request)
                         }
-                        Ok(ConfigurationRequest::Reload) => {
+                        Ok(
+                            request
+                            @ (ConfigurationRequest::Reload | ConfigurationRequest::Save(_)),
+                        ) => {
                             reload_id = reload_id.saturating_add(1);
-                            let candidate =
-                                match load_consistent_configuration(use_user_configuration, &theme)
-                                {
-                                    Ok(consistent) => {
-                                        theme = consistent.theme;
-                                        if let Some(stable) = consistent.fingerprint {
-                                            fingerprint = stable;
+                            let settings_save = matches!(&request, ConfigurationRequest::Save(_));
+                            let write = match request {
+                                ConfigurationRequest::Save(write) => write(),
+                                _ => Ok(()),
+                            };
+                            let candidate = write
+                                .map_err(ConfigurationCandidateError::from)
+                                .and_then(|()| {
+                                    match load_consistent_configuration(
+                                        use_user_configuration,
+                                        &theme,
+                                    ) {
+                                        Ok(consistent) => {
+                                            theme = consistent.theme;
+                                            if let Some(stable) = consistent.fingerprint {
+                                                fingerprint = stable;
+                                            }
+                                            changed_at = None;
+                                            consistent.candidate
                                         }
-                                        changed_at = None;
-                                        consistent.candidate
-                                    }
-                                    Err(diagnostic) => {
-                                        if use_user_configuration {
-                                            fingerprint = configuration_fingerprint(&theme);
-                                            changed_at = Some(Instant::now());
+                                        Err(diagnostic) => {
+                                            if use_user_configuration {
+                                                fingerprint = configuration_fingerprint(&theme);
+                                                changed_at = Some(Instant::now());
+                                            }
+                                            Err(diagnostic.into())
                                         }
-                                        Err(diagnostic.into())
                                     }
-                                };
+                                });
                             if results
                                 .send(ConfigurationWorkerResult {
                                     reload_id,
                                     automatic: false,
+                                    settings_save,
                                     candidate,
                                 })
                                 .is_err()
@@ -1009,6 +1025,7 @@ impl ConfigurationWorker {
                                             .send(ConfigurationWorkerResult {
                                                 reload_id,
                                                 automatic: true,
+                                                settings_save: false,
                                                 candidate: consistent.candidate,
                                             })
                                             .is_err()
@@ -1043,6 +1060,15 @@ impl ConfigurationWorker {
     pub fn request_reload(&self) -> Result<(), ConfigurationWorkerError> {
         self.sender
             .try_send(ConfigurationRequest::Reload)
+            .map_err(map_configuration_send_error)
+    }
+
+    pub fn request_save(
+        &self,
+        write: impl FnOnce() -> Result<(), String> + Send + 'static,
+    ) -> Result<(), ConfigurationWorkerError> {
+        self.sender
+            .try_send(ConfigurationRequest::Save(Box::new(write)))
             .map_err(map_configuration_send_error)
     }
 

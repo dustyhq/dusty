@@ -20,7 +20,7 @@ pub use catalog::SetupPageInfo;
 pub use catalog::default_setting;
 pub use catalog::settings_catalog;
 pub use catalog::setup_catalog;
-pub use catalog::write_user_setting;
+pub use catalog::{write_user_setting, write_user_settings};
 pub use load::ConfigurationCandidateError;
 pub use load::ConfigurationWorker;
 pub use load::ConfigurationWorkerError;

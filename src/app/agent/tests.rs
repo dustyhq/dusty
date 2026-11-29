@@ -2647,6 +2647,7 @@ fn the_users_message_is_a_band_and_the_answer_follows() {
         &entries,
         80,
         true,
+        (0, None),
     );
     assert_eq!(
         out.text,
@@ -2719,6 +2720,7 @@ fn tool_calls_show_what_they_did_and_change_in_place() {
         &session.entries,
         80,
         true,
+        (0, None),
     );
     let added = (1..=8)
         .map(|line| format!(" + line {line}\n"))
@@ -2763,6 +2765,7 @@ fn tool_calls_show_what_they_did_and_change_in_place() {
         &session.entries,
         80,
         false,
+        (0, None),
     );
     assert!(
         hidden.text.ends_with(
@@ -2825,6 +2828,8 @@ fn a_subagent_runs_on_the_model_asked_for_or_says_which_ones_there_are() {
         show_starting_at: None,
         created: None,
         last_log: String::new(),
+        layout_dirty: None,
+        history_due: None,
         entries: Vec::new(),
         options: agent::session_options(&options),
         auth_methods: Vec::new(),
@@ -2892,6 +2897,8 @@ fn streamed_chunks_join_and_option_updates_replace_the_list() {
         show_starting_at: None,
         created: None,
         last_log: String::new(),
+        layout_dirty: None,
+        history_due: None,
         entries: Vec::new(),
         options: agent::session_options(&json!({
             "modes": {"currentModeId": "default", "availableModes": [{"id": "default", "name": "Default"}, {"id": "plan", "name": "Plan"}]}

@@ -691,8 +691,8 @@ enum StateEdit {
     CheckpointLayout(Option<Box<PersistedSession>>),
 }
 
-#[derive(Debug)]
 enum Request {
+    Tutor(Box<dyn FnOnce() + Send>),
     Read {
         request_id: PersistenceId,
         path: PathBuf,
@@ -791,6 +791,10 @@ impl PersistenceWorker {
                 let mut observed_layouts = BTreeMap::new();
                 while let Ok(request) = rx.recv() {
                     let event = match request {
+                        Request::Tutor(run) => {
+                            run();
+                            continue;
+                        }
                         Request::Read {
                             request_id,
                             path,
@@ -882,6 +886,12 @@ impl PersistenceWorker {
             sender: tx,
             receiver: erx,
         }
+    }
+    /// Run a Tutor filesystem operation in order with other persistence requests.
+    pub fn run_tutor(&self, run: impl FnOnce() + Send + 'static) -> Result<(), PersistenceError> {
+        self.sender
+            .try_send(Request::Tutor(Box::new(run)))
+            .map_err(queue_error)
     }
     /// Read and write the layout of the project folder with these roots from now on, leaving
     /// other folders' layouts in the file alone.

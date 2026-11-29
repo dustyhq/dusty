@@ -166,19 +166,47 @@ pub fn write_user_setting(
     key: &str,
     value: Option<toml::Value>,
 ) -> Result<(), String> {
+    write_user_settings(path, [(key.to_owned(), value)], "")
+}
+
+/// Apply a group of changes to one checked user file. Use the starter only for an empty file.
+pub fn write_user_settings(
+    path: &Path,
+    changes: impl IntoIterator<Item = (String, Option<toml::Value>)>,
+    starter: &str,
+) -> Result<(), String> {
     let file = UserFile::read(path)?;
-    let edited = edited_source(&file.source, key, value)?;
+    let source = if file.source.is_empty() {
+        starter
+    } else {
+        &file.source
+    };
+    let mut changes = changes.into_iter();
+    let Some((key, value)) = changes.next() else {
+        return if source == file.source {
+            Ok(())
+        } else {
+            file.write(source)
+        };
+    };
+    let mut document = parse_edit(source)?;
+    edit_document(&mut document, &key, value)?;
+    let mut last_key = key;
+    for (key, value) in changes {
+        edit_document(&mut document, &key, value)?;
+        last_key = key;
+    }
+    let edited = document.to_string();
     if edited.len() as u64 > crate::config::load::WATCH_FINGERPRINT_BYTE_LIMIT {
         return Err("config.toml exceeds the configuration byte limit".into());
     }
-    // A value of the wrong type fails in the deserializer, whose message names Rust types.
     crate::config::load::settings_from_source(&edited).map_err(|error| {
         if error
             .lines()
             .next()
             .is_some_and(|line| line.contains("expected"))
         {
-            format!("{key} can't be set to that value")
+            format!("{last_key} can't be set to that value")
         } else {
             error
         }
@@ -233,14 +261,28 @@ impl UserFile {
     }
 }
 
+#[cfg(test)]
 pub(super) fn edited_source(
     source: &str,
     key: &str,
     value: Option<toml::Value>,
 ) -> Result<String, String> {
-    let mut document = source
-        .parse::<toml_edit::DocumentMut>()
-        .map_err(|error| format!("config.toml has a mistake to fix first: {error}"))?;
+    let mut document = parse_edit(source)?;
+    edit_document(&mut document, key, value)?;
+    Ok(document.to_string())
+}
+
+fn parse_edit(source: &str) -> Result<toml_edit::DocumentMut, String> {
+    source
+        .parse()
+        .map_err(|error| format!("config.toml has a mistake to fix first: {error}"))
+}
+
+fn edit_document(
+    document: &mut toml_edit::DocumentMut,
+    key: &str,
+    value: Option<toml::Value>,
+) -> Result<(), String> {
     let segments =
         crate::config::config_key_segments(key).ok_or_else(|| format!("bad key {key}"))?;
     let Some(value) = value else {
@@ -248,7 +290,7 @@ pub(super) fn edited_source(
             let trailing = document.trailing().as_str().unwrap_or("").to_owned();
             document.set_trailing(format!("{trailing}{comments}"));
         }
-        return Ok(document.to_string());
+        return Ok(());
     };
     let value = value
         .to_string()
@@ -277,7 +319,7 @@ pub(super) fn edited_source(
             table.insert(leaf, toml_edit::Item::Value(value));
         }
     }
-    Ok(document.to_string())
+    Ok(())
 }
 
 /// Remove the key, and the tables it leaves empty. The key's comments stay: they move to the

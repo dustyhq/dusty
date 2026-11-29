@@ -106,6 +106,12 @@ pub(in crate::app) struct SourceTarget {
     pub line: u64,
     pub column: u64,
 }
+struct ThreadsPicker {
+    request: u64,
+    navigation: NavigationStamp,
+    capture: Arc<()>,
+}
+
 struct Source {
     context: DapContext,
     target: SourceTarget,
@@ -170,6 +176,7 @@ pub(super) struct Debugger {
     stop_follow: StopFollow,
     follow_request: Option<u64>,
     answer_request: Option<u64>,
+    threads_picker: Option<ThreadsPicker>,
     /// Why the program is paused, while it is.
     stop_reason: Option<String>,
     /// Where the program is paused, while it is.
@@ -443,6 +450,7 @@ impl Debugger {
             stop_follow: StopFollow::Idle,
             follow_request: None,
             answer_request: None,
+            threads_picker: None,
             stop_reason: None,
             execution: None,
             variables: Vec::new(),
@@ -1871,7 +1879,16 @@ impl Debugger {
                 .collect(),
         )
     }
-    pub(in crate::app) fn response(&mut self, response: DapResponse) -> DebugResponse {
+    #[cfg(test)]
+    fn response(&mut self, response: DapResponse) -> DebugResponse {
+        self.response_with_threads(response, true)
+    }
+
+    fn response_with_threads(
+        &mut self,
+        response: DapResponse,
+        present_threads: bool,
+    ) -> DebugResponse {
         if !self
             .event_source
             .as_ref()
@@ -1903,6 +1920,9 @@ impl Debugger {
                     .iter()
                     .map(|r| format!("{} ({})", r.name, r.id))
                     .collect();
+                if !present_threads {
+                    return DebugResponse::Absorbed;
+                }
                 self.controls(
                     rows.into_iter()
                         .map(|r| {
@@ -2482,7 +2502,55 @@ impl App {
 }
 
 impl App {
+    fn request_debug_threads(&mut self) -> Result<(), DapError> {
+        let request = self.debugger_session.send_control(DapControl::Threads)?;
+        self.debugger_session.threads_picker = Some(ThreadsPicker {
+            request,
+            navigation: self
+                .window_session
+                .navigation_stamp(self.state.window_version(), self.state.active_view()),
+            capture: self.input.capture_epoch(),
+        });
+        self.start_progress_notice(ProgressNotice::DebugThreads, "Loading threads…".into());
+        Ok(())
+    }
+
+    pub(in crate::app) fn cancel_debug_threads(&mut self) {
+        if self.debugger_session.threads_picker.take().is_some() {
+            self.finish_progress_notice(ProgressNotice::DebugThreads);
+        }
+    }
+
+    fn finish_debug_threads(&mut self, request: u64) -> bool {
+        if self
+            .debugger_session
+            .threads_picker
+            .as_ref()
+            .is_some_and(|picker| picker.request == request)
+        {
+            self.cancel_debug_threads();
+            true
+        } else {
+            false
+        }
+    }
+
     pub(in crate::app) fn process_dap_events(&mut self) {
+        if self
+            .debugger_session
+            .threads_picker
+            .as_ref()
+            .is_some_and(|picker| {
+                !self.input.capture_current(&picker.capture)
+                    || !self.window_session.navigation_current(
+                        &picker.navigation,
+                        &self.state.window_version(),
+                        self.state.active_view(),
+                    )
+            })
+        {
+            self.cancel_debug_threads();
+        }
         self.poll_debug_presets();
         for error in self.debugger_session.reply_failures() {
             self.show_error(error);
@@ -2504,8 +2572,10 @@ impl App {
                     adapter,
                     command,
                     message,
+                    request_id,
                     ..
                 } => {
+                    self.finish_debug_threads(request_id);
                     self.debugger_session
                         .push_console(crate::debugger::DapConsoleEntry::new(
                             crate::debugger::DapConsoleOrigin::Notice,
@@ -2557,8 +2627,17 @@ impl App {
                         false,
                     );
                 }
-                DapEvent::Response { response, .. } => {
-                    match self.debugger_session.response(response) {
+                DapEvent::Response {
+                    response,
+                    request_id,
+                    ..
+                } => {
+                    let present_threads = !matches!(response, DapResponse::Threads(_))
+                        || self.finish_debug_threads(request_id);
+                    match self
+                        .debugger_session
+                        .response_with_threads(response, present_threads)
+                    {
                         crate::app::debugger::DebugResponse::Stale
                         | crate::app::debugger::DebugResponse::Absorbed => {}
                         crate::app::debugger::DebugResponse::StoppedAt(location) => {
@@ -2743,6 +2822,7 @@ impl App {
         }
 
         if !self.debugger_session.is_running() {
+            self.cancel_debug_threads();
             self.finish_progress_notice(ProgressNotice::Debugger);
         }
 

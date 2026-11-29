@@ -22,6 +22,15 @@ use crate::ui::settings_lines_height;
 
 const MODIFIED_FILTER: &str = "@modified";
 
+pub(in crate::app) struct PendingSave {
+    capture: std::sync::Arc<()>,
+    started: std::time::Instant,
+    key: Option<String>,
+    success: Option<String>,
+    setup: bool,
+    draft: Option<SettingsEdit>,
+}
+
 impl App {
     pub(in crate::app) fn open_settings(&mut self) {
         self.cancel_pending_mapping();
@@ -54,7 +63,11 @@ impl App {
         };
         page.sections = sections;
         page.rows = rows;
-        page.saving = false;
+        page.saving = self
+            .configuration
+            .settings_save
+            .as_ref()
+            .is_some_and(|save| self.input.capture_current(&save.capture));
         filter_lines(page);
         page.selected = selected
             .as_ref()
@@ -330,6 +343,15 @@ impl App {
                 // A rejected value stays in the field with the reason, ready to correct.
                 let saved = parsed_text(&row.key, value, &text)
                     .and_then(|value| self.save_setting(&row.key, value, row.restart));
+                if saved.is_ok()
+                    && let Some(save) = &mut self.configuration.settings_save
+                {
+                    save.draft = Some(SettingsEdit::Text {
+                        text: text.clone(),
+                        cursor,
+                        error: None,
+                    });
+                }
                 if let (Err(error), Some(page)) = (saved, self.ui.settings.as_mut()) {
                     page.status = None;
                     page.edit = Some(SettingsEdit::Text {
@@ -389,29 +411,115 @@ impl App {
         value: Option<toml::Value>,
         restart: bool,
     ) -> Result<(), String> {
-        if self.ui.settings.as_ref().is_some_and(|page| page.saving) {
-            return Err("Configuration reload is still pending".into());
+        let path = self.configuration.user_settings_path();
+        let edit_key = key.to_owned();
+        let status = restart.then(|| "Saved. Restart Dusty to apply it".into());
+        self.queue_settings_save(Some(key.into()), status, false, move || {
+            let path =
+                path.ok_or("Dusty started without a user configuration, so nothing can be saved")?;
+            write_user_setting(&path, &edit_key, value)
+        })
+    }
+
+    fn queue_settings_save(
+        &mut self,
+        key: Option<String>,
+        success: Option<String>,
+        setup: bool,
+        write: impl FnOnce() -> Result<(), String> + Send + 'static,
+    ) -> Result<(), String> {
+        if self.configuration.settings_save.is_some()
+            || self.ui.settings.as_ref().is_some_and(|page| page.saving)
+        {
+            return Err("A settings change is still being saved.".into());
         }
-        let result = match self.configuration.user_settings_path() {
-            None => {
-                Err("Dusty started without a user configuration, so nothing can be saved".into())
-            }
-            Some(path) => write_user_setting(&path, key, value).and_then(|()| {
-                self.configuration
-                    .request_reload()
-                    .map_err(|error| error.to_string())
-            }),
-        };
-        let status = match &result {
-            Ok(()) if restart => ("Saved. Restart Dusty to apply it".into(), false),
-            Ok(()) => ("Saved".into(), false),
-            Err(error) => (error.clone(), true),
-        };
+        if self.configuration.user_settings_path().is_none() {
+            let error =
+                "Dusty started without a user configuration, so nothing can be saved".to_owned();
+            self.settings_status(error.clone(), true);
+            return Err(error);
+        }
+        if self.configuration.request_settings_save(write).is_err() {
+            let error = "Couldn't start saving. Try again.".to_owned();
+            self.settings_status(error.clone(), true);
+            return Err(error);
+        }
+        self.configuration.settings_save = Some(PendingSave {
+            capture: self.input.capture_epoch(),
+            started: std::time::Instant::now(),
+            key,
+            success,
+            setup,
+            draft: None,
+        });
         if let Some(page) = self.ui.settings.as_mut() {
-            page.saving = result.is_ok();
-            page.status = Some(status);
+            page.saving = true;
+            page.status = None;
         }
-        result
+        Ok(())
+    }
+
+    pub(in crate::app) fn update_settings_save(&mut self) {
+        let saving = self
+            .configuration
+            .settings_save
+            .as_ref()
+            .is_some_and(|save| {
+                self.input.capture_current(&save.capture)
+                    && save.started.elapsed() >= crate::app::notifications::PROGRESS_NOTICE_DELAY
+                    && self.ui.settings.as_ref().is_some_and(|page| {
+                        save.key
+                            .as_deref()
+                            .is_none_or(|key| page.selected_row().is_some_and(|row| row.key == key))
+                    })
+            });
+        if self
+            .ui
+            .settings
+            .as_ref()
+            .is_some_and(|page| page.saving_hint != saving)
+            && let Some(page) = self.ui.settings.as_mut()
+        {
+            page.saving_hint = saving;
+        }
+    }
+
+    pub(in crate::app) fn take_settings_save(&mut self) -> Option<PendingSave> {
+        let save = self.configuration.settings_save.take()?;
+        if let Some(page) = self.ui.settings.as_mut() {
+            page.saving = false;
+            page.saving_hint = false;
+        }
+        self.input.capture_current(&save.capture).then_some(save)
+    }
+
+    pub(in crate::app) fn finish_settings_save(
+        &mut self,
+        save: PendingSave,
+        error: Option<String>,
+    ) {
+        if let Some(error) = error {
+            if let Some(page) = &mut self.ui.settings
+                && page.edit.is_none()
+                && page
+                    .selected_row()
+                    .is_some_and(|row| Some(row.key.as_str()) == save.key.as_deref())
+                && let Some(SettingsEdit::Text { text, cursor, .. }) = save.draft
+            {
+                page.edit = Some(SettingsEdit::Text {
+                    text,
+                    cursor,
+                    error: Some(error),
+                });
+                return;
+            }
+            self.settings_status(error, true);
+        } else if save.setup {
+            self.ui.settings = None;
+            self.set_dashboard_visibility(true);
+        } else if let Some(status) = save.success {
+            self.settings_status(status, false);
+        }
     }
 
     pub(in crate::app) fn settings_mouse(

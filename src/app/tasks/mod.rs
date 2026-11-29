@@ -66,6 +66,7 @@ pub(in crate::app) enum AdapterContext {
 }
 #[derive(Clone, Debug)]
 pub(in crate::app) struct TaskOutputRecord {
+    id: u64,
     source: Option<crate::app::picker::MatcherSource>,
     pub(in crate::app) stream: JobStream,
     pub(in crate::app) text: String,
@@ -137,12 +138,14 @@ impl CaptureNotice {
 
 const CLIPPED_LINT_NOTICE: &str = "No lint results shown: output was too long";
 
-fn trim_output_rows(rows: &mut Vec<TaskOutputRecord>) {
-    let excess = rows.len().saturating_sub(10_000);
-    if excess != 0 {
-        rows.extract_if(.., |row| row.capture_notice.is_none())
-            .take(excess)
-            .for_each(drop);
+fn trim_output_rows(rows: &mut VecDeque<TaskOutputRecord>) {
+    while rows.len() > 10_000 {
+        // The single clipping/abandonment notice must survive rollover.
+        if rows.front().is_some_and(|row| row.capture_notice.is_some()) {
+            rows.remove(1);
+        } else {
+            rows.pop_front();
+        }
     }
 }
 
@@ -263,8 +266,11 @@ pub(super) struct Tasks {
     keys: HashMap<String, RunKey>,
     plans: HashMap<String, Plan>,
     adapters: HashMap<String, AdapterContext>,
-    rows: HashMap<String, Vec<TaskOutputRecord>>,
+    rows: HashMap<String, VecDeque<TaskOutputRecord>>,
+    output_sequence: u64,
+    output_dirty: bool,
     active_output: Option<String>,
+    output_picker: u64,
     capture_notices: HashMap<JobId, CaptureNotice>,
     statuses: HashMap<String, String>,
     tests: HashMap<String, Vec<TestCaseResult>>,
@@ -285,6 +291,9 @@ impl Tasks {
             adapters: HashMap::new(),
             rows: HashMap::new(),
             active_output: None,
+            output_sequence: 0,
+            output_dirty: false,
+            output_picker: 0,
             capture_notices: HashMap::new(),
             statuses: HashMap::new(),
             tests: HashMap::new(),
@@ -396,7 +405,8 @@ impl Tasks {
             },
         );
         self.adapters.insert(name.into(), adapter.clone());
-        self.rows.insert(name.into(), Vec::new());
+        self.rows.insert(name.into(), VecDeque::new());
+        self.output_dirty |= self.active_output() == Some(name);
         self.tests.remove(name);
         self.statuses.insert(name.into(), "queued".into());
         Ok(())
@@ -720,7 +730,11 @@ impl Tasks {
         self.active_output.as_deref()
     }
     pub(in crate::app) fn select_output(&mut self, name: Option<&str>) {
-        self.active_output = name.map(str::to_owned);
+        if self.active_output() != name {
+            self.output_picker += 1;
+            self.active_output = name.map(str::to_owned);
+            self.output_dirty = false;
+        }
     }
     pub(in crate::app) fn launch_pending(&self, name: &str) -> bool {
         self.plans.contains_key(name) || self.preflights.values().any(|step| step.requested == name)
@@ -830,7 +844,7 @@ impl Tasks {
         self.rows.clear();
         self.tests.clear();
         self.statuses.clear();
-        self.active_output = None;
+        self.select_output(None);
     }
     pub(in crate::app) fn begin_shutdown(&mut self) {
         self.preflights.clear();
@@ -865,6 +879,8 @@ impl Tasks {
                         self.current(task, workspace, configuration)
                             && root_revision == workspace.root_revision()
                     }) {
+                        self.output_dirty |=
+                            self.active_output.as_deref() == Some(task.requested.as_str());
                         self.statuses
                             .insert(task.requested.clone(), format!("running:{}", task.name));
                     }
@@ -909,9 +925,12 @@ impl Tasks {
                         }
                     }
                     let rows = self.rows.entry(task.requested.clone()).or_default();
+                    let before = self.output_sequence;
                     for line in String::from_utf8_lossy(accepted).lines().take(1024) {
+                        self.output_sequence += 1;
                         let text = output::plain_line(line);
-                        rows.push(TaskOutputRecord {
+                        rows.push_back(TaskOutputRecord {
+                            id: self.output_sequence,
                             source: output::source_location(&text, &task.cwd),
                             stream,
                             text,
@@ -920,6 +939,8 @@ impl Tasks {
                         });
                     }
                     trim_output_rows(rows);
+                    self.output_dirty |= self.output_sequence != before
+                        && self.active_output.as_deref() == Some(task.requested.as_str());
                     if let Some(notice) = CaptureNotice::from_event(stream, clipped, abandoned) {
                         let notice = self
                             .capture_notices
@@ -1060,13 +1081,16 @@ impl Tasks {
             .collect()
     }
     fn note_output_capture(&mut self, name: &str, notice: CaptureNotice) {
+        self.output_dirty |= self.active_output() == Some(name);
         let rows = self.rows.entry(name.into()).or_default();
         if let Some(row) = rows.iter_mut().find(|row| row.capture_notice.is_some()) {
             let notice = row.capture_notice.map_or(notice, |old| old.merge(notice));
             row.text = notice.text();
             row.capture_notice = Some(notice);
         } else {
-            rows.push(TaskOutputRecord {
+            self.output_sequence += 1;
+            rows.push_back(TaskOutputRecord {
+                id: self.output_sequence,
                 source: None,
                 stream: JobStream::Stdout,
                 text: notice.text(),
@@ -1078,8 +1102,11 @@ impl Tasks {
     }
 
     fn append_output_status(&mut self, name: &str, text: String) {
+        self.output_dirty |= self.active_output() == Some(name);
         let rows = self.rows.entry(name.into()).or_default();
-        rows.push(TaskOutputRecord {
+        self.output_sequence += 1;
+        rows.push_back(TaskOutputRecord {
+            id: self.output_sequence,
             source: None,
             stream: JobStream::Stdout,
             text,
@@ -1093,13 +1120,12 @@ impl Tasks {
             .get(name)
             .into_iter()
             .flatten()
-            .enumerate()
-            .map(|(index, row)| {
+            .map(|row| {
                 (
                     PickerItem {
                         badge: String::new(),
                         kind: crate::workspace::PickerItemKind::Entry,
-                        id: PickerItemId(format!("output:{name}:{index}")),
+                        id: PickerItemId(format!("output:{name}:{}", row.id)),
                         label: row.text.clone(),
                         detail: format!(
                             "{:?}{}",
@@ -1564,16 +1590,11 @@ impl App {
 
 impl App {
     pub(in crate::app) fn show_output_picker(&mut self, name: &str) {
-        let previous = if self.tasks.active_output() == Some(name)
-            && self.search.picker_surface() == PickerSurfaceKind::Output
-        {
-            self.search.picker_bookmark()
-        } else {
-            None
-        };
-        let normal = previous.is_some() && self.input.picker_normal();
-        let follow_tail = previous.is_none() || self.search.picker_follows_tail();
+        if self.search.picker_surface() != PickerSurfaceKind::Output {
+            self.tasks.select_output(None);
+        }
         self.tasks.select_output(Some(name));
+        self.tasks.output_dirty = false;
         let items = self.tasks.output_items(name);
         let title = self.message("picker_output_title", &[("name", name.into())]);
         let title = self
@@ -1581,17 +1602,22 @@ impl App {
             .statuses
             .get(name)
             .map_or(title.clone(), |status| format!("{title} · {status}"));
-        self.install_surface_picker(PickerSurfaceKind::Output, title, items);
+        self.install_surface_picker_state(
+            PickerSurfaceKind::Output,
+            title,
+            items,
+            String::new(),
+            true,
+            crate::app::picker::PickerOrigin::Output(self.tasks.output_picker),
+        );
         if let Some(notice) = self
             .tasks
             .rows
             .get(name)
             .and_then(|rows| rows.iter().find_map(|row| row.capture_notice))
         {
-            self.search.set_picker_footer(notice.text());
+            self.search.add_output_footer(notice.text());
         }
-        self.search.restore_picker_view(previous, follow_tail);
-        self.input.set_picker_normal(normal);
         self.sync_picker_ui();
     }
 }
@@ -1613,7 +1639,7 @@ impl App {
 
 impl App {
     pub(in crate::app) fn process_job_events(&mut self) {
-        self.drain_job_events(None);
+        self.drain_job_events(Some(Instant::now() + std::time::Duration::from_millis(4)));
     }
 }
 
@@ -1629,11 +1655,6 @@ impl App {
             else {
                 break;
             };
-            if let Some(name) = self.tasks.active_output().map(str::to_owned)
-                && self.search.picker_surface() == PickerSurfaceKind::Output
-            {
-                self.show_output_picker(&name);
-            }
             match update {
                 crate::app::tasks::TaskUpdate::Output => {}
                 crate::app::tasks::TaskUpdate::Finished {
@@ -1752,9 +1773,13 @@ impl App {
                 }
             }
         }
-        if deadline.is_none_or(|deadline| Instant::now() < deadline) {
-            self.drain_linter_sources();
+        if self.tasks.output_dirty
+            && self.search.picker_surface() == PickerSurfaceKind::Output
+            && let Some(name) = self.tasks.active_output().map(str::to_owned)
+        {
+            self.show_output_picker(&name);
         }
+        self.drain_linter_sources();
     }
 }
 

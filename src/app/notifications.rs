@@ -14,6 +14,8 @@ pub(in crate::app) enum ProgressNotice {
     LanguageEdit,
     FormatOnSave,
     Debugger,
+    DebugThreads,
+    Tutor,
     Registry,
     WorkspaceFolder,
     WorkspaceTrust,

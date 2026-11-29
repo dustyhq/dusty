@@ -274,16 +274,12 @@ impl App {
                 })
                 .map(|other| other.title.clone())
         });
-        let result = self.write_shortcuts(|path| write_user_keymap(path, &keymap.entry, &source));
-        let status = match (&result, clash) {
-            (Ok(()), Some(other)) => (format!("Saved. {source} is also {other}"), false),
-            (Ok(()), None) => ("Saved".into(), false),
-            (Err(error), _) => (error.clone(), true),
-        };
+        let success = clash.map(|other| format!("Saved. {source} is also {other}"));
+        let _ = self.write_shortcuts(row.key, success, move |path| {
+            write_user_keymap(path, &keymap.entry, &source)
+        });
         if let Some(page) = self.ui.settings.as_mut() {
             page.edit = None;
-            page.saving = result.is_ok();
-            page.status = Some(status);
         }
     }
 
@@ -305,35 +301,24 @@ impl App {
             let _ = self.save_setting(&row.key, None, false);
             return;
         }
-        let result = self.write_shortcuts(|path| remove_user_keymap(path, &row.key));
-        if let Some(page) = self.ui.settings.as_mut() {
-            page.saving = result.is_ok();
-            page.status = Some(match result {
-                Ok(()) => ("Reset".into(), false),
-                Err(error) => (error, true),
-            });
-        }
+        let key = row.key;
+        let _ = self.write_shortcuts(key.clone(), None, move |path| {
+            remove_user_keymap(path, &key)
+        });
     }
 
-    /// Change keymaps.toml, creating it first, and reload so the change applies.
+    /// Change keymaps.toml on the configuration worker and reload so the change applies.
     fn write_shortcuts(
         &mut self,
-        write: impl FnOnce(&std::path::Path) -> Result<(), String>,
+        key: String,
+        success: Option<String>,
+        write: impl FnOnce(&std::path::Path) -> Result<(), String> + Send + 'static,
     ) -> Result<(), String> {
-        if self.ui.settings.as_ref().is_some_and(|page| page.saving) {
-            return Err("Configuration reload is still pending".into());
-        }
-        if self.configuration.user_settings_path().is_none() {
-            return Err(
-                "Dusty started without a user configuration, so nothing can be saved".into(),
-            );
-        }
-        let path = crate::config::user_keymaps_path();
-        create_user_file(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-        write(&path)?;
-        self.configuration
-            .request_reload()
-            .map_err(|error| error.to_string())
+        self.queue_settings_save(Some(key), success, false, move || {
+            let path = crate::config::user_keymaps_path();
+            create_user_file(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+            write(&path)
+        })
     }
 }
 

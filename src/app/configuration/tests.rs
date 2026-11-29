@@ -2432,6 +2432,13 @@ pub(in crate::app) fn the_first_start_setup_saves_the_picked_choices_to_a_new_co
         }
         app.process_effect(AppEffect::Setup(SetupAction::Next));
     }
+    assert!(app.ui.settings.as_ref().unwrap().saving);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while app.configuration.settings_save.is_some() {
+        app.process_configuration_result();
+        assert!(Instant::now() < deadline, "setup was not reloaded");
+        thread::sleep(Duration::from_millis(1));
+    }
     assert!(app.ui.settings.is_none(), "setup should close once saved");
     let source = fs::read_to_string(&path).unwrap();
     let disk: toml::Value = toml::from_str(&source).unwrap();
@@ -2439,13 +2446,6 @@ pub(in crate::app) fn the_first_start_setup_saves_the_picked_choices_to_a_new_co
     assert_eq!(disk["agents"]["side"].as_str(), Some("left"));
     // Choices that match the defaults are left out of the file.
     assert!(disk["ui"].get("terminal_panel").is_none(), "{source}");
-    let reload_id = app.configuration.reload_id();
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while app.configuration.reload_id() == reload_id {
-        app.process_configuration_result();
-        assert!(Instant::now() < deadline, "setup was not reloaded");
-        thread::sleep(Duration::from_millis(1));
-    }
     assert_eq!(
         app.configuration.settings().agents.side,
         crate::config::PanelSide::Left
@@ -2458,6 +2458,12 @@ pub(in crate::app) fn the_first_start_setup_saves_the_picked_choices_to_a_new_co
     let setup = app.ui.settings.as_ref().unwrap().setup.as_ref().unwrap();
     assert_eq!(setup.picked[0], 1);
     app.process_effect(AppEffect::Setup(SetupAction::Skip));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while app.configuration.settings_save.is_some() {
+        app.process_configuration_result();
+        assert!(Instant::now() < deadline, "setup skip was not saved");
+        thread::sleep(Duration::from_millis(1));
+    }
     assert!(app.ui.settings.is_none());
     assert_eq!(fs::read_to_string(&path).unwrap(), source);
 }
@@ -2565,14 +2571,14 @@ pub(in crate::app) fn the_shortcuts_page_records_new_keys_and_resets_them() {
     let reload_id = app.configuration.reload_id();
     press_keys(&mut app, &["space", "s", "x", "backspace", "K", "enter"]);
     let page = app.ui.settings.as_ref().unwrap();
-    assert_eq!(page.status, Some(("Saved".into(), false)));
+    assert!(page.saving);
+    reloaded(&mut app, reload_id);
     let source = fs::read_to_string(&path).unwrap();
     let disk: toml::Value = toml::from_str(&source).unwrap();
     let entry = &disk["keymap"][0];
     assert_eq!(entry["id"].as_str(), Some("builtin.global.search-keymaps"));
     assert_eq!(entry["keys"].as_str(), Some("<leader> s K"));
     assert_eq!(entry["command"].as_str(), Some("settings.shortcuts"));
-    reloaded(&mut app, reload_id);
     let row = selected(&app);
     assert_eq!(row.value, SettingsValue::Keys("<leader> s K".into()));
     assert!(row.modified);

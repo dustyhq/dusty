@@ -111,7 +111,7 @@ pub use agent::AgentListRow;
 pub use agent::TranscriptBand;
 pub use agent::{AgentPanelSurface, AgentPanelUi, agent_overlay_body};
 
-pub use agent::transcript_lines;
+pub use agent::append_transcript_lines;
 
 pub use editor::snap_display_column;
 

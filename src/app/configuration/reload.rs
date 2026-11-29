@@ -9,10 +9,15 @@ use crate::workspace::DiagnosticOwner;
 
 impl App {
     pub(in crate::app) fn process_configuration_result(&mut self) {
+        self.update_settings_save();
         let result = match self.configuration.next_result() {
             Ok(Some(result)) => result,
             Ok(None) => return,
             Err(_) => {
+                if let Some(save) = self.take_settings_save() {
+                    self.finish_settings_save(save, Some("Couldn't save your settings.".into()));
+                    return;
+                }
                 self.show_configuration_reload_error(
                     "reload_rejected",
                     "Check your settings and try again.".into(),
@@ -27,13 +32,23 @@ impl App {
         &mut self,
         result: ConfigurationWorkerResult,
     ) {
-        let automatic = result.automatic;
+        let save = result
+            .settings_save
+            .then(|| self.take_settings_save())
+            .flatten();
+        // A Settings save already has its own presentation; don't toast "reloaded" elsewhere.
+        let automatic = result.automatic || result.settings_save;
         let outcome = match result.candidate {
             Ok(loaded) => self.apply_configuration_candidate(loaded, automatic),
             Err(diagnostic) => Err(diagnostic),
         };
         match outcome {
-            Ok(()) => self.configuration.note_rejected_keymaps(None),
+            Ok(()) => {
+                self.configuration.note_rejected_keymaps(None);
+                if let Some(save) = save {
+                    self.finish_settings_save(save, None);
+                }
+            }
             Err(diagnostic) => {
                 self.retain_configuration_watch();
                 let template = if automatic {
@@ -58,7 +73,16 @@ impl App {
                         summary
                     }
                 };
-                self.show_configuration_reload_error(template, summary);
+                if result.settings_save {
+                    let message = "Couldn't save and apply your settings. Check your configuration and try again.".into();
+                    if let Some(save) = save {
+                        self.finish_settings_save(save, Some(message));
+                    } else {
+                        self.show_error(message);
+                    }
+                } else {
+                    self.show_configuration_reload_error(template, summary);
+                }
             }
         }
     }

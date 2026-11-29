@@ -71,6 +71,8 @@ pub struct AgentPanelUi {
     pub transcript: Styled,
     /// Byte ranges of the transcript drawn on their own background.
     pub bands: Vec<(Range<usize>, TranscriptBand)>,
+    /// Byte ranges of the wrapped lines, indexed once as the transcript changes.
+    pub lines: Vec<Range<usize>>,
     /// Rows scrolled up from the end; 0 follows new output.
     pub scroll: usize,
     /// What goes with the next question.
@@ -189,22 +191,30 @@ pub(super) fn render_agent_overlay(
     }
 }
 
-/// Where the transcript's lines start, without the trailing empty ones outside the bands, so
-/// the user's last message keeps its padding while the answer is awaited.
-#[must_use]
-pub fn transcript_lines(text: &str, bands: &[(Range<usize>, TranscriptBand)]) -> Vec<Range<usize>> {
-    let mut lines = Vec::new();
-    let mut start = 0;
-    for line in text.split('\n') {
+/// Index new transcript lines, leaving out trailing empty rows outside the message bands.
+pub fn append_transcript_lines(
+    lines: &mut Vec<Range<usize>>,
+    text: &str,
+    bands: &[(Range<usize>, TranscriptBand)],
+    mut start: usize,
+) {
+    for line in text[start..].split('\n') {
         lines.push(start..start + line.len());
         start += line.len() + 1;
     }
-    while lines.last().is_some_and(|line| {
-        line.is_empty() && !bands.iter().any(|(band, _)| band.contains(&line.start))
-    }) {
+    while lines
+        .last()
+        .is_some_and(|line| line.is_empty() && band_at(bands, line.start).is_none())
+    {
         lines.pop();
     }
-    lines
+}
+
+fn band_at(bands: &[(Range<usize>, TranscriptBand)], start: usize) -> Option<TranscriptBand> {
+    bands
+        .get(bands.partition_point(|(band, _)| band.end <= start))
+        .filter(|(band, _)| band.contains(&start))
+        .map(|(_, kind)| *kind)
 }
 
 pub(super) fn render_agent_panel(
@@ -373,7 +383,7 @@ pub(super) fn render_agent_panel(
     );
     grid.put_text_clipped(settings_x, footer, &settings, Style::Muted, width - 1);
 
-    let lines = transcript_lines(&panel.transcript.text, &panel.bands);
+    let lines = &panel.lines;
     let hidden = lines.len().saturating_sub(area);
     let scroll = panel.scroll.min(hidden);
     for (offset, line) in lines.iter().skip(hidden - scroll).take(area).enumerate() {
@@ -458,10 +468,7 @@ fn draw_line(
     bands: &[(Range<usize>, TranscriptBand)],
     line: Range<usize>,
 ) {
-    let band = bands
-        .iter()
-        .find(|(band, _)| band.contains(&line.start))
-        .map(|(_, band)| *band);
+    let band = band_at(bands, line.start);
     match band {
         Some(TranscriptBand::User) => grid.fill_row(y, Style::Selection),
         Some(TranscriptBand::Tool(tint)) => grid.fill_row(y, Style::ToolCall(tint, None)),
@@ -542,6 +549,7 @@ mod tests {
             tabs: Vec::new(),
             transcript: Styled::default(),
             bands: Vec::new(),
+            lines: Vec::new(),
             scroll: 0,
             context: Vec::new(),
             family: Vec::new(),
@@ -611,6 +619,7 @@ mod tests {
         let mut panel = panel();
         panel.context.push("file.rs".into());
         panel.transcript.text = "first\nsecond\nthird".into();
+        append_transcript_lines(&mut panel.lines, &panel.transcript.text, &panel.bands, 0);
         let before = render_agent_panel(&panel, true, &Config::default(), 30, 6, false);
         panel.scroll = 2;
         let after = render_agent_panel(&panel, true, &Config::default(), 30, 6, false);
@@ -775,10 +784,11 @@ mod tests {
     #[test]
     #[allow(clippy::single_range_in_vec_init)]
     fn trailing_empty_lines_are_not_shown() {
-        assert_eq!(transcript_lines("a\n\nb\n\n", &[]), [0..1, 2..2, 3..4]);
-        assert_eq!(
-            transcript_lines("a\n\nb\n\n", &[(2..6, TranscriptBand::User)]),
-            [0..1, 2..2, 3..4, 5..5]
-        );
+        let mut lines = Vec::new();
+        append_transcript_lines(&mut lines, "a\n\nb\n\n", &[], 0);
+        assert_eq!(lines, [0..1, 2..2, 3..4]);
+        lines.clear();
+        append_transcript_lines(&mut lines, "a\n\nb\n\n", &[(2..6, TranscriptBand::User)], 0);
+        assert_eq!(lines, [0..1, 2..2, 3..4, 5..5]);
     }
 }

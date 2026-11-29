@@ -118,6 +118,12 @@ impl Persistence {
     pub(in crate::app) fn stop_startup_wait(&mut self) {
         self.startup_wait = None;
     }
+    pub(in crate::app) fn run_tutor(
+        &self,
+        run: impl FnOnce() + Send + 'static,
+    ) -> Result<(), crate::persistence::PersistenceError> {
+        self.worker.run_tutor(run)
+    }
     pub(in crate::app) fn undo_directory(&self) -> PathBuf {
         self.path.parent().expect("state directory").join("undo")
     }

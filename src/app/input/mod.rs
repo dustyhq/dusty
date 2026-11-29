@@ -2437,6 +2437,11 @@ impl App {
         ) {
             self.cancel_registry_presentation();
         }
+        if matches!(&event, UiEvent::Key { key, kind: KeyInputKind::Press } if key.code == crate::editor::input::KeyCode::Escape)
+        {
+            self.cancel_debug_threads();
+            self.cancel_tutor_start();
+        }
         if self.input.command_pending() && !matches!(event, UiEvent::Resize(_, _)) {
             self.input
                 .held_input

@@ -8,6 +8,7 @@
 //! back and restores the layout; the practice project is deleted.
 
 use std::path::Path;
+use std::sync::{Arc, mpsc};
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -16,6 +17,9 @@ use std::time::Instant;
 use serde::Deserialize;
 
 use crate::app::App;
+use crate::app::notifications::ProgressNotice;
+use crate::app::windows::NavigationStamp;
+use crate::app::workspace::WorkspaceVersion;
 
 use crate::persistence::PersistedSession;
 
@@ -497,6 +501,20 @@ fn practice_tasks(language: Language) -> Vec<(&'static str, crate::config::TaskC
     .collect()
 }
 
+struct PreparedPractice {
+    folder: crate::files::TempTree,
+    root: PathBuf,
+    completed: std::collections::BTreeSet<usize>,
+}
+
+struct PreparingPractice {
+    start: TutorStart,
+    scope: WorkspaceVersion,
+    navigation: NavigationStamp,
+    capture: Arc<()>,
+    result: mpsc::Receiver<Result<PreparedPractice, ()>>,
+}
+
 pub(super) struct Tutor {
     steps: Vec<Step>,
     /// The step on the card, while the tutor runs.
@@ -514,6 +532,9 @@ pub(super) struct Tutor {
     /// Editor revision the text checks last looked at.
     checked: Option<u64>,
     progress: PathBuf,
+    pending_progress: Option<Option<String>>,
+    progress_write: Option<mpsc::Receiver<std::io::Result<()>>>,
+    preparing: Option<PreparingPractice>,
     practice: Option<Practice>,
     return_layout: Option<PersistedSession>,
     /// The steps the user has done, for the chapters' progress.
@@ -540,6 +561,9 @@ impl Tutor {
             target: None,
             checked: None,
             progress: state_directory.join("tutor-step"),
+            pending_progress: None,
+            progress_write: None,
+            preparing: None,
             practice: None,
             return_layout: None,
             completed: std::collections::BTreeSet::new(),
@@ -572,8 +596,8 @@ impl Tutor {
     }
 
     /// The steps done, as saved with the progress.
-    fn saved_completed(&self) -> std::collections::BTreeSet<usize> {
-        std::fs::read_to_string(&self.progress)
+    fn saved_completed(path: &Path) -> std::collections::BTreeSet<usize> {
+        std::fs::read_to_string(path)
             .ok()
             .and_then(|text| {
                 text.split_whitespace().nth(2).map(|done| {
@@ -585,7 +609,7 @@ impl Tutor {
             .unwrap_or_default()
     }
 
-    fn save_progress(&self, step: usize) -> std::io::Result<()> {
+    fn save_progress(&mut self, step: usize) {
         if let Some(practice) = &self.practice {
             let done = self
                 .completed
@@ -594,9 +618,8 @@ impl Tutor {
                 .collect::<Vec<_>>()
                 .join(",");
             let line = format!("{step} {} {done}", practice.language.id());
-            std::fs::write(&self.progress, line.trim_end())?;
+            self.pending_progress = Some(Some(line.trim_end().to_owned()));
         }
-        Ok(())
     }
 
     /// The chapters in order: each one's name and its steps.
@@ -650,11 +673,12 @@ impl App {
     /// `:Tutor`: go back into the practice project if the tutor already runs; otherwise ask
     /// whether to pick up at the saved step or start over, and in which language.
     pub(in crate::app) fn open_tutor(&mut self) {
+        self.cancel_tutor_start();
         if let Some(practice) = &self.tutor.practice {
             match practice.stage {
                 Stage::Running if self.state.workspace_root != practice.root => {
                     let root = practice.root.clone();
-                    self.switch_workspace_root(root);
+                    self.switch_workspace_root_canonical(root);
                 }
                 Stage::Running => {
                     let index = self.tutor.current.unwrap_or(0);
@@ -667,7 +691,7 @@ impl App {
                 }
                 Stage::Entering => {
                     let root = practice.root.clone();
-                    self.switch_workspace_root(root);
+                    self.switch_workspace_root_canonical(root);
                 }
                 Stage::Leaving => {}
             }
@@ -747,27 +771,103 @@ impl App {
             }
             return self.open_tutor();
         }
-        match lessons(start.language) {
-            Ok(steps) => self.tutor.steps = steps,
-            Err(error) => return self.show_error(error),
-        }
-        self.tutor.completed = if start.step == 0 {
-            std::collections::BTreeSet::new()
-        } else {
-            self.tutor.saved_completed()
-        };
+        self.cancel_tutor_start();
         // Session restoration cannot replace dirty buffers, including unnamed scratch tabs.
         if self.state.buffers.values().any(|buffer| buffer.dirty) {
             return self.show_error("save or close unsaved buffers before starting the tutor");
         }
-        let folder = match create_practice_project(start.language) {
-            Ok(folder) => folder,
-            Err(error) => {
-                return self.show_error(format!("could not make the practice project: {error}"));
-            }
+        let (send, result) = mpsc::channel();
+        let progress = self.tutor.progress.clone();
+        if self
+            .persistence
+            .run_tutor(move || {
+                let prepared = create_practice_project(start.language)
+                    .map(|folder| {
+                        let root = crate::files::canonicalize(folder.path())
+                            .unwrap_or_else(|_| folder.path().to_path_buf());
+                        let completed = if start.step == 0 {
+                            Default::default()
+                        } else {
+                            Tutor::saved_completed(&progress)
+                        };
+                        PreparedPractice {
+                            folder,
+                            root,
+                            completed,
+                        }
+                    })
+                    .map_err(|_| ());
+                let _ = send.send(prepared);
+            })
+            .is_err()
+        {
+            self.show_error("Couldn't start Tutor. Try again.");
+            return;
+        }
+        self.tutor.preparing = Some(PreparingPractice {
+            start,
+            scope: self.workspace.version(),
+            navigation: self
+                .window_session
+                .navigation_stamp(self.state.window_version(), self.state.active_view()),
+            capture: self.input.capture_epoch(),
+            result,
+        });
+        self.start_progress_notice(
+            ProgressNotice::Tutor,
+            "Preparing the practice project…".into(),
+        );
+    }
+
+    pub(in crate::app) fn cancel_tutor_start(&mut self) -> bool {
+        if self.tutor.preparing.take().is_some() {
+            self.finish_progress_notice(ProgressNotice::Tutor);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn poll_tutor_start(&mut self) {
+        let Some(pending) = self.tutor.preparing.as_ref() else {
+            return;
         };
-        let root = crate::files::canonicalize(folder.path())
-            .unwrap_or_else(|_| folder.path().to_path_buf());
+        if pending.scope != self.workspace.version()
+            || self.workspace.root_operation_pending()
+            || !self.input.capture_current(&pending.capture)
+            || !self.window_session.navigation_current(
+                &pending.navigation,
+                &self.state.window_version(),
+                self.state.active_view(),
+            )
+        {
+            self.cancel_tutor_start();
+            return;
+        }
+        let start = pending.start;
+        let prepared = match pending.result.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => Err(()),
+        };
+        self.cancel_tutor_start();
+        let Ok(PreparedPractice {
+            folder,
+            root,
+            completed,
+        }) = prepared
+        else {
+            self.show_error("Couldn't create the practice project.");
+            return;
+        };
+        if self.state.buffers.values().any(|buffer| buffer.dirty) {
+            return self.show_error("save or close unsaved buffers before starting the tutor");
+        }
+        match lessons(start.language) {
+            Ok(steps) => self.tutor.steps = steps,
+            Err(error) => return self.show_error(error),
+        }
+        self.tutor.completed = completed;
         let mut step = start.step.min(self.tutor.steps.len().saturating_sub(1));
         while step > 0 && self.tutor.steps[step].resume_from_previous {
             step -= 1;
@@ -784,12 +884,55 @@ impl App {
             start: step,
             tasks: Vec::new(),
         });
-        self.switch_workspace_root(root.clone());
+        self.switch_workspace_root_canonical(root.clone());
         // Keep the same project while confirming that running terminals may stop.
         if !self.workspace.root_operation_pending()
             && self.switch_ends_terminals.as_ref() != Some(&root)
         {
             self.tutor.practice = None;
+        }
+    }
+
+    pub(in crate::app) fn tutor_progress_pending(&self) -> bool {
+        self.tutor.pending_progress.is_some() || self.tutor.progress_write.is_some()
+    }
+
+    pub(in crate::app) fn poll_tutor_progress(&mut self) {
+        if let Some(result) = &self.tutor.progress_write {
+            match result.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => return,
+                Ok(Ok(())) => {}
+                Ok(Err(_)) | Err(mpsc::TryRecvError::Disconnected) => {
+                    self.show_error("Couldn't save Tutor progress.");
+                }
+            }
+            self.tutor.progress_write = None;
+        }
+        let Some(progress) = self.tutor.pending_progress.clone() else {
+            return;
+        };
+        let path = self.tutor.progress.clone();
+        let (send, result) = mpsc::channel();
+        match self.persistence.run_tutor(move || {
+            let saved = if let Some(line) = progress {
+                std::fs::write(path, line)
+            } else {
+                match std::fs::remove_file(path) {
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                    result => result,
+                }
+            };
+            let _ = send.send(saved);
+        }) {
+            Ok(()) => {
+                self.tutor.pending_progress = None;
+                self.tutor.progress_write = Some(result);
+            }
+            Err(crate::persistence::PersistenceError::QueueFull) => {}
+            Err(_) => {
+                self.tutor.pending_progress = None;
+                self.show_error("Couldn't save Tutor progress.");
+            }
         }
     }
 
@@ -876,6 +1019,9 @@ impl App {
     }
 
     pub(in crate::app) fn tutor_quit(&mut self) {
+        if self.cancel_tutor_start() {
+            return;
+        }
         if self.tutor.practice.is_none() {
             self.notify_message("The tutor is not running: :Tutor starts it.".into(), false);
             return;
@@ -958,6 +1104,8 @@ impl App {
     /// Called once per main loop pass: follow the moves in and out of the practice project,
     /// finish the step when it is done and keep the card in sync with what is on screen.
     pub(in crate::app) fn tutor_tick(&mut self) {
+        self.poll_tutor_start();
+        self.poll_tutor_progress();
         let Some(practice) = &mut self.tutor.practice else {
             return;
         };
@@ -1047,9 +1195,7 @@ impl App {
         if done {
             self.tutor.done_at = Some(Instant::now());
             self.tutor.completed.insert(index);
-            if let Err(error) = self.tutor.save_progress(index) {
-                self.show_error(format!("could not save tutor progress: {error}"));
-            }
+            self.tutor.save_progress(index);
         }
         self.sync_tutor_card();
     }
@@ -1153,13 +1299,13 @@ impl App {
         self.tutor.seen.clear();
         self.tutor.target = None;
         if index >= self.tutor.steps.len() {
-            let _ = std::fs::remove_file(&self.tutor.progress);
+            self.tutor.pending_progress = Some(None);
             self.notify_message("Tutor finished. :Tutor starts it again.".into(), false);
             self.tutor_leave();
             return;
         }
         self.tutor.current = Some(index);
-        let saved = self.tutor.save_progress(index);
+        self.tutor.save_progress(index);
         self.tutor_scene(index);
         // The scene's own commands don't count as the user doing the step.
         self.tutor.observed = false;
@@ -1169,9 +1315,6 @@ impl App {
         self.tutor.checked = (!praised).then_some(self.state.revision);
         self.tutor_show_line();
         self.sync_tutor_card();
-        if let Err(error) = saved {
-            self.show_error(format!("could not save tutor progress: {error}"));
-        }
     }
 
     /// Set up the windows and file the step starts from.
@@ -1702,7 +1845,31 @@ mod tests {
             .fixture_cwd(crate::process::PtyId(1), app.state.workspace_root.clone());
     }
 
+    fn wait_for_practice(app: &mut App) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.tutor.preparing.is_some() {
+            app.process_persistence_events();
+            app.poll_tutor_start();
+            assert!(
+                Instant::now() < deadline,
+                "practice project wasn't prepared"
+            );
+            std::thread::yield_now();
+        }
+    }
+
+    fn wait_for_progress(app: &mut App) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.tutor_progress_pending() {
+            app.process_persistence_events();
+            app.poll_tutor_progress();
+            assert!(Instant::now() < deadline, "progress wasn't saved");
+            std::thread::yield_now();
+        }
+    }
+
     pub(in crate::app) fn enter(app: &mut App) {
+        wait_for_practice(app);
         let deadline = Instant::now() + Duration::from_secs(3);
         while app.workspace.root_operation_pending() {
             app.process_trust_events();
@@ -1721,6 +1888,7 @@ mod tests {
             step: 0,
         };
         app.start_tutor(start);
+        wait_for_practice(&mut app);
         let root = app.tutor.practice.as_ref().unwrap().root.clone();
         assert!(!app.workspace.root_operation_pending());
         app.tutor_tick();
@@ -1779,6 +1947,7 @@ mod tests {
                 language: Language::Rust,
                 step: 0,
             });
+            wait_for_practice(&mut app);
             let root = app.tutor.practice.as_ref().unwrap().root.clone();
             assert_eq!(app.workspace.root_operation_pending(), !terminal);
             assert!(!app.persistence.pending(), "entry has not succeeded yet");
@@ -1832,6 +2001,7 @@ mod tests {
             language: Language::Rust,
             step: 0,
         });
+        wait_for_practice(&mut app);
         assert!(app.switch_ends_terminals.is_some());
         assert!(!app.workspace.root_operation_pending());
         assert!(!app.persistence.pending());
@@ -1870,6 +2040,7 @@ mod tests {
             language: Language::Rust,
             step: 0,
         });
+        wait_for_practice(&mut app);
         let root = app.tutor.practice.as_ref().unwrap().root.clone();
         assert_eq!(app.switch_ends_terminals.as_ref(), Some(&root));
         assert!(!app.workspace.root_operation_pending());
@@ -2187,17 +2358,19 @@ mod tests {
             step: 0,
         });
         enter(&mut app);
+        wait_for_progress(&mut app);
         std::fs::remove_file(&app.tutor.progress).unwrap();
         std::fs::create_dir(&app.tutor.progress).unwrap();
         app.tutor_next();
         assert_eq!(app.tutor.current, Some(1));
         assert!(app.ui.tutor.is_some());
+        wait_for_progress(&mut app);
         assert!(
             app.ui
                 .notification
                 .as_deref()
                 .unwrap()
-                .contains("could not save tutor progress:")
+                .contains("Couldn't save Tutor progress.")
         );
     }
 
@@ -2215,6 +2388,7 @@ mod tests {
         assert_eq!(app.state.workspace_root, home);
         let revision = app.state.revision;
         let views = app.state.views.len();
+        wait_for_progress(&mut app);
         let progress = std::fs::read_to_string(&app.tutor.progress).unwrap();
         app.tutor_next();
         app.tutor_back();
@@ -2319,6 +2493,7 @@ mod tests {
                 language: Language::Rust,
                 step,
             });
+            wait_for_practice(&mut app);
             let resumed = app.tutor.practice.as_ref().unwrap().start;
             assert!(resumed < step);
             assert!(app.tutor.steps[resumed].gone.is_some());
@@ -2343,6 +2518,7 @@ mod tests {
                     })
                     .unwrap();
                 app.start_tutor(TutorStart { language, step });
+                wait_for_practice(&mut app);
                 let resumed = app.tutor.practice.as_ref().unwrap().start;
                 assert!(resumed < step);
                 let first = &app.tutor.steps[resumed];
@@ -2864,6 +3040,7 @@ mod tests {
         let title = app.ui.tutor.as_ref().unwrap().title.clone();
         assert!(title.contains(&format!("2/{}", third.len())), "{title}");
         // The progress keeps what was done.
+        wait_for_progress(&mut app);
         let saved = std::fs::read_to_string(&app.tutor.progress).unwrap();
         assert!(
             saved.ends_with(&format!(" rust {}", third.start)),

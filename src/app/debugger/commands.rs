@@ -344,7 +344,7 @@ impl App {
                 self.install_picker(self.message("dap_sessions_title", &[]), items);
             }
             AppEffect::DapThreads => {
-                if let Err(error) = self.debugger_session.control(DapControl::Threads) {
+                if let Err(error) = self.request_debug_threads() {
                     self.show_error(error)
                 }
             }

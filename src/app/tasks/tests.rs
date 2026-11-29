@@ -296,7 +296,7 @@ fn clipped_task_output_does_not_fail_the_task_or_block_its_dependent() {
     assert!(
         output.iter().any(|row| row.text == "[verbose · exit 0]"),
         "verbose task did not exit successfully: {:?}",
-        output.last().map(|row| &row.text)
+        output.back().map(|row| &row.text)
     );
     assert_eq!(
         output
@@ -1125,6 +1125,34 @@ fn incomplete_lint_output_warns_instead_of_publishing_partial_results() {
 }
 
 #[test]
+fn output_rollover_keeps_the_selected_line_until_it_is_evicted() {
+    let (_dirs, mut app) = app();
+    for line in 0..10_000 {
+        app.tasks
+            .append_output_status("build", format!("line {line}"));
+    }
+    app.show_output_picker("build");
+    let selected = PickerItemId("output:build:2".into());
+    app.search
+        .restore_picker_view(Some((String::new(), Some(selected.clone()))), false);
+
+    app.tasks.append_output_status("build", "next".into());
+    app.process_job_events();
+    assert_eq!(
+        app.search.picker_bookmark().unwrap().1,
+        Some(selected.clone())
+    );
+
+    app.tasks.append_output_status("build", "last".into());
+    app.process_job_events();
+    assert_ne!(app.search.picker_bookmark().unwrap().1, Some(selected));
+    assert_eq!(
+        app.ui.picker.as_ref().unwrap().footer.as_deref(),
+        Some("The selected line is no longer available.")
+    );
+}
+
+#[test]
 fn task_output_enter_and_gf_open_the_selected_source() {
     for keys in [vec!["enter"], vec!["escape", "g", "f"]] {
         let (_dirs, mut app) = app();
@@ -1132,13 +1160,14 @@ fn task_output_enter_and_gf_open_the_selected_source() {
         fs::write(&path, "first\nsecond\n").unwrap();
         app.tasks.rows.insert(
             "build".into(),
-            vec![TaskOutputRecord {
+            VecDeque::from([TaskOutputRecord {
+                id: 0,
                 source: output::source_location("task-source.rs:2:3", &app.state.workspace_root),
                 stream: JobStream::Stderr,
                 text: "task-source.rs:2:3: error".into(),
                 truncated: false,
                 capture_notice: None,
-            }],
+            }]),
         );
         app.show_output_picker("build");
         for key in keys {
@@ -1162,13 +1191,14 @@ fn task_list_opens_output_and_plain_rows_open_the_full_message() {
     app.tasks.statuses.insert(name.into(), "succeeded".into());
     app.tasks.rows.insert(
         name.into(),
-        vec![TaskOutputRecord {
+        VecDeque::from([TaskOutputRecord {
+            id: 0,
             source: None,
             stream: JobStream::Stdout,
             text: message.clone(),
             truncated: false,
             capture_notice: None,
-        }],
+        }]),
     );
     app.show_task_picker();
     app.handle_configured_key("enter".parse().unwrap());

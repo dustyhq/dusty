@@ -34,6 +34,7 @@ pub struct SettingsPageState {
     pub edit: Option<SettingsEdit>,
     /// A saved change is waiting for configuration reload.
     pub saving: bool,
+    pub saving_hint: bool,
     /// What happened to the last change, and whether it failed.
     pub status: Option<(String, bool)>,
     /// The first-start questions, shown instead of the list while they are open.
@@ -423,11 +424,16 @@ pub(super) fn render_settings(
 ) {
     // The page covers the editor, so its cursor would show through; search and text fields set their own.
     frame.cursor = None;
+    let saving_status = ("Saving…".to_owned(), false);
     if let Some(setup) = &page.setup {
         crate::render::setup::render_setup(
             frame,
             setup,
-            page.status.as_ref(),
+            if page.saving_hint {
+                Some(&saving_status)
+            } else {
+                page.status.as_ref()
+            },
             config,
             width,
             height,
@@ -831,7 +837,12 @@ pub(super) fn render_settings(
     frame
         .grid
         .put_text(layout.left + 2, footer_y, &help, Style::Muted);
-    if let Some((text, failed)) = &page.status {
+    let saving_status = ("Saving…".to_owned(), false);
+    if let Some((text, failed)) = if page.saving_hint {
+        Some(&saving_status)
+    } else {
+        page.status.as_ref()
+    } {
         let style = if *failed { Style::Error } else { Style::Accent };
         let text = ellipsized(text, usize::from(layout.width.saturating_sub(6)), ambiguous);
         let x = right.saturating_sub(2 + width_of(&text, ambiguous));

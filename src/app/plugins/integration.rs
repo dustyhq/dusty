@@ -2821,6 +2821,7 @@ mod tests {
 
         let broken = "[[keymap]]\nid = 'user.bad-context'\ncontext = 'dashbaord'\nkeys = 'Q'\ncommand = 'health.open'\n\n[[keymap]]\nid = 'user.bad-key'\ncontext = 'dashboard'\nkeys = 'nonsense'\ncommand = 'health.open'\n";
         app.finish_configuration_reload(crate::config::ConfigurationWorkerResult {
+            settings_save: false,
             reload_id: 1,
             automatic: false,
             candidate: Ok(with_user_keymaps(root.path(), broken, &["demo"])),
@@ -3236,6 +3237,7 @@ mod tests {
         for (reload_id, tab_width) in [(1, 3), (2, 6)] {
             loaded.config.editor.tab_width = tab_width;
             app.finish_configuration_reload(crate::config::ConfigurationWorkerResult {
+                settings_save: false,
                 reload_id,
                 automatic: true,
                 candidate: Ok(loaded.clone()),

@@ -939,6 +939,11 @@ impl App {
 
 impl App {
     pub(in crate::app) fn switch_workspace_root(&mut self, path: PathBuf) {
+        let target = crate::files::canonicalize(&path).unwrap_or(path);
+        self.switch_workspace_root_canonical(target);
+    }
+
+    pub(in crate::app) fn switch_workspace_root_canonical(&mut self, target: PathBuf) {
         let current = self.workspace.active_root().and_then(|id| {
             self.workspace
                 .roots()
@@ -947,10 +952,9 @@ impl App {
                 .map(|root| (id, root.identity.canonical_path.clone()))
         });
         let Some((id, current_path)) = current else {
-            self.add_workspace_root(path);
+            self.add_workspace_root(target);
             return;
         };
-        let target = crate::files::canonicalize(&path).unwrap_or_else(|_| path.clone());
         if target == current_path {
             self.close_picker();
             self.notify_message(format!("already in {}", target.display()), false);

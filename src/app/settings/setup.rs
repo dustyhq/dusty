@@ -4,14 +4,18 @@
 
 use crate::app::App;
 use crate::app::commands::SetupAction;
-use crate::app::documents::create_user_file;
 use crate::app::settings::lookup;
 use crate::config::SetupChoiceInfo;
 use crate::config::setup_catalog;
-use crate::config::write_user_setting;
+use crate::config::write_user_settings;
 use crate::ui::SetupChoice;
 use crate::ui::SetupPage;
 use crate::ui::SetupState;
+
+const SETTINGS_STARTER: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/assets/defaults/settings-starter.toml"
+));
 
 impl App {
     /// Ask the setup questions when this is the first start, that is, config.toml is missing.
@@ -95,6 +99,18 @@ impl App {
             self.open_setup();
             return;
         }
+        if matches!(action, SetupAction::Skip)
+            && self
+                .configuration
+                .settings_save
+                .as_ref()
+                .is_some_and(|save| self.input.capture_current(&save.capture))
+        {
+            self.ui.settings = None;
+            self.input.capture_changed();
+            self.set_dashboard_visibility(true);
+            return;
+        }
         let Some(setup) = self
             .ui
             .settings
@@ -121,24 +137,16 @@ impl App {
             SetupAction::Next => self.finish_setup(),
             SetupAction::Back => setup.page = setup.page.saturating_sub(1),
             SetupAction::Skip => {
-                self.ui.settings = None;
-                self.set_dashboard_visibility(true);
-                // Answers only live in SetupState until Finish. Mark the questions as seen
-                // without writing any draft answers or touching an existing configuration.
-                let result = self
-                    .configuration
-                    .user_settings_path()
-                    .filter(|path| !path.exists())
-                    .map_or(Ok(()), |path| create_user_file(&path));
-                match result {
-                    Ok(()) => self.notify_message("Setup skipped. :setup asks again".into(), false),
-                    Err(error) => self.notify_message(
-                        format!(
-                            "Setup skipped, but could not remember it: {error}. :setup asks again"
-                        ),
-                        true,
-                    ),
-                }
+                let path = self.configuration.user_settings_path();
+                let _ = self.queue_settings_save(None, None, true, move || {
+                    let path = path.ok_or(
+                        "Dusty started without a user configuration, so nothing can be saved",
+                    )?;
+                    if !path.exists() {
+                        write_user_settings(&path, [], SETTINGS_STARTER)?;
+                    }
+                    Ok(())
+                });
             }
         }
     }
@@ -154,7 +162,7 @@ impl App {
             return;
         };
         let current = toml::Value::try_from(self.configuration.settings()).ok();
-        let changes: Vec<(String, toml::Value)> = setup
+        let changes: Vec<_> = setup
             .pages
             .iter()
             .zip(&setup.picked)
@@ -167,35 +175,14 @@ impl App {
                     .as_ref()
                     != Some(value)
             })
+            .map(|(key, value)| (key, Some(value)))
             .collect();
-        let result = match self.configuration.user_settings_path() {
-            None => {
-                Err("Dusty started without a user configuration, so nothing can be saved".into())
-            }
-            Some(path) => create_user_file(&path)
-                .map_err(|error| format!("{}: {error}", path.display()))
-                .and_then(|()| {
-                    changes
-                        .into_iter()
-                        .try_for_each(|(key, value)| write_user_setting(&path, &key, Some(value)))
-                })
-                .and_then(|()| {
-                    self.configuration
-                        .request_reload()
-                        .map_err(|error| error.to_string())
-                }),
-        };
-        match result {
-            Ok(()) => {
-                self.ui.settings = None;
-                self.set_dashboard_visibility(true);
-                self.notify_message(
-                    "Setup saved. :setup asks again, and Settings (ctrl-,) has every option".into(),
-                    false,
-                );
-            }
-            Err(error) => self.settings_status(error, true),
-        }
+        let path = self.configuration.user_settings_path();
+        let _ = self.queue_settings_save(None, None, true, move || {
+            let path =
+                path.ok_or("Dusty started without a user configuration, so nothing can be saved")?;
+            write_user_settings(&path, changes, SETTINGS_STARTER)
+        });
     }
 }
 

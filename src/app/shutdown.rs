@@ -20,6 +20,8 @@ impl App {
             self.reject_workspace_proposal();
         }
         self.cancel_session_restore();
+        self.cancel_tutor_start();
+        self.poll_tutor_progress();
         let discarded = self.extension.close_edits();
         if discarded != 0 {
             self.health.record(
@@ -58,7 +60,8 @@ impl App {
             || self.tasks.running_count() != 0
             || self.terminal_session.pending() != 0
             || self.debugger_session.pending() != 0
-            || self.workspace.persist_pending())
+            || self.workspace.persist_pending()
+            || self.tutor_progress_pending())
             && Instant::now() < deadline
         {
             for error in self.debugger_session.reply_failures() {
@@ -68,6 +71,8 @@ impl App {
             self.process_pty_events();
             self.process_vfs_results();
             self.process_trust_events();
+            self.process_persistence_events();
+            self.poll_tutor_progress();
             self.queue_dirty_recovery_before_exit();
             for error in self.language.flush_edit_replies() {
                 diagnostics.push(error.to_string());

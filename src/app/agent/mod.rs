@@ -150,6 +150,9 @@ pub(super) struct AgentPanel {
     /// The first visible text when scrolled, and entry boundaries in the current rendering.
     scroll_position: Option<TranscriptPosition>,
     transcript_entries: Vec<(usize, usize)>,
+    scroll_line: Option<usize>,
+    layout: Option<(u64, usize, crate::config::AmbiguousWidth, bool)>,
+    layout_len: usize,
     /// The width the transcript was wrapped to.
     width: usize,
     /// Whether the input is in Vim's Normal mode; it starts in Insert.
@@ -236,6 +239,8 @@ struct AgentSession {
     /// The agent's last stderr line, shown if it exits.
     last_log: String,
     entries: Vec<Entry>,
+    layout_dirty: Option<usize>,
+    history_due: Option<std::time::Instant>,
     options: Vec<SessionOption>,
     auth_methods: Vec<AuthMethod>,
     /// Requests outside the session's own start and prompt flow.
@@ -1580,6 +1585,8 @@ impl App {
             created: None,
             last_log: String::new(),
             entries,
+            layout_dirty: None,
+            history_due: None,
             options: Vec::new(),
             auth_methods: Vec::new(),
             requests: Vec::new(),
@@ -1807,7 +1814,17 @@ impl App {
                 self.handle_agent_message(index, message);
             }
             changed |= self.settle_subagent(index);
+            let session = &mut self.agent.sessions[index];
             if save {
+                session.history_due.get_or_insert_with(|| {
+                    std::time::Instant::now() + std::time::Duration::from_millis(250)
+                });
+            }
+            if session
+                .history_due
+                .is_some_and(|due| !session.working() || std::time::Instant::now() >= due)
+            {
+                session.history_due = None;
                 self.save_agent_history(index);
             }
         }
@@ -2791,32 +2808,139 @@ impl App {
         };
         let width = self.agent_transcript_width(surface);
         self.agent.width = width;
-        let mut text = Styled {
-            ambiguous_width: self.configuration.settings().editor.ambiguous_width,
-            ..Styled::default()
-        };
-        let mut bands = Vec::new();
-        let entry_starts;
-        let (status, settings) = match self.active_agent() {
+        let ambiguous_width = self.configuration.settings().editor.ambiguous_width;
+        let tools = !self.agent.tools_hidden;
+        let had_panel = self.ui.agent_panel.is_some();
+        let mut panel = self.ui.agent_panel.take().unwrap_or_else(|| AgentPanelUi {
+            surface,
+            tabs: Vec::new(),
+            transcript: Styled::default(),
+            bands: Vec::new(),
+            lines: Vec::new(),
+            scroll: 0,
+            context: Vec::new(),
+            family: Vec::new(),
+            menu: Vec::new(),
+            selected: 0,
+            normal: false,
+            busy: String::new(),
+            input: String::new(),
+            cursor: 0,
+            placeholder: String::new(),
+            status: String::new(),
+            settings: String::new(),
+        });
+        panel.surface = surface;
+        let mut reindexed = false;
+        match self.agent.sessions.get_mut(self.agent.active) {
             Some(session) => {
-                entry_starts = transcript(
-                    &mut text,
-                    &mut bands,
-                    &session.name,
-                    &session.root,
-                    &session.entries,
-                    width,
-                    !self.agent.tools_hidden,
-                );
-                let settings = ["model", "mode", THINKING]
+                let layout = (session.number, width, ambiguous_width, tools);
+                let start = if had_panel
+                    && self.agent.layout == Some(layout)
+                    && self.agent.layout_len <= session.entries.len()
+                {
+                    let changed = session.layout_dirty.take().unwrap_or(session.entries.len());
+                    changed.min(self.agent.layout_len)
+                } else {
+                    session.layout_dirty = None;
+                    panel.transcript = Styled {
+                        ambiguous_width,
+                        ..Styled::default()
+                    };
+                    panel.bands.clear();
+                    panel.lines.clear();
+                    self.agent.transcript_entries.clear();
+                    0
+                };
+                if start < session.entries.len() {
+                    let mut start = start;
+                    // The last thought disappears when another entry arrives. A collapsed
+                    // group of tool calls can grow across a boundary between stream batches.
+                    if start > 0 && matches!(session.entries[start - 1], Entry::Thought(_)) {
+                        start -= 1;
+                    }
+                    if !tools {
+                        while start > 0
+                            && matches!(
+                                session.entries[start - 1],
+                                Entry::Tool(_) | Entry::Thought(_)
+                            )
+                        {
+                            start -= 1;
+                        }
+                    }
+                    let starts = &mut self.agent.transcript_entries;
+                    let keep = starts.partition_point(|&(index, _)| index < start);
+                    let cut = starts
+                        .get(keep)
+                        .map_or(panel.transcript.text.len(), |&(_, byte)| byte);
+                    starts.truncate(keep);
+                    truncate_styled(&mut panel.transcript, cut);
+                    panel
+                        .bands
+                        .truncate(panel.bands.partition_point(|(range, _)| range.start < cut));
+                    let line_start = panel
+                        .transcript
+                        .text
+                        .rfind('\n')
+                        .map_or(0, |newline| newline + 1);
+                    let keep_lines = panel.lines.partition_point(|line| line.start < line_start);
+                    panel.lines.truncate(keep_lines);
+                    // Earlier empty lines may have been trimmed when they were at the end.
+                    let reindex_from = panel
+                        .lines
+                        .last()
+                        .map_or(0, |line| line.end + 1)
+                        .min(line_start);
+                    let previous =
+                        session.entries[..start]
+                            .iter()
+                            .rev()
+                            .find(|entry| match entry {
+                                Entry::Thought(_) => false,
+                                Entry::Tool(call) => !tool_title(call, &session.root).is_empty(),
+                                _ => true,
+                            });
+                    starts.extend(transcript(
+                        &mut panel.transcript,
+                        &mut panel.bands,
+                        &session.name,
+                        &session.root,
+                        &session.entries,
+                        width,
+                        tools,
+                        (start, previous),
+                    ));
+                    let band_start = panel
+                        .bands
+                        .partition_point(|(range, _)| range.end <= reindex_from);
+                    crate::ui::append_transcript_lines(
+                        &mut panel.lines,
+                        &panel.transcript.text,
+                        &panel.bands[band_start..],
+                        reindex_from,
+                    );
+                    reindexed = true;
+                }
+                self.agent.layout = Some(layout);
+                self.agent.layout_len = session.entries.len();
+                panel.status = shown_root(&session.root, width / 2);
+                panel.settings = ["model", "mode", THINKING]
                     .into_iter()
                     .filter_map(|key| Some(value_name(session.option(key)?)))
                     .collect::<Vec<_>>()
                     .join(" · ");
-                (shown_root(&session.root, width / 2), settings)
             }
             None => {
-                entry_starts = vec![(0, 0)];
+                self.agent.layout = None;
+                panel.status.clear();
+                panel.settings.clear();
+                panel.bands.clear();
+                self.agent.transcript_entries = vec![(0, 0)];
+                let mut text = Styled {
+                    ambiguous_width,
+                    ..Styled::default()
+                };
                 let agents = &self.configuration.settings().agents;
                 let name = &agents.default;
                 let ask = if name.is_empty() {
@@ -2850,29 +2974,33 @@ impl App {
                         width,
                     );
                 }
-                (String::new(), String::new())
+                panel.transcript = text;
+                panel.lines.clear();
+                crate::ui::append_transcript_lines(
+                    &mut panel.lines,
+                    &panel.transcript.text,
+                    &panel.bands,
+                    0,
+                );
+                reindexed = true;
             }
-        };
-        self.agent.lines = crate::ui::transcript_lines(&text.text, &bands).len();
-        self.agent.transcript_entries = entry_starts;
-        self.ui.agent_panel = Some(AgentPanelUi {
-            surface,
-            tabs: Vec::new(),
-            transcript: text,
-            bands,
-            scroll: self.agent.scroll,
-            context: Vec::new(),
-            family: Vec::new(),
-            menu: Vec::new(),
-            selected: 0,
-            normal: false,
-            busy: String::new(),
-            input: String::new(),
-            cursor: 0,
-            placeholder: String::new(),
-            status,
-            settings,
-        });
+        }
+        self.agent.lines = panel.lines.len();
+        if reindexed {
+            self.agent.scroll_line = self
+                .agent
+                .scroll_position
+                .and_then(|position| {
+                    position.byte(&panel.transcript.text, &self.agent.transcript_entries)
+                })
+                .map(|byte| {
+                    panel
+                        .lines
+                        .partition_point(|line| line.start <= byte)
+                        .saturating_sub(1)
+                });
+        }
+        self.ui.agent_panel = Some(panel);
         self.sync_agent_chrome();
         self.sync_agent_input();
     }
@@ -3071,18 +3199,8 @@ impl App {
                 let hidden = self.agent.lines.saturating_sub(height);
                 let first = self
                     .agent
-                    .scroll_position
-                    .and_then(|position| {
-                        position.byte(&panel.transcript.text, &self.agent.transcript_entries)
-                    })
-                    .map_or_else(
-                        || hidden.saturating_sub(self.agent.scroll),
-                        |byte| {
-                            crate::ui::transcript_lines(&panel.transcript.text, &panel.bands)
-                                .partition_point(|line| line.start <= byte)
-                                .saturating_sub(1)
-                        },
-                    );
+                    .scroll_line
+                    .unwrap_or_else(|| hidden.saturating_sub(self.agent.scroll));
                 self.agent.scroll = hidden.saturating_sub(first);
                 panel.scroll = self.agent.scroll;
             }
@@ -3096,12 +3214,11 @@ impl App {
             return;
         };
         let width = self.agent_transcript_width(surface);
-        if self
-            .ui
-            .agent_panel
-            .as_ref()
-            .is_none_or(|panel| panel.surface != surface)
-            || width != self.agent.width
+        if self.ui.agent_panel.as_ref().is_none_or(|panel| {
+            panel.surface != surface
+                || panel.transcript.ambiguous_width
+                    != self.configuration.settings().editor.ambiguous_width
+        }) || width != self.agent.width
         {
             self.refresh_agent_transcript();
         } else {
@@ -3340,6 +3457,7 @@ impl App {
     fn reset_agent_scroll(&mut self) {
         self.agent.scroll = 0;
         self.agent.scroll_position = None;
+        self.agent.scroll_line = None;
     }
 
     /// Scroll the transcript; positive is up, toward older output.
@@ -3352,6 +3470,7 @@ impl App {
             .map_or(self.agent.scroll, |panel| panel.scroll);
         self.agent.scroll = current.saturating_add_signed(rows);
         self.agent.scroll_position = None;
+        self.agent.scroll_line = None;
         self.sync_agent_input();
         self.agent.scroll_position = (self.agent.scroll > 0)
             .then(|| {
@@ -3364,11 +3483,12 @@ impl App {
                     .lines
                     .saturating_sub(height)
                     .saturating_sub(panel.scroll);
-                let lines = crate::ui::transcript_lines(&panel.transcript.text, &panel.bands);
+                let line = panel.lines.get(start)?;
+                self.agent.scroll_line = Some(start);
                 TranscriptPosition::at(
                     &panel.transcript.text,
                     &self.agent.transcript_entries,
-                    lines.get(start)?.start,
+                    line.start,
                 )
             })
             .flatten();
@@ -3538,35 +3658,46 @@ fn apply_update(session: &mut AgentSession, update: SessionUpdate) {
         return;
     }
     let entries = &mut session.entries;
-    match update {
+    let len = entries.len();
+    let dirty = match update {
         SessionUpdate::AgentText(text) => {
             if let Some(Entry::Agent(current)) = entries.last_mut() {
                 current.push_str(&text);
+                Some(len - 1)
             } else {
                 entries.push(Entry::Agent(text));
+                Some(len)
             }
         }
         SessionUpdate::Thought(text) => {
             if let Some(Entry::Thought(current)) = entries.last_mut() {
                 current.push_str(&text);
+                Some(len - 1)
             } else {
                 entries.push(Entry::Thought(text));
+                Some(len)
             }
         }
-        SessionUpdate::Tool(update) => update_tool_call(entries, &update),
+        SessionUpdate::Tool(update) => Some(update_tool_call(entries, &update)),
         SessionUpdate::Plan(steps) => {
-            if let Some(Entry::Plan(current)) = entries
+            if let Some((index, Entry::Plan(current))) = entries
                 .iter_mut()
+                .enumerate()
                 .rev()
-                .take_while(|entry| !matches!(entry, Entry::User { .. }))
-                .find(|entry| matches!(entry, Entry::Plan(_)))
+                .take_while(|(_, entry)| !matches!(entry, Entry::User { .. }))
+                .find(|(_, entry)| matches!(entry, Entry::Plan(_)))
             {
                 *current = steps;
+                Some(index)
             } else {
                 entries.push(Entry::Plan(steps));
+                Some(len)
             }
         }
-        SessionUpdate::Options(options) => session.options = options,
+        SessionUpdate::Options(options) => {
+            session.options = options;
+            None
+        }
         SessionUpdate::Mode(mode) => {
             if let Some(option) = session
                 .options
@@ -3575,26 +3706,39 @@ fn apply_update(session: &mut AgentSession, update: SessionUpdate) {
             {
                 option.current = mode;
             }
+            None
         }
-        SessionUpdate::Commands(commands) => session.commands = commands,
-        SessionUpdate::Other => {}
+        SessionUpdate::Commands(commands) => {
+            session.commands = commands;
+            None
+        }
+        SessionUpdate::Other => None,
+    };
+    if let Some(dirty) = dirty {
+        session.layout_dirty = Some(session.layout_dirty.map_or(dirty, |older| older.min(dirty)));
     }
 }
 
 /// A tool call changes its entry in place, whether the agent sends a `tool_call_update` or the
 /// `tool_call` again; a call the panel has not seen yet gets a new entry.
-fn update_tool_call(entries: &mut Vec<Entry>, update: &Value) {
+fn update_tool_call(entries: &mut Vec<Entry>, update: &Value) -> usize {
     let id = update["toolCallId"].as_str().unwrap_or_default();
-    let known = entries.iter_mut().rev().find_map(|entry| match entry {
-        Entry::Tool(call) if call.id == id => Some(call),
-        _ => None,
-    });
-    if let Some(call) = known {
+    let known = entries
+        .iter_mut()
+        .enumerate()
+        .rev()
+        .find_map(|(index, entry)| match entry {
+            Entry::Tool(call) if call.id == id => Some((index, call)),
+            _ => None,
+        });
+    if let Some((index, call)) = known {
         call.update(update);
+        index
     } else {
         let mut call = ToolCall::new(id);
         call.update(update);
         entries.push(Entry::Tool(call));
+        entries.len() - 1
     }
 }
 
@@ -3640,6 +3784,20 @@ fn selected_text(
         .unwrap_or_default()
 }
 
+fn truncate_styled(text: &mut Styled, at: usize) {
+    text.text.truncate(at);
+    text.spans
+        .truncate(text.spans.partition_point(|(range, _)| range.start < at));
+    if let Some((range, _)) = text.spans.last_mut() {
+        range.end = range.end.min(at);
+    }
+    text.preformatted
+        .truncate(text.preformatted.partition_point(|range| range.start < at));
+    if let Some(range) = text.preformatted.last_mut() {
+        range.end = range.end.min(at);
+    }
+}
+
 /// The conversation, with the Markdown in questions and answers rendered and wrapped to
 /// `width`. The user's messages and tool calls go to `bands`, which draws them on their own
 /// backgrounds. Without `tools`, each run of tool calls is one line saying what they did.
@@ -3651,6 +3809,7 @@ fn transcript(
     entries: &[Entry],
     width: usize,
     tools: bool,
+    (mut index, mut previous): (usize, Option<&Entry>),
 ) -> Vec<(usize, usize)> {
     let mut starts = Vec::new();
     let plain = ("", None);
@@ -3660,8 +3819,6 @@ fn transcript(
         Entry::Tool(call) => !tool_title(call, root).is_empty(),
         _ => true,
     };
-    let mut previous: Option<&Entry> = None;
-    let mut index = 0;
     while index < entries.len() {
         let entry = &entries[index];
         index += 1;

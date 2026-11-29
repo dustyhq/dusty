@@ -71,6 +71,7 @@ pub(super) struct Configuration {
     themes: themes::Themes,
     stamp: Arc<()>,
     worker: ConfigurationWorker,
+    pub(in crate::app) settings_save: Option<crate::app::settings::PendingSave>,
     reload_id: u64,
     binding_revision: u64,
     /// Why the last reload was refused over its keymaps, which are then not in effect.
@@ -175,6 +176,7 @@ impl Configuration {
             themes: themes::Themes::default(),
             stamp: Arc::new(()),
             worker,
+            settings_save: None,
             reload_id: 0,
             binding_revision: 0,
             rejected_keymaps: None,
@@ -266,6 +268,13 @@ impl Configuration {
     pub(in crate::app) fn request_reload(&self) -> Result<(), ConfigurationWorkerError> {
         self.worker.request_reload()
     }
+    pub(in crate::app) fn request_settings_save(
+        &self,
+        write: impl FnOnce() -> Result<(), String> + Send + 'static,
+    ) -> Result<(), ConfigurationWorkerError> {
+        self.worker.request_save(write)
+    }
+
     pub(in crate::app) fn next_result(
         &mut self,
     ) -> Result<Option<ConfigurationWorkerResult>, ConfigurationWorkerError> {

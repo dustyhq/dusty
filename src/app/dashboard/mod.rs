@@ -29,6 +29,8 @@ pub(in crate::app) struct Dashboard {
     read_for: Option<ReadFor>,
     reading: Option<mpsc::Receiver<GitFacts>>,
     facts: GitFacts,
+    changes_for: Option<(u64, u64, PathBuf)>,
+    changes: Option<DashboardChanges>,
     /// A recent file in another project, opened once the switch to that project finishes.
     open_after_switch: Option<PathBuf>,
 }
@@ -187,6 +189,7 @@ impl App {
             match receiver.try_recv() {
                 Ok(facts) => {
                     self.dashboard.facts = facts;
+                    self.dashboard.changes_for = None;
                     self.dashboard.reading = None;
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
@@ -222,37 +225,63 @@ impl App {
             });
         }
 
-        summary.changes = self.git.status().map(|status| {
-            // Files that differ only in an unsaved buffer are left out; the disk is shown.
-            let on_disk = status
-                .entries
-                .iter()
-                .filter(|entry| entry.sources.staged || entry.sources.unstaged)
-                .collect::<Vec<_>>();
-            let untracked = on_disk
-                .iter()
-                .filter(|entry| entry.status == GitFileStatus::Untracked)
-                .count();
-            let mut files = on_disk
-                .iter()
-                .map(|entry| {
-                    let path = status.scope_root.join(&entry.relative_path);
-                    DashboardChange {
-                        lines: facts.lines.get(&path).copied(),
-                        label: entry.relative_path.display().to_string(),
-                        code: change_code(&entry.status),
-                        path,
-                    }
-                })
-                .collect::<Vec<_>>();
-            files.sort_by_key(|change| change.code == '?');
-            files.truncate(DASHBOARD_LIST_LIMIT);
-            DashboardChanges {
-                files,
-                changed: on_disk.len() - untracked,
-                untracked,
-            }
+        let status = self.git.status().filter(|status| {
+            status.root_revision == self.workspace.root_revision() && status.scope_root == root
         });
+        let changes_for =
+            status.map(|status| (status.revision, status.root_revision, &status.scope_root));
+        if changes_for
+            != self
+                .dashboard
+                .changes_for
+                .as_ref()
+                .map(|(revision, root_revision, root)| (*revision, *root_revision, root))
+            || (status.is_none() && self.dashboard.changes.is_some())
+        {
+            self.dashboard.changes_for = changes_for
+                .map(|(revision, root_revision, root)| (revision, root_revision, root.clone()));
+            self.dashboard.changes = status.map(|status| {
+                let (mut changed, mut untracked) = (0, 0);
+                let mut tracked_rows = Vec::new();
+                let mut untracked_rows = Vec::new();
+                for entry in &status.entries {
+                    // Leave out files that differ only in an unsaved buffer.
+                    if !entry.sources.staged && !entry.sources.unstaged {
+                        continue;
+                    }
+                    let rows = if entry.status == GitFileStatus::Untracked {
+                        untracked += 1;
+                        &mut untracked_rows
+                    } else {
+                        changed += 1;
+                        &mut tracked_rows
+                    };
+                    if rows.len() < DASHBOARD_LIST_LIMIT {
+                        rows.push(entry);
+                    }
+                }
+                let files = tracked_rows
+                    .into_iter()
+                    .chain(untracked_rows)
+                    .take(DASHBOARD_LIST_LIMIT)
+                    .map(|entry| {
+                        let path = status.scope_root.join(&entry.relative_path);
+                        DashboardChange {
+                            lines: facts.lines.get(&path).copied(),
+                            label: entry.relative_path.display().to_string(),
+                            code: change_code(&entry.status),
+                            path,
+                        }
+                    })
+                    .collect();
+                DashboardChanges {
+                    files,
+                    changed,
+                    untracked,
+                }
+            });
+        }
+        summary.changes.clone_from(&self.dashboard.changes);
         summary.last_commit = facts.last_commit.as_ref().map(|(subject, time)| {
             let made = u64::try_from(*time).unwrap_or(0);
             let age = match short_age(now.saturating_sub(made)) {
