@@ -241,7 +241,7 @@ pub(super) fn send_open(
         stdin,
         &json!({
             "jsonrpc":"2.0","method":"textDocument/didOpen",
-            "params":{"textDocument":{"uri":document.uri(),"languageId":document.language_id,"version":document.version,"text":document.text}}
+            "params":{"textDocument":{"uri":document.uri(),"languageId":document.language_id,"version":document.version,"text":document.text.to_string()}}
         }),
     )
 }
@@ -259,9 +259,12 @@ pub(super) fn send_change(
     let content_changes = if sync_kind == SyncKind::Incremental {
         previous
             .and_then(|old| incremental_change(old, document, capabilities.position_encoding))
-            .map_or_else(|| json!([{"text":document.text}]), |change| json!([change]))
+            .map_or_else(
+                || json!([{"text":document.text.to_string()}]),
+                |change| json!([change]),
+            )
     } else {
-        json!([{"text":document.text}])
+        json!([{"text":document.text.to_string()}])
     };
     write_content_length_message(
         stdin,
@@ -278,54 +281,85 @@ pub(super) fn incremental_change(
     new: &LspDocument,
     encoding: PositionEncoding,
 ) -> Option<Value> {
-    let prefix = old
-        .text
-        .bytes()
-        .zip(new.text.bytes())
-        .take_while(|(a, b)| a == b)
-        .count();
-    let mut prefix = prefix;
-    while prefix > 0 && (!old.text.is_char_boundary(prefix) || !new.text.is_char_boundary(prefix)) {
+    let old = &old.text;
+    let new = &new.text;
+    let boundary =
+        |rope: &ropey::Rope, at| rope.get_byte(at).is_none_or(|byte| byte & 0xc0 != 0x80);
+    let mut prefix = common_bytes(old.chunks(), new.chunks(), false);
+    while prefix > 0 && (!boundary(old, prefix) || !boundary(new, prefix)) {
         prefix -= 1;
     }
-    let old_tail = &old.text[prefix..];
-    let new_tail = &new.text[prefix..];
-    let suffix = old_tail
-        .bytes()
-        .rev()
-        .zip(new_tail.bytes().rev())
-        .take_while(|(a, b)| a == b)
-        .count()
-        .min(old_tail.len())
-        .min(new_tail.len());
-    let mut old_end = old.text.len().saturating_sub(suffix);
-    let mut new_end = new.text.len().saturating_sub(suffix);
-    while old_end < old.text.len() && !old.text.is_char_boundary(old_end) {
+    let suffix = common_bytes(
+        old.chunks_at_byte(old.len_bytes()).0.reversed(),
+        new.chunks_at_byte(new.len_bytes()).0.reversed(),
+        true,
+    )
+    .min(old.len_bytes().min(new.len_bytes()) - prefix);
+    let mut old_end = old.len_bytes() - suffix;
+    let mut new_end = new.len_bytes() - suffix;
+    while !boundary(old, old_end) || !boundary(new, new_end) {
         old_end += 1;
-    }
-    while new_end < new.text.len() && !new.text.is_char_boundary(new_end) {
         new_end += 1;
     }
-    if old_end < prefix || new_end < prefix {
-        return None;
-    }
-    let old_buffer = TextBuffer::from_text(&old.text);
+    let old_buffer = TextBuffer::from_normalized_rope(old.clone());
     let codec = PositionCodec::new(&old_buffer);
     let (start_line, start_character) = codec.byte_to_lsp(ByteOffset(prefix), encoding).ok()?;
     let (end_line, end_character) = codec.byte_to_lsp(ByteOffset(old_end), encoding).ok()?;
+    let removed = old.byte_slice(prefix..old_end);
+    let range_length = match encoding {
+        PositionEncoding::Utf8 => removed.len_bytes(),
+        PositionEncoding::Utf16 => removed.len_utf16_cu(),
+        PositionEncoding::Utf32 => removed.len_chars(),
+    };
     Some(json!({
         "range":{"start":{"line":start_line,"character":start_character},"end":{"line":end_line,"character":end_character}},
-        "rangeLength": protocol_units(&old.text[prefix..old_end], encoding),
-        "text":new.text[prefix..new_end]
+        "rangeLength": range_length,
+        "text":new.byte_slice(prefix..new_end).to_string()
     }))
 }
 
-pub(super) fn protocol_units(text: &str, encoding: PositionEncoding) -> usize {
-    match encoding {
-        PositionEncoding::Utf8 => text.len(),
-        PositionEncoding::Utf16 => text.encode_utf16().count(),
-        PositionEncoding::Utf32 => text.chars().count(),
+/// Compare matching rope pieces without reading shared chunks byte by byte.
+fn common_bytes<'a>(
+    mut left: impl Iterator<Item = &'a str>,
+    mut right: impl Iterator<Item = &'a str>,
+    reverse: bool,
+) -> usize {
+    let mut a: &[u8] = &[];
+    let mut b: &[u8] = &[];
+    let mut count = 0;
+    loop {
+        if a.is_empty() {
+            let Some(chunk) = left.next() else { break };
+            a = chunk.as_bytes();
+        }
+        if b.is_empty() {
+            let Some(chunk) = right.next() else { break };
+            b = chunk.as_bytes();
+        }
+        let len = a.len().min(b.len());
+        let (x, y);
+        if reverse {
+            (a, x) = a.split_at(a.len() - len);
+            (b, y) = b.split_at(b.len() - len);
+        } else {
+            (x, a) = a.split_at(len);
+            (y, b) = b.split_at(len);
+        }
+        if !std::ptr::eq(x, y) && x != y {
+            return count
+                + if reverse {
+                    x.iter()
+                        .rev()
+                        .zip(y.iter().rev())
+                        .take_while(|(a, b)| a == b)
+                        .count()
+                } else {
+                    x.iter().zip(y).take_while(|(a, b)| a == b).count()
+                };
+        }
+        count += len;
     }
+    count
 }
 
 pub(super) fn send_save(
@@ -336,7 +370,7 @@ pub(super) fn send_save(
         stdin,
         &json!({
             "jsonrpc":"2.0","method":"textDocument/didSave",
-            "params":{"textDocument":{"uri":document.uri()},"text":document.text}
+            "params":{"textDocument":{"uri":document.uri()},"text":document.text.to_string()}
         }),
     )
 }

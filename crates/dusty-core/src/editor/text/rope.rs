@@ -258,6 +258,26 @@ impl TextBuffer {
         self.read_recovery_base.take()
     }
 
+    /// Shares this revision's normalized UTF-8 text without copying its bytes or metadata.
+    #[must_use]
+    pub fn rope_snapshot(&self) -> Rope {
+        self.rope.clone()
+    }
+
+    /// Wraps normalized text for position and range queries without copying its bytes.
+    #[must_use]
+    pub fn from_normalized_rope(rope: Rope) -> Self {
+        Self {
+            rope,
+            revision: BufferRevision::initial(),
+            format: FileFormat::default(),
+            source: TextVersion::new(),
+            read_recovery_base: None,
+            recent_edits: Vec::new(),
+            recent_texts: Vec::new(),
+        }
+    }
+
     pub fn source_version(&self) -> TextVersion {
         self.source.clone()
     }
@@ -395,6 +415,59 @@ impl TextBuffer {
             });
         }
         Ok(ByteOffset(self.rope.line_to_byte(line)))
+    }
+
+    /// Borrows one logical line without its trailing newline or a flat allocation.
+    #[must_use]
+    pub fn line_content(&self, line: usize) -> ropey::RopeSlice<'_> {
+        let Some(text) = self.rope.get_line(line) else {
+            return ropey::RopeSlice::from("");
+        };
+        let chars = text.len_chars();
+        if chars > 0 && text.char(chars - 1) == '\n' {
+            text.slice(..chars - 1)
+        } else {
+            text
+        }
+    }
+
+    /// Iterates complete graphemes of a line starting at a known grapheme boundary.
+    /// Only graphemes that cross rope chunks need to be copied.
+    pub fn line_graphemes(
+        &self,
+        line: usize,
+        start: usize,
+    ) -> impl Iterator<Item = (usize, std::borrow::Cow<'_, str>)> {
+        use unicode_segmentation::GraphemeCursor;
+        use unicode_segmentation::GraphemeIncomplete;
+
+        let text = self.line_content(line);
+        let len = text.len_bytes();
+        let start = start.min(len);
+        let (mut chunk, mut chunk_start, _, _) = text.chunk_at_byte(start);
+        let mut cursor = GraphemeCursor::new(start, len, true);
+        std::iter::from_fn(move || {
+            let start = cursor.cur_cursor();
+            let end = loop {
+                match cursor.next_boundary(chunk, chunk_start) {
+                    Ok(boundary) => break boundary?,
+                    Err(GraphemeIncomplete::NextChunk) => {
+                        (chunk, chunk_start, _, _) = text.chunk_at_byte(chunk_start + chunk.len());
+                    }
+                    Err(GraphemeIncomplete::PreContext(end)) => {
+                        let (context, at, _, _) = text.chunk_at_byte(end - 1);
+                        cursor.provide_context(&context[..end - at], at);
+                    }
+                    Err(other) => unreachable!("forward grapheme iteration: {other:?}"),
+                }
+            };
+            let grapheme = if start >= chunk_start {
+                std::borrow::Cow::Borrowed(&chunk[start - chunk_start..end - chunk_start])
+            } else {
+                std::borrow::Cow::Owned(text.byte_slice(start..end).to_string())
+            };
+            Some((start, grapheme))
+        })
     }
 
     pub fn line(&self, line: usize) -> Result<String, PositionError> {

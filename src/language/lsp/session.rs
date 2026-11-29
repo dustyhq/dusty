@@ -1274,7 +1274,7 @@ impl DocumentSources {
         for (uri, (document, source)) in &self.unsent {
             if self
                 .disk_backed_base(document, capabilities, wire)
-                .is_some_and(|base| base.text == document.text)
+                .is_some_and(|base| base.same_text(document))
             {
                 sources.insert(uri.clone(), source.clone());
             }
@@ -1414,7 +1414,7 @@ pub(super) fn handle_command(
             {
                 let changed = documents
                     .get(&uri)
-                    .is_none_or(|old| old.version != document.version || old.text != document.text);
+                    .is_none_or(|old| old.version != document.version || !old.same_text(&document));
                 match sync_document(
                     stdin,
                     &document,
@@ -1485,7 +1485,7 @@ pub(super) fn handle_command(
                     .unsent
                     .get(&uri)
                     .is_some_and(|(staged, _)| {
-                        staged.text != document.text && staged.version >= document.version
+                        !staged.same_text(&document) && staged.version >= document.version
                     })
             {
                 send_event(
@@ -1499,7 +1499,7 @@ pub(super) fn handle_command(
                 return Ok(());
             }
             let disk_base = document_sources.disk_backed_base(&document, capabilities, documents);
-            let matches_disk_base = disk_base.is_some_and(|base| base.text == document.text);
+            let matches_disk_base = disk_base.is_some_and(|base| base.same_text(&document));
             if needs_document && disk_base.is_some() && !matches_disk_base {
                 send_event(
                     events,
@@ -1515,7 +1515,7 @@ pub(super) fn handle_command(
                 && !matches_disk_base
                 && documents.get(&uri).is_some_and(|old| {
                     old.version > document.version
-                        || old.version == document.version && old.text != document.text
+                        || old.version == document.version && !old.same_text(&document)
                 })
             {
                 send_event(events, LspEvent::RequestFailed {
@@ -1574,7 +1574,7 @@ pub(super) fn handle_command(
                 );
                 return Ok(());
             }
-            let buffer = TextBuffer::from_text(&document.text);
+            let buffer = TextBuffer::from_normalized_rope(document.text.clone());
             let Ok((line, character)) =
                 PositionCodec::new(&buffer).byte_to_lsp(offset, capabilities.position_encoding)
             else {
@@ -1592,7 +1592,7 @@ pub(super) fn handle_command(
             if needs_document && !matches_disk_base {
                 let changed = documents
                     .get(&uri)
-                    .is_none_or(|old| old.version != document.version || old.text != document.text);
+                    .is_none_or(|old| old.version != document.version || !old.same_text(&document));
                 match sync_document(
                     stdin,
                     &document,
@@ -1777,7 +1777,7 @@ fn sync_document(
                 .get(&uri)
                 .filter(|previous| previous.version == *version);
             if previous.is_none_or(|previous| {
-                previous.version != document.version || previous.text != document.text
+                previous.version != document.version || !previous.same_text(document)
             }) {
                 if !send_change(stdin, previous, document, capabilities)? {
                     return Ok(false);
@@ -2116,7 +2116,9 @@ while True:
         .unwrap();
         assert!(wire.is_empty());
         document.version = 1;
-        document.text = "x".repeat(crate::process::MAX_PROTOCOL_MESSAGE_BYTES);
+        document.text = "x"
+            .repeat(crate::process::MAX_PROTOCOL_MESSAGE_BYTES)
+            .into();
         assert!(
             sync_document(
                 &mut wire,
@@ -2156,7 +2158,9 @@ while True:
             sync_document(
                 &mut std::io::sink(),
                 &LspDocument {
-                    text: "x".repeat(crate::process::MAX_PROTOCOL_MESSAGE_BYTES),
+                    text: "x"
+                        .repeat(crate::process::MAX_PROTOCOL_MESSAGE_BYTES)
+                        .into(),
                     ..document
                 },
                 true,
@@ -2510,7 +2514,7 @@ while True:
             path: "/fixture/main.rs".into(),
             language_id: "rust".into(),
             version: 0,
-            text: text.to_string(),
+            text: text.rope_snapshot(),
         };
         text.apply_edits(&TextEditSet::new(
             BufferRevision(0),
@@ -2519,7 +2523,7 @@ while True:
         .unwrap();
         let local = LspDocument {
             version: 1,
-            text: text.to_string(),
+            text: text.rope_snapshot(),
             ..original.clone()
         };
         let mut service = LspClient::new();
@@ -2670,7 +2674,7 @@ while True:
                 path: "/fixture/undo.rs".into(),
                 language_id: "rust".into(),
                 version: text.revision().0,
-                text: text.to_string(),
+                text: text.rope_snapshot(),
             };
             let original = document(&text);
             let mut commands = vec![SessionCommand::SyncOwned {

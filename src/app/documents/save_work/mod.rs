@@ -330,13 +330,13 @@ impl App {
     }
 
     fn request_save_lsp_format(&mut self, buffer: BufferId) -> bool {
-        let Some(mut document) = self.state.buffers.get(buffer).and_then(|buffer| {
+        let Some(document) = self.state.buffers.get(buffer).and_then(|buffer| {
             let path = buffer.path.clone()?;
             Some(crate::language::lsp::LspDocument {
                 language_id: crate::language::lsp::language_id_for_path(&path)?.into(),
                 path,
                 version: buffer.text.revision().0,
-                text: String::new(),
+                text: buffer.text.rope_snapshot(),
             })
         }) else {
             return false;
@@ -344,7 +344,6 @@ impl App {
         let Some(server) = self.language.formatting_server(buffer, &document) else {
             return false;
         };
-        document.text = self.state.buffers[buffer].text.to_string();
         if self
             .language
             .request_buffer_format(

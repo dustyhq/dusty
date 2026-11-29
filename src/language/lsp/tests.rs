@@ -484,7 +484,7 @@ fn dynamic_providers_match_document_selectors_and_keep_static_providers() {
         path: "/fixture/a.js".into(),
         language_id: "javascript".into(),
         version: 0,
-        text: String::new(),
+        text: ropey::Rope::default(),
     };
     assert!(formatting.capability_for_document(&capabilities, &js));
     let ts = LspDocument {
@@ -964,7 +964,7 @@ fn failed_document_sync_keeps_the_last_sent_document_and_stops_the_session() {
     };
     let new = LspDocument {
         version: 2,
-        text: "x".repeat(16 * 1024 * 1024),
+        text: "x".repeat(16 * 1024 * 1024).into(),
         ..old.clone()
     };
     let mut editor = EditorState::new("/workspace".into());
@@ -2154,7 +2154,7 @@ time.sleep(30)
         thread::sleep(Duration::from_millis(1));
     }
     document.version = 1;
-    document.text = "x".repeat(2 * 1024 * 1024);
+    document.text = "x".repeat(2 * 1024 * 1024).into();
     service.sync("boundary", document).unwrap();
     loop {
         assert!(Instant::now() < deadline, "blocked server never failed");
@@ -2279,7 +2279,7 @@ time.sleep(30)
         thread::sleep(Duration::from_millis(1));
     }
     document.version = 1;
-    document.text = "x".repeat(2 * 1024 * 1024);
+    document.text = "x".repeat(2 * 1024 * 1024).into();
     service.sync("boundary", document.clone()).unwrap();
     thread::sleep(Duration::from_millis(30));
     let mut full = false;

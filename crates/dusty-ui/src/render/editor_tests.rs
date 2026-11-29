@@ -163,16 +163,25 @@ fn indent_guides_inside_a_multiline_string_keep_the_guide_colour() {
     let start = text.find("r\"").expect("string start");
     let end = text.find("\";").expect("string end") + 1;
     let mut ui = ui_with_editor_layout(&state);
-    ui.syntax_spans = vec![crate::render::UiSyntaxSpan {
-        buffer,
-        revision: state.buffers[buffer].text.revision(),
-        range: crate::editor::text::ByteRange::new(
+    ui.syntax_spans = [(buffer, {
+        let range = crate::editor::text::ByteRange::new(
             crate::editor::text::ByteOffset(start),
             crate::editor::text::ByteOffset(end),
         )
-        .expect("string range"),
-        role: crate::config::Highlight::STRING,
-    }];
+        .expect("string range");
+        crate::render::UiSyntaxColors {
+            request_id: 0,
+            source: state.buffers[buffer].text.source_version(),
+            revision: state.buffers[buffer].text.revision(),
+            spans: [crate::syntax::SyntaxSpan {
+                start: range.start.get(),
+                end: range.end.get(),
+                role: crate::config::Highlight::STRING,
+            }]
+            .into(),
+        }
+    })]
+    .into();
     let frame = crate::render::render_editor_view(&state, view, &ui, &config, 30, 5);
     let guide = frame.grid.get(4, 2).expect("guide inside the string");
     assert_ne!(guide.symbol, " ");
@@ -559,6 +568,55 @@ fn insert_selection_highlighting_is_half_open_while_visual_selection_is_inclusiv
 }
 
 #[test]
+fn syntax_colours_follow_visible_text_when_an_earlier_line_changes() {
+    use crate::config::Highlight;
+    use crate::editor::text::{ByteOffset, ByteRange, TextBuffer, TextEdit, TextEditSet};
+    let mut state = EditorState::new("/workspace".into());
+    let (buffer, view) = state
+        .open_text(TextBuffer::from_text("before\nlet"), None)
+        .unwrap();
+    let mut config = crate::config::load_bundled_config().config;
+    config.editor.line_numbers = crate::config::LineNumbers::Off;
+    config.editor.git_signs.enabled = false;
+    config.ui.status_line.enabled = false;
+    let text = &mut state.buffers[buffer].text;
+    let revision = text.revision();
+    let ui = UiState {
+        syntax_spans: [(
+            buffer,
+            crate::render::UiSyntaxColors {
+                request_id: 1,
+                source: text.source_version(),
+                revision,
+                spans: [crate::syntax::SyntaxSpan {
+                    start: 7,
+                    end: 10,
+                    role: Highlight::KEYWORD,
+                }]
+                .into(),
+            },
+        )]
+        .into(),
+        ..UiState::default()
+    };
+    text.apply_edits(&TextEditSet::new(
+        revision,
+        vec![TextEdit::new(ByteRange::empty(ByteOffset(0)), "another\n")],
+    ))
+    .unwrap();
+
+    let frame = crate::render::render_editor_view(&state, view, &ui, &config, 20, 5);
+    assert_eq!(
+        frame.grid.get(0, 2).unwrap().style,
+        crate::Style::Syntax(Highlight::KEYWORD)
+    );
+    assert_ne!(
+        frame.grid.get(0, 1).unwrap().style,
+        crate::Style::Syntax(Highlight::KEYWORD)
+    );
+}
+
+#[test]
 fn visual_selections_keep_syntax_and_semantic_colors() {
     use crate::Style;
     use crate::config::Highlight;
@@ -574,12 +632,21 @@ fn visual_selections_keep_syntax_and_semantic_colors() {
     config.ui.status_line.enabled = false;
     let revision = state.buffers[buffer].text.revision();
     let ui = UiState {
-        syntax_spans: vec![crate::render::UiSyntaxSpan {
-            buffer,
-            revision,
-            range: ByteRange::new(ByteOffset(0), ByteOffset(3)).unwrap(),
-            role: Highlight::KEYWORD,
-        }],
+        syntax_spans: [(buffer, {
+            let range = ByteRange::new(ByteOffset(0), ByteOffset(3)).unwrap();
+            crate::render::UiSyntaxColors {
+                request_id: 0,
+                source: state.buffers[buffer].text.source_version(),
+                revision,
+                spans: [crate::syntax::SyntaxSpan {
+                    start: range.start.get(),
+                    end: range.end.get(),
+                    role: Highlight::KEYWORD,
+                }]
+                .into(),
+            }
+        })]
+        .into(),
         lsp_semantic_spans: vec![crate::render::UiSyntaxSpan {
             buffer,
             revision,

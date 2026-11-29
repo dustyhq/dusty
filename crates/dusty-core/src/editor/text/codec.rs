@@ -87,14 +87,17 @@ impl<'a> PositionCodec<'a> {
         encoding: PositionEncoding,
     ) -> Result<(usize, usize), PositionError> {
         let point = self.byte_to_point(offset)?;
-        let line = self.buffer.line(point.line)?;
-        let prefix = line
-            .get(..point.byte_column)
-            .ok_or(PositionError::NotCharBoundary(point.byte_column))?;
         let character = match encoding {
-            PositionEncoding::Utf8 => prefix.len(),
-            PositionEncoding::Utf16 => prefix.encode_utf16().count(),
-            PositionEncoding::Utf32 => prefix.chars().count(),
+            PositionEncoding::Utf8 => point.byte_column,
+            PositionEncoding::Utf16 | PositionEncoding::Utf32 => {
+                let start = offset.get() - point.byte_column;
+                let prefix = self.buffer.rope.byte_slice(start..offset.get());
+                if encoding == PositionEncoding::Utf16 {
+                    prefix.len_utf16_cu()
+                } else {
+                    prefix.len_chars()
+                }
+            }
         };
         Ok((point.line, character))
     }
@@ -109,8 +112,7 @@ impl<'a> PositionCodec<'a> {
         if line >= self.buffer.len_lines() {
             return Ok(ByteOffset(self.buffer.len_bytes()));
         }
-        let text = self.buffer.line(line)?;
-        let content = text.strip_suffix('\n').unwrap_or(&text);
+        let content = self.buffer.line_content(line);
         let mut units = 0_usize;
         let mut byte_column = 0_usize;
         for scalar in content.chars() {

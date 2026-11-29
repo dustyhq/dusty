@@ -430,7 +430,7 @@ impl LspSession {
             .get(buffer)
             .ok_or("language-server document closed")?;
         document.version = current.text.revision().0;
-        document.text = current.text.to_string();
+        document.text = current.text.rope_snapshot();
         match self.sync_owned(key, document, (buffer, current.text.source_version())) {
             // The server went away since it was looked up. Its next start opens this document.
             Err(crate::language::lsp::LspError::NotRunning(_)) => return Ok(()),
@@ -613,7 +613,7 @@ impl LspSession {
         }
         let current = &editor.buffers[buffer];
         document.version = current.text.revision().0;
-        document.text = current.text.to_string();
+        document.text = current.text.rope_snapshot();
         let launch = launch.with_preflighted_executable(result.executable.clone());
         let arguments = launch.arguments(&definition);
         let environment = launch.environment(&definition)?;

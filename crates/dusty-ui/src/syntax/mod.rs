@@ -759,7 +759,7 @@ pub struct SyntaxResult {
     pub revision: u64,
     pub language: SyntaxLanguage,
     pub capabilities: SyntaxCapabilities,
-    pub spans: Vec<SyntaxSpan>,
+    pub spans: Arc<[SyntaxSpan]>,
     pub folds: Vec<SyntaxFold>,
     pub indents: Vec<SyntaxIndent>,
     /// Functions, classes and arguments for the tree-sitter text objects.
@@ -1727,7 +1727,7 @@ fn parse(request: Request) -> SyntaxEvent {
         folds_truncated,
         indents_truncated,
         truncated: highlights_truncated || folds_truncated || indents_truncated,
-        spans,
+        spans: spans.into(),
         folds,
         indents,
         objects,

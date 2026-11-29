@@ -29,13 +29,7 @@ use crate::editor::text::ByteOffset;
 
 use crate::editor::text::ByteRange;
 
-use crate::editor::text::DisplayWidthPolicy;
-
 use crate::editor::text::PositionCodec;
-
-use crate::editor::text::byte_range_for_display_columns;
-
-use crate::editor::text::display_column_at;
 
 use crate::CellGrid;
 
@@ -276,7 +270,6 @@ pub(super) fn render_editor_view(
             current_line,
             config.editor.tab_width,
             config.editor.indent_width,
-            config.editor.ambiguous_width == AmbiguousWidth::Wide,
         )
     });
     let end_of_buffer_label = if config.editor.line_numbers == LineNumbers::Off {
@@ -490,13 +483,11 @@ pub(super) fn render_editor_view(
         }
     }
 
-    let mut syntax_spans = ui
+    let mut syntax = ui
         .syntax_spans
-        .iter()
-        .filter(|span| span.buffer == view.buffer && span.revision == buffer.text.revision())
-        .collect::<Vec<_>>();
-    syntax_spans.sort_unstable_by_key(|span| (span.range.start, span.range.end));
-    let mut syntax_cursor = 0_usize;
+        .get(&view.buffer)
+        .filter(|colors| colors.source.same_instance(&buffer.text.source_version()));
+    let mut next_syntax: Option<(ByteRange, _)> = None;
     let mut semantic_spans = ui
         .lsp_semantic_spans
         .iter()
@@ -532,10 +523,6 @@ pub(super) fn render_editor_view(
         .filter(|span| span.buffer == view.buffer && span.revision == buffer.text.revision())
         .collect::<Vec<_>>();
     let mut color_cursor = 0usize;
-    let width_policy = DisplayWidthPolicy {
-        tab_width: config.editor.tab_width,
-        ambiguous_wide: config.editor.ambiguous_width == AmbiguousWidth::Wide,
-    };
     let selection_lines = view.selection.map(|selection| {
         let anchor = buffer.text.byte_to_line(selection.anchor).unwrap_or(0);
         let head = buffer.text.byte_to_line(selection.head).unwrap_or(0);
@@ -548,12 +535,7 @@ pub(super) fn render_editor_view(
             let column = |offset| {
                 let line = buffer.text.byte_to_line(offset).ok()?;
                 let start = buffer.text.line_to_byte(line).ok()?;
-                let source = buffer.text.line(line).ok()?;
-                Some(display_column_at(
-                    source.trim_end_matches('\n'),
-                    offset.get().saturating_sub(start.get()),
-                    width_policy,
-                ))
+                Some(visual_rows.block_columns(line, offset.get().saturating_sub(start.get())))
             };
             Some((column(selection.anchor)?, column(selection.head)?))
         });
@@ -578,12 +560,16 @@ pub(super) fn render_editor_view(
             line_index = fold.end_line.saturating_add(1);
             continue;
         }
-        let line_rows = visual_rows.line_rows(line_index);
         let first_line_row = if line_index == start_anchor.line {
-            start_anchor.wrap_row.min(line_rows.len().saturating_sub(1))
+            start_anchor.wrap_row
         } else {
             0
         };
+        let line_rows = visual_rows.paint_rows(
+            line_index,
+            first_line_row,
+            usize::from(body_height - screen_row) + 1,
+        );
         if gutter_width > 0 && first_line_row == 0 {
             let number = match config.editor.line_numbers {
                 LineNumbers::Absolute => line_index + 1,
@@ -713,8 +699,8 @@ pub(super) fn render_editor_view(
             .text
             .line_to_byte(line_index)
             .unwrap_or(ByteOffset(0));
-        let line = buffer.text.line(line_index).unwrap_or_default();
-        let full_content = line.strip_suffix('\n').unwrap_or(&line);
+        let content = buffer.text.line_content(line_index);
+        let content_len = content.len_bytes();
         // Resolve the selection once per source line, not once per painted grapheme.
         let selected_bytes = view.selection.and_then(|selection| match selection.kind {
             SelectionKind::Character => {
@@ -729,12 +715,11 @@ pub(super) fn render_editor_view(
                 Some(start..=end)
             }
             SelectionKind::Line if selection_lines.as_ref()?.contains(&line_index) => {
-                Some(line_start..=ByteOffset(line_start.get() + full_content.len()))
+                Some(line_start..=ByteOffset(line_start.get() + content_len))
             }
             SelectionKind::Block if selection_lines.as_ref()?.contains(&line_index) => {
                 let (anchor, head) = block_columns?;
-                let (start, end) =
-                    byte_range_for_display_columns(full_content, anchor, head, width_policy)?;
+                let (start, end) = visual_rows.block_range(line_index, anchor, head)?;
                 Some(ByteOffset(line_start.get() + start)..=ByteOffset(line_start.get() + end - 1))
             }
             _ => None,
@@ -743,7 +728,6 @@ pub(super) fn render_editor_view(
         let table = markdown_line
             .as_ref()
             .and_then(|markdown| markdown.table.as_ref());
-        let leading_indentation = leading_indentation_width(full_content, config.editor.tab_width);
         let can_wrap = wrap_enabled;
         // A table row is placed whole: each grapheme goes where its cell wraps it. Tables fit
         // the window, so they don't scroll sideways with the rest of the text.
@@ -758,37 +742,26 @@ pub(super) fn render_editor_view(
                 grid.put_text_clipped(gutter_width, y, frame, table.style, width);
             }
         }
-        let skipped_bytes = if table.is_some() {
-            0
+        let (skipped_bytes, skipped_column) = if table.is_some() {
+            (0, 0)
         } else if can_wrap {
-            line_rows[first_line_row].byte_start
+            (line_rows[0].byte_start, line_rows[0].source_column_start)
         } else {
-            byte_offset_at_display_column(
-                full_content,
-                view.scroll_column,
-                config.editor.tab_width,
-                config.editor.ambiguous_width,
-            )
+            visual_rows.scroll_point(line_index, view.scroll_column)
         };
-        let skipped_column = if table.is_some() {
-            0
-        } else if can_wrap {
-            line_rows[first_line_row].source_column_start
-        } else {
-            display_column(
-                &full_content[..skipped_bytes],
-                config.editor.tab_width,
-                config.editor.ambiguous_width,
-            )
-        };
-        let visible_content = &full_content[skipped_bytes..];
-        let visible_start = ByteOffset(line_start.get().saturating_add(skipped_bytes));
-        let line_end = ByteOffset(
-            line_start
-                .get()
-                .saturating_add(skipped_bytes)
-                .saturating_add(visible_content.len()),
-        );
+        let leading_indentation = indent_guide_symbol.map_or(0, |_| {
+            let limit = if table.is_some() {
+                usize::MAX
+            } else if can_wrap {
+                // Wrapped source columns can advance farther than visible cells (e.g. markdown).
+                line_rows.last().map_or(0, |row| row.byte_end) * config.editor.tab_width.max(2)
+            } else {
+                skipped_column + content_width
+            };
+            leading_indentation_width(content.chars(), config.editor.tab_width, limit)
+        });
+        let visible_start = ByteOffset(line_start.get() + skipped_bytes);
+        let line_end = ByteOffset(line_start.get() + content_len);
         let mut rendered_inlays = 0usize;
         while inlay_hints
             .get(inlay_cursor)
@@ -801,8 +774,9 @@ pub(super) fn render_editor_view(
         }
         let mut x = gutter_width;
         let mut source_column = skipped_column;
-        let mut visual_row_index = first_line_row;
-        for (relative, grapheme) in visible_content.grapheme_indices(true) {
+        let mut visual_row_index = 0usize;
+        for (relative, grapheme) in buffer.text.line_graphemes(line_index, skipped_bytes) {
+            let grapheme = grapheme.as_ref();
             let grapheme_column = source_column;
             let cells = if grapheme == "\t" {
                 config.editor.tab_width - (source_column % config.editor.tab_width)
@@ -810,7 +784,6 @@ pub(super) fn render_editor_view(
                 text_width(grapheme, config.editor.ambiguous_width).max(1)
             };
             source_column = source_column.saturating_add(cells);
-            let source_relative = skipped_bytes.saturating_add(relative);
             if let Some(table) = table {
                 let at = ByteOffset(line_start.get() + relative);
                 let Some((row, column)) = table.place(at) else {
@@ -830,7 +803,7 @@ pub(super) fn render_editor_view(
             } else if can_wrap
                 && line_rows
                     .get(visual_row_index.saturating_add(1))
-                    .is_some_and(|row| source_relative >= row.byte_start)
+                    .is_some_and(|row| relative >= row.byte_start)
             {
                 screen_row = screen_row.saturating_add(1);
                 if screen_row >= body_height {
@@ -839,7 +812,7 @@ pub(super) fn render_editor_view(
                 visual_row_index = visual_row_index.saturating_add(1);
                 x = gutter_width;
             }
-            let global = ByteOffset(line_start.get() + skipped_bytes + relative);
+            let global = ByteOffset(line_start.get() + relative);
             let inlay_right = x
                 .saturating_add(u16::try_from(visual_rows.inlay_width(global)).unwrap_or(u16::MAX))
                 .min(width);
@@ -875,12 +848,6 @@ pub(super) fn render_editor_view(
                     None => {}
                 }
             }
-            while syntax_spans
-                .get(syntax_cursor)
-                .is_some_and(|span| span.range.end <= global)
-            {
-                syntax_cursor = syntax_cursor.saturating_add(1);
-            }
             while semantic_spans
                 .get(semantic_cursor)
                 .is_some_and(|span| span.range.end <= global)
@@ -892,10 +859,15 @@ pub(super) fn render_editor_view(
                 .filter(|span| span.range.contains(global))
                 .map(|span| span.role)
                 .or_else(|| {
-                    syntax_spans
-                        .get(syntax_cursor)
-                        .filter(|span| span.range.contains(global))
-                        .map(|span| span.role)
+                    if next_syntax.is_none_or(|(range, _)| global >= range.end) {
+                        next_syntax = syntax?.next_span(&buffer.text, global);
+                        if next_syntax.is_none() {
+                            syntax = None;
+                        }
+                    }
+                    next_syntax
+                        .filter(|(range, _)| range.contains(global))
+                        .map(|(_, role)| role)
                 });
             let style = if selected_bytes
                 .as_ref()
@@ -1060,7 +1032,7 @@ pub(super) fn render_editor_view(
                 x = x.saturating_add(advance);
             }
         }
-        if full_content.is_empty()
+        if content_len == 0
             && x < width
             && selected_bytes
                 .as_ref()
@@ -1740,20 +1712,9 @@ fn editor_cursor(context: EditorCursorContext<'_>) -> Option<(u16, u16)> {
         (x < width && y < body_height).then_some((x, y))
     } else {
         let column = cursor_cell;
-        let line = buffer.text.line(point.line).ok()?;
-        let content = line.strip_suffix('\n').unwrap_or(&line);
-        let snapped_scroll = snap_display_column(
-            content,
-            view.scroll_column,
-            config.editor.tab_width,
-            config.editor.ambiguous_width,
-        );
-        let skipped_bytes = byte_offset_at_display_column(
-            content,
-            view.scroll_column,
-            config.editor.tab_width,
-            config.editor.ambiguous_width,
-        );
+        let content_len = buffer.text.line_content(point.line).len_bytes();
+        let (skipped_bytes, snapped_scroll) =
+            visual_rows.scroll_point(point.line, view.scroll_column);
         let line_start = buffer
             .text
             .line_to_byte(point.line)
@@ -1764,7 +1725,7 @@ fn editor_cursor(context: EditorCursorContext<'_>) -> Option<(u16, u16)> {
             .into_iter()
             .filter(|hint| {
                 hint.position >= line_start
-                    && hint.position <= ByteOffset(line_start.get() + content.len())
+                    && hint.position <= ByteOffset(line_start.get() + content_len)
             })
             .take(32)
             .filter(|hint| {

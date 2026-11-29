@@ -254,6 +254,7 @@ struct App {
         Vec<(crate::editor::BufferId, u64, u64)>,
         Vec<(crate::editor::ViewId, crate::editor::BufferId)>,
     ),
+    syntax_fold_sources: Vec<(crate::editor::ViewId, crate::editor::text::TextVersion)>,
     syntax_fold_positions: Vec<
         Option<(
             crate::editor::BufferId,

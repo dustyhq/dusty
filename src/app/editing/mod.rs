@@ -16,8 +16,6 @@ use crate::app::HALF_PAGE_PERCENT;
 use crate::app::MACRO_RECURSION_LIMIT;
 use crate::app::MACRO_STEP_LIMIT;
 use crate::app::REPEAT_STEP_LIMIT;
-use crate::app::configuration::configured_grapheme_width;
-use crate::app::configuration::configured_text_width;
 use crate::app::windows::NativeDescriptions;
 use crate::editor::CommandInvocation;
 use crate::editor::CommandValue;
@@ -39,8 +37,6 @@ use crate::ui::VisualRowModel;
 use crate::ui::active_editor_pane_viewport;
 use crate::ui::editor_state_content_width;
 use crate::ui::render::SCRATCH_LABEL;
-use crate::ui::snap_display_column;
-use crate::ui::snap_display_column_forward;
 use crate::ui::view_pane_viewport;
 
 use crate::app::syntax::nth_non_blank;
@@ -423,66 +419,23 @@ impl App {
             cursor_anchor
         };
         let target_anchor = cursor_anchor.clamp(first_anchor, last_anchor);
-        let current_line = buffer.text.byte_to_line(view.cursor).unwrap_or(0);
-        let old_line_start = buffer
-            .text
-            .line_to_byte(current_line)
-            .unwrap_or(ByteOffset(0));
-        let old_prefix = buffer
-            .text
-            .slice(ByteRange::new(old_line_start, view.cursor).expect("cursor line range"))
-            .unwrap_or_default();
-        let current_column = configured_text_width(
-            &old_prefix,
-            self.configuration.settings().editor.tab_width,
-            self.configuration.settings().editor.ambiguous_width,
-        );
         let target_line = target_anchor.line;
         let target_start = buffer
             .text
             .line_to_byte(target_line)
             .unwrap_or(ByteOffset(0));
+        let current_cell = visual_rows.cursor_projection(view.cursor).1;
         let target_byte = if wrap_enabled {
-            let current_cell = visual_rows.cursor_projection(view.cursor).1;
             visual_rows.byte_at_cell(target_anchor, current_cell)
         } else {
-            let target_text = buffer.text.line(target_line).unwrap_or_default();
-            let target_content = target_text.strip_suffix('\n').unwrap_or(&target_text);
-            let mut display_column = 0_usize;
-            let mut target_byte = 0_usize;
-            for (relative, grapheme) in target_content.grapheme_indices(true) {
-                let width = if grapheme == "\t" {
-                    self.configuration.settings().editor.tab_width
-                        - (display_column % self.configuration.settings().editor.tab_width)
-                } else {
-                    configured_grapheme_width(
-                        grapheme,
-                        self.configuration.settings().editor.ambiguous_width,
-                    )
-                };
-                if display_column.saturating_add(width) > current_column {
-                    target_byte = relative;
-                    break;
-                }
-                display_column = display_column.saturating_add(width);
-                target_byte = relative.saturating_add(grapheme.len());
-            }
-            target_byte
+            visual_rows.scroll_point(target_line, current_cell).0
         };
         let mut target = ByteOffset(target_start.get().saturating_add(target_byte));
-        if !matches!(view.mode, EditorMode::Insert | EditorMode::Replace) {
-            let line = buffer.text.line(target_line).unwrap_or_default();
-            let content = line.strip_suffix('\n').unwrap_or(&line);
-            if !content.is_empty() && target_byte >= content.len() {
-                target = ByteOffset(
-                    target_start.get()
-                        + content
-                            .grapheme_indices(true)
-                            .next_back()
-                            .expect("nonempty line")
-                            .0,
-                );
-            }
+        if !matches!(view.mode, EditorMode::Insert | EditorMode::Replace)
+            && target_byte > 0
+            && target_byte == buffer.text.line_content(target_line).len_bytes()
+        {
+            target = crate::editor::text::previous_grapheme_boundary(&buffer.text, target);
         }
         let transaction = EditorTransaction::new(self.transaction_id())
             .with_operation(EditorOperation::SetScroll {
@@ -936,7 +889,7 @@ impl App {
             line: view.scroll_line,
             wrap_row: view.scroll_wrap_row,
         });
-        let cursor_anchor = visual_rows.cursor_anchor(view.cursor);
+        let (cursor_anchor, source_column) = visual_rows.cursor_projection(view.cursor);
         let first_anchor = match visual_rows.screen_row(start_anchor, cursor_anchor, body_height) {
             Some(row) if row < vertical_margin => {
                 visual_rows.backward(cursor_anchor, vertical_margin)
@@ -965,7 +918,6 @@ impl App {
         let first_column = if wrap_enabled || available == 0 {
             0
         } else {
-            let source_column = visual_rows.cursor_projection(view.cursor).1;
             let line_start = buffer
                 .text
                 .line_to_byte(line)
@@ -984,17 +936,12 @@ impl App {
                 .take(10_000)
                 .collect::<Vec<_>>();
             hints.sort_unstable_by_key(|hint| hint.position);
-            let line_text = buffer.text.line(line).unwrap_or_default();
-            let line_text = line_text.strip_suffix('\n').unwrap_or(&line_text);
-            // Scrolling hides hints before the visible source range; they must not
-            // keep pushing the source scroll position farther to the right.
+            // Hints before the visible source must not push the scroll position farther right.
             let virtual_width = |scroll| {
-                let skipped = crate::ui::render::editor::byte_offset_at_display_column(
-                    line_text,
-                    scroll,
-                    self.configuration.settings().editor.tab_width,
-                    self.configuration.settings().editor.ambiguous_width,
-                );
+                if hints.is_empty() {
+                    return 0;
+                }
+                let (skipped, _) = visual_rows.scroll_point(line, scroll);
                 let visible_start = line_start.get().saturating_add(skipped);
                 hints
                     .iter()
@@ -1029,26 +976,20 @@ impl App {
                 view.scroll_column
             }
             .min(source_column);
-            let snapped = snap_display_column(
-                line_text,
-                target,
-                self.configuration.settings().editor.tab_width,
-                self.configuration.settings().editor.ambiguous_width,
-            );
+            let (_, snapped) = visual_rows.scroll_point(line, target);
             let cursor_column = source_column.saturating_add(virtual_width(snapped));
             if cursor_column.saturating_sub(snapped) < available {
                 snapped
             } else {
-                snap_display_column_forward(
-                    line_text,
-                    cursor_column
-                        .saturating_add(1)
-                        .saturating_sub(available)
-                        .min(source_column),
-                    self.configuration.settings().editor.tab_width,
-                    self.configuration.settings().editor.ambiguous_width,
-                )
-                .min(source_column)
+                visual_rows
+                    .scroll_column_forward(
+                        line,
+                        cursor_column
+                            .saturating_add(1)
+                            .saturating_sub(available)
+                            .min(source_column),
+                    )
+                    .min(source_column)
             }
         };
         if first == view.scroll_line
@@ -1084,8 +1025,6 @@ impl App {
         id
     }
 }
-
-use unicode_segmentation::UnicodeSegmentation;
 
 #[cfg(test)]
 pub(in crate::app) mod tests;

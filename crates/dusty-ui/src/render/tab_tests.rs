@@ -149,16 +149,25 @@ fn non_wrapped_horizontal_projection_snaps_graphemes_and_preserves_source_tabs()
     state.views[view].cursor = crate::editor::text::ByteOffset("a\t界e\u{301}".len());
     let ui = UiState {
         editor_window_layout: Some(editor_layout(&state)),
-        syntax_spans: vec![crate::render::UiSyntaxSpan {
-            buffer,
-            revision: state.buffers[buffer].text.revision(),
-            range: crate::editor::text::ByteRange::new(
+        syntax_spans: [(buffer, {
+            let range = crate::editor::text::ByteRange::new(
                 crate::editor::text::ByteOffset("a\t界".len()),
                 crate::editor::text::ByteOffset("a\t界e\u{301}".len()),
             )
-            .expect("combining syntax range"),
-            role: crate::config::Highlight::STRING,
-        }],
+            .expect("combining syntax range");
+            crate::render::UiSyntaxColors {
+                request_id: 0,
+                source: state.buffers[buffer].text.source_version(),
+                revision: state.buffers[buffer].text.revision(),
+                spans: [crate::syntax::SyntaxSpan {
+                    start: range.start.get(),
+                    end: range.end.get(),
+                    role: crate::config::Highlight::STRING,
+                }]
+                .into(),
+            }
+        })]
+        .into(),
         lsp_inlay_hints: vec![crate::render::UiInlayHint {
             buffer,
             revision: state.buffers[buffer].text.revision(),

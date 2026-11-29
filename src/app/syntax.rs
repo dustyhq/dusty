@@ -857,48 +857,66 @@ impl App {
 
 impl App {
     pub(in crate::app) fn process_syntax(&mut self) {
-        // Move old fold rows with their text before matching them to a new parse.
-        let mut folds_changed = false;
-        for (fold, source) in self
-            .ui
-            .value
-            .syntax_folds
-            .iter_mut()
-            .zip(&mut self.syntax_fold_positions)
-        {
-            let Some((buffer_id, version, revision, range)) = source else {
-                continue;
-            };
-            let Some(buffer) = self.state.buffers.get(*buffer_id).filter(|buffer| {
-                self.state
-                    .views
-                    .get(fold.view)
-                    .is_some_and(|view| view.buffer == *buffer_id)
-                    && version.same_instance(&buffer.text.source_version())
-            }) else {
-                folds_changed |= fold.collapsed;
-                fold.collapsed = false;
-                continue;
-            };
-            if let Some(mapped) = buffer.text.map_range_since(*revision, *range) {
-                let start = buffer
-                    .text
-                    .byte_to_line(mapped.start)
-                    .unwrap_or(fold.start_line);
-                let end = buffer
-                    .text
-                    .byte_to_line(mapped.end)
-                    .unwrap_or(fold.end_line);
-                folds_changed |= (fold.start_line, fold.end_line) != (start, end);
-                fold.start_line = start;
-                fold.end_line = end;
-                *range = mapped;
-                *version = buffer.text.source_version();
-                *revision = buffer.text.revision();
+        let fold_sources = self
+            .state
+            .views
+            .iter()
+            .map(|(view_id, view)| {
+                (
+                    view_id,
+                    self.state.buffers[view.buffer].text.source_version(),
+                )
+            })
+            .collect::<Vec<_>>();
+        if fold_sources != self.syntax_fold_sources {
+            self.syntax_fold_sources = fold_sources;
+            // Move old fold rows with their text before matching them to a new parse.
+            let mut folds_changed = false;
+            for (fold, source) in self
+                .ui
+                .value
+                .syntax_folds
+                .iter_mut()
+                .zip(&mut self.syntax_fold_positions)
+            {
+                let Some((buffer_id, version, revision, range)) = source else {
+                    continue;
+                };
+                let Some(buffer) = self.state.buffers.get(*buffer_id).filter(|buffer| {
+                    self.state
+                        .views
+                        .get(fold.view)
+                        .is_some_and(|view| view.buffer == *buffer_id)
+                        && version.same_instance(&buffer.text.source_version())
+                }) else {
+                    folds_changed |= fold.collapsed;
+                    fold.collapsed = false;
+                    continue;
+                };
+                let current = buffer.text.source_version();
+                if *version == current {
+                    continue;
+                }
+                if let Some(mapped) = buffer.text.map_range_since(*revision, *range) {
+                    let start = buffer
+                        .text
+                        .byte_to_line(mapped.start)
+                        .unwrap_or(fold.start_line);
+                    let end = buffer
+                        .text
+                        .byte_to_line(mapped.end)
+                        .unwrap_or(fold.end_line);
+                    folds_changed |= (fold.start_line, fold.end_line) != (start, end);
+                    fold.start_line = start;
+                    fold.end_line = end;
+                    *range = mapped;
+                    *version = current;
+                    *revision = buffer.text.revision();
+                }
             }
-        }
-        if folds_changed {
-            self.ui.revision = self.ui.revision.wrapping_add(1);
+            if folds_changed {
+                self.ui.revision = self.ui.revision.wrapping_add(1);
+            }
         }
         let documents = self
             .state
@@ -966,21 +984,79 @@ impl App {
         );
         if source != self.syntax_spans_source {
             self.syntax_spans_source = source;
+            self.publish_syntax_colors();
             self.rebuild_syntax_rows();
         }
         // Until a new parse or token reply arrives, the old colours follow the edit instead of
         // dropping out, so typed text doesn't flash plain and back.
-        let syntax_changed =
-            move_spans_onto_current_text(&mut self.ui.value.syntax_spans, &self.state);
-        let semantic_changed =
-            move_spans_onto_current_text(&mut self.ui.value.lsp_semantic_spans, &self.state);
-        if syntax_changed || semantic_changed {
+        self.rebase_syntax_colors();
+        if move_spans_onto_current_text(&mut self.ui.value.lsp_semantic_spans, &self.state) {
             self.ui.revision = self.ui.revision.wrapping_add(1);
         }
     }
 }
 
 impl App {
+    fn publish_syntax_colors(&mut self) {
+        self.ui
+            .value
+            .syntax_spans
+            .retain(|buffer, _| self.syntax.result(*buffer).is_some());
+        for (&buffer, result) in self.syntax.results() {
+            if self
+                .ui
+                .value
+                .syntax_spans
+                .get(&buffer)
+                .is_some_and(|colors| colors.request_id == result.request_id)
+            {
+                continue;
+            }
+            let Some(source) = self.syntax.source(buffer) else {
+                continue;
+            };
+            self.ui.value.syntax_spans.insert(
+                buffer,
+                crate::ui::UiSyntaxColors {
+                    request_id: result.request_id,
+                    source: source.clone(),
+                    revision: BufferRevision(result.revision),
+                    spans: result.spans.clone(),
+                },
+            );
+        }
+        self.ui.revision = self.ui.revision.wrapping_add(1);
+    }
+
+    fn rebase_syntax_colors(&mut self) {
+        // Keep colours through sustained typing even when a parse has not settled.
+        // Rebase before the text buffer forgets the old edit positions, not on every key.
+        const REBASE_AFTER_REVISIONS: u64 = 32;
+        for (&buffer, colors) in &mut self.ui.value.syntax_spans {
+            let Some(buffer) = self.state.buffers.get(buffer) else {
+                continue;
+            };
+            let text = &buffer.text;
+            if text.revision().0.saturating_sub(colors.revision.0) < REBASE_AFTER_REVISIONS {
+                continue;
+            }
+            colors.spans = colors
+                .spans
+                .iter()
+                .filter_map(|span| {
+                    let old = ByteRange::new(ByteOffset(span.start), ByteOffset(span.end)).ok()?;
+                    let range = text.map_range_since(colors.revision, old)?;
+                    Some(crate::ui::syntax::SyntaxSpan {
+                        start: range.start.get(),
+                        end: range.end.get(),
+                        role: span.role,
+                    })
+                })
+                .collect();
+            colors.revision = text.revision();
+        }
+    }
+
     fn rebuild_syntax_rows(&mut self) {
         let collapsed = self
             .ui
@@ -1042,23 +1118,6 @@ impl App {
             })
             .collect();
         self.ui.set(syntax_folds, |ui| &mut ui.syntax_folds);
-        self.ui.syntax_spans = self
-            .syntax
-            .results()
-            .flat_map(|(buffer, result)| {
-                result.spans.iter().filter_map(|span| {
-                    Some(UiSyntaxSpan {
-                        buffer: *buffer,
-                        revision: BufferRevision(result.revision),
-                        range: ByteRange::new(ByteOffset(span.start), ByteOffset(span.end)).ok()?,
-                        role: span.role,
-                    })
-                })
-            })
-            .collect();
-        self.ui
-            .syntax_spans
-            .sort_unstable_by_key(|span| (span.range.start, span.range.end));
         self.ui.markdown_marks = self
             .syntax
             .results()

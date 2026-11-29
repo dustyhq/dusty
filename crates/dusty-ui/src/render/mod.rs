@@ -564,6 +564,35 @@ pub struct UiSyntaxSpan {
     pub role: crate::config::Highlight,
 }
 
+/// Sorted, disjoint syntax captures from one parse, with their source identity.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UiSyntaxColors {
+    pub request_id: u64,
+    pub source: crate::editor::text::TextVersion,
+    pub revision: crate::editor::text::BufferRevision,
+    pub spans: std::sync::Arc<[crate::syntax::SyntaxSpan]>,
+}
+
+impl UiSyntaxColors {
+    fn next_span(
+        &self,
+        text: &crate::editor::text::TextBuffer,
+        at: ByteOffset,
+    ) -> Option<(ByteRange, crate::config::Highlight)> {
+        let map = |byte| text.map_offset_since(self.revision, ByteOffset(byte));
+        // Edit mapping is monotone, so searching mapped ends skips all earlier captures,
+        // including captures deleted by an edit, without walking the off-screen spans.
+        let index = self
+            .spans
+            .partition_point(|span| map(span.end).is_some_and(|end| end <= at));
+        let span = self.spans.get(index)?;
+        Some((
+            ByteRange::new(map(span.start)?, map(span.end)?).ok()?,
+            span.role,
+        ))
+    }
+}
+
 /// What a markdown buffer draws in place of its markup, for one parse of its text.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UiMarkdownMark {
@@ -1538,7 +1567,7 @@ pub struct UiState {
     pub window_graph_revision: Option<u64>,
     /// Final application-supplied universal compositor projection.
     pub compositor_layout: Option<CompositorLayoutState>,
-    pub syntax_spans: Vec<UiSyntaxSpan>,
+    pub syntax_spans: std::collections::BTreeMap<crate::editor::BufferId, UiSyntaxColors>,
     /// Sorted by start.
     pub markdown_marks: Vec<UiMarkdownMark>,
     pub lsp_semantic_spans: Vec<UiSyntaxSpan>,

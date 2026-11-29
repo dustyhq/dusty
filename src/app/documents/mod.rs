@@ -3001,7 +3001,7 @@ impl App {
                         })
                         .collect::<Vec<_>>();
                     let document = (!servers.is_empty()).then(|| LspDocument {
-                        text: saved_text.to_string(),
+                        text: ropey::Rope::from_str(&saved_text),
                         version: revision.0,
                         path: path.clone(),
                         language_id: language_id.into(),
@@ -3014,7 +3014,7 @@ impl App {
                                 .any(|server| !self.language.synced(server, buffer, &source))
                         })
                         .map(|document| LspDocument {
-                            text: self.state.buffers[buffer].text.to_string(),
+                            text: self.state.buffers[buffer].text.rope_snapshot(),
                             version: self.state.buffers[buffer].text.revision().0,
                             ..document.clone()
                         });

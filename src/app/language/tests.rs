@@ -2224,6 +2224,30 @@ fn obsolete_code_action_reply_does_not_hide_the_other_servers_actions() {
 }
 
 #[test]
+fn typing_sync_shares_the_exact_text_without_flattening_it() {
+    let (_app_dirs, mut app) = app();
+    let path = app.state.workspace_root.join("typing.rs");
+    let (buffer, _) = app
+        .state
+        .open_text(TextBuffer::from_text("old"), Some(path))
+        .unwrap();
+    let transport = fixture_owned_lsp(&mut app, "typing", buffer);
+    app.state.buffers[buffer].text.restore_text("new").unwrap();
+
+    let before = TextBuffer::test_materializations();
+    app.sync_lsp_document();
+    assert_eq!(TextBuffer::test_materializations(), before);
+    let synced = transport
+        .synced_document()
+        .expect("send the unsynced revision");
+    assert!(
+        synced
+            .text
+            .is_instance(&app.state.buffers[buffer].text.rope_snapshot())
+    );
+}
+
+#[test]
 fn formatting_syncs_unsent_edits_before_requesting_the_server() {
     let (_app_dirs, mut app) = app();
     let path = app.state.workspace_root.join("unsynced.rs");
@@ -6249,7 +6273,7 @@ pub(in crate::app) fn fixture_owned_lsp(
         path: state.path.clone().unwrap(),
         language_id: "rust".into(),
         version: state.text.revision().0,
-        text: state.text.to_string(),
+        text: state.text.rope_snapshot(),
     };
     let endpoint =
         app.language

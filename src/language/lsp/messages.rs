@@ -7,18 +7,31 @@ use std::path::PathBuf;
 
 use crate::language::lsp::server::LspCapabilities;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq)]
 pub struct LspDocument {
     pub path: PathBuf,
     pub language_id: String,
     pub version: u64,
-    pub text: String,
+    pub text: ropey::Rope,
+}
+
+impl PartialEq for LspDocument {
+    fn eq(&self, other: &Self) -> bool {
+        self.version == other.version
+            && self.path == other.path
+            && self.language_id == other.language_id
+            && self.same_text(other)
+    }
 }
 
 impl LspDocument {
     #[must_use]
     pub fn uri(&self) -> String {
         file_uri(&self.path)
+    }
+
+    pub(super) fn same_text(&self, other: &Self) -> bool {
+        self.text.is_instance(&other.text) || self.text == other.text
     }
 
     pub(super) fn wire_uri(&self) -> Option<String> {

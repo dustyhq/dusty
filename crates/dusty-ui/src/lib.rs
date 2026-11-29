@@ -139,6 +139,7 @@ pub use render::UiInlayHint;
 pub use render::UiLspProgress;
 pub use render::UiMarkdownMark;
 pub use render::UiState;
+pub use render::UiSyntaxColors;
 pub use render::UiSyntaxSpan;
 pub use render::VisualRowAnchor;
 pub use render::VisualRowModel;

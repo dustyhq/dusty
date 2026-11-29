@@ -20,10 +20,6 @@ use crate::editor::text::ByteOffset;
 
 use crate::editor::text::ByteRange;
 
-use crate::editor::text::DisplayWidthPolicy;
-
-use crate::editor::text::display_column_at;
-
 use crate::geometry::cell_text_width;
 
 use crate::geometry::text_width;
@@ -33,8 +29,6 @@ use crate::render::editor::GUTTER_PADDING;
 use crate::render::editor::LINE_NUMBER_SEPARATOR;
 
 use crate::render::UiState;
-
-use crate::render::editor::display_column;
 
 #[derive(Clone)]
 pub(super) struct InlayText {
@@ -135,7 +129,8 @@ pub struct VisualRowModel<'a> {
     tab_width: usize,
     ambiguous_width: AmbiguousWidth,
     inlay_widths: BTreeMap<ByteOffset, usize>,
-    rows: RefCell<BTreeMap<usize, Vec<VisualRowSlice>>>,
+    rows: RefCell<BTreeMap<usize, LineRows>>,
+    columns: RefCell<BTreeMap<usize, Vec<(usize, usize)>>>,
     ghost_width: Option<(ByteOffset, usize)>,
     diagnostic_rows: Option<(usize, Vec<(String, crate::Style)>)>,
     /// Rendered markdown, so rows break and cells are counted where it is drawn.
@@ -148,6 +143,13 @@ pub struct VisualRowSlice {
     pub byte_end: usize,
     pub source_column_start: usize,
     pub used_cells: usize,
+}
+
+#[derive(Default)]
+struct LineRows {
+    slices: Vec<VisualRowSlice>,
+    complete: bool,
+    next_source_column: usize,
 }
 
 struct VisualRowConstruction<'text, 'input> {
@@ -360,6 +362,7 @@ impl<'a> VisualRowModel<'a> {
             ambiguous_width: config.editor.ambiguous_width,
             inlay_widths,
             rows: RefCell::default(),
+            columns: RefCell::default(),
             ghost_width: None,
             diagnostic_rows: None,
             markdown: None,
@@ -444,10 +447,10 @@ impl<'a> VisualRowModel<'a> {
             }
             previous = Some(anchor);
             let line_start = self.text.line_to_byte(anchor.line).unwrap_or(ByteOffset(0));
-            let line = self.text.line(anchor.line).unwrap_or_default();
-            for relative in self.visible_bytes(anchor, scroll_column, self.content_width) {
+            for (relative, length) in
+                self.visible_graphemes(anchor, scroll_column, self.content_width)
+            {
                 let at = ByteOffset(line_start.get() + relative);
-                let length = line[relative..].graphemes(true).next().map_or(0, str::len);
                 let end = ByteOffset(at.get() + length);
                 if let Some(last) = ranges.last_mut()
                     && last.end == at
@@ -477,67 +480,153 @@ impl<'a> VisualRowModel<'a> {
         }
     }
 
-    /// Return exact grapheme-atomic slices for one logical line. A grapheme is
-    /// never split across rows. If it is wider than a tiny content body, it
-    /// alone consumes one row and its visible width is clipped to that body.
+    /// Source byte and column at or immediately before a horizontal cell.
     #[must_use]
-    pub fn line_rows(&self, line: usize) -> Vec<VisualRowSlice> {
-        self.rows
-            .borrow_mut()
-            .entry(line)
-            .or_insert_with(|| self.compute_line_rows(line))
-            .clone()
+    pub fn scroll_point(&self, line: usize, column: usize) -> (usize, usize) {
+        self.source_point(line, column, true).0
     }
 
-    fn compute_line_rows(&self, line: usize) -> Vec<VisualRowSlice> {
-        let text = self.text.line(line).unwrap_or_default();
-        let content = text.strip_suffix('\n').unwrap_or(&text);
+    /// Source column at or immediately after a horizontal cell.
+    #[must_use]
+    pub fn scroll_column_forward(&self, line: usize, column: usize) -> usize {
+        let ((_, left), width) = self.source_point(line, column, true);
+        if left < column { left + width } else { left }
+    }
+
+    pub(super) fn source_column(&self, line: usize, byte: usize) -> usize {
+        let ((_, column), partial) = self.source_point(line, byte, false);
+        column + partial
+    }
+
+    pub(super) fn block_columns(&self, line: usize, byte: usize) -> usize {
+        self.source_point(line, byte, false).0.1
+    }
+
+    pub(super) fn block_range(&self, line: usize, a: usize, b: usize) -> Option<(usize, usize)> {
+        let (start, _) = self.scroll_point(line, a.min(b));
+        let ((end, _), width) = self.source_point(line, a.max(b).saturating_add(1), true);
+        let end = if width == 0 {
+            end
+        } else {
+            end + self.text.line_graphemes(line, end).next()?.1.len()
+        };
+        (start < end).then_some((start, end))
+    }
+
+    fn source_point(&self, line: usize, target: usize, by_column: bool) -> ((usize, usize), usize) {
+        if target == 0 {
+            return ((0, 0), 0);
+        }
+        let mut cache = self.columns.borrow_mut();
+        let points = cache.entry(line).or_insert_with(|| vec![(0, 0)]);
+        let coordinate = |(byte, column)| if by_column { column } else { byte };
+        let index = points.partition_point(|&point| coordinate(point) <= target) - 1;
+        let (mut byte, mut column) = points[index];
+        if coordinate((byte, column)) == target {
+            return ((byte, column), 0);
+        }
+        for (at, grapheme) in self.text.line_graphemes(line, byte) {
+            if coordinate((byte, column)) == target {
+                break;
+            }
+            let width = self.grapheme_width(&grapheme, column);
+            let next = (at + grapheme.len(), column + width);
+            if coordinate(next) > target {
+                let partial = if by_column {
+                    width
+                } else {
+                    grapheme
+                        .get(..target - at)
+                        .filter(|prefix| !prefix.is_empty())
+                        .map_or(0, |prefix| self.grapheme_width(prefix, column))
+                };
+                return ((byte, column), partial);
+            }
+            (byte, column) = next;
+            if byte >= points.last().expect("initial width checkpoint").0 + 256 {
+                points.push(next);
+            }
+        }
+        ((byte, column), 0)
+    }
+
+    /// Return all visual rows of a logical line. Painting uses the bounded variant instead.
+    #[must_use]
+    pub fn line_rows(&self, line: usize) -> Vec<VisualRowSlice> {
+        self.extend_rows(line, |_| false);
+        let mut rows = self.rows.borrow()[&line].slices.clone();
+        if !self.wrap && !self.is_table_line(line) {
+            let row = &mut rows[0];
+            row.used_cells = self.source_column(line, row.byte_end);
+        }
+        rows
+    }
+
+    pub(super) fn paint_rows(
+        &self,
+        line: usize,
+        first: usize,
+        height: usize,
+    ) -> Vec<VisualRowSlice> {
+        let end = first.saturating_add(height);
+        self.extend_rows(line, |rows| rows.len() >= end);
+        let rows = self.rows.borrow();
+        let slices = &rows[&line].slices;
+        slices[first..end.min(slices.len())].to_vec()
+    }
+
+    fn extend_rows(&self, line: usize, enough: impl Fn(&[VisualRowSlice]) -> bool) {
+        let mut cache = self.rows.borrow_mut();
+        let layout = cache.entry(line).or_default();
+        if layout.complete || enough(&layout.slices) {
+            return;
+        }
+        let content_len = self.text.line_content(line).len_bytes();
         let markdown = self.markdown_line(line);
-        // A table row is drawn as a block, each of its rows showing part of every cell, whether
-        // or not lines wrap.
+        // Tables already have their own row layout and never scroll sideways.
         if let Some(table) = markdown
             .as_ref()
             .and_then(|markdown| markdown.table.as_ref())
         {
-            return table
-                .frames
-                .iter()
-                .map(|frame| VisualRowSlice {
+            layout
+                .slices
+                .extend(table.frames.iter().map(|frame| VisualRowSlice {
                     byte_start: 0,
-                    byte_end: content.len(),
+                    byte_end: content_len,
                     source_column_start: 0,
                     used_cells: text_width(frame, self.ambiguous_width).min(self.content_width),
-                })
-                .collect();
+                }));
+            layout.complete = true;
+            return;
         }
         if !self.wrap || self.folds.end(line) != line {
-            return vec![VisualRowSlice {
+            layout.slices.push(VisualRowSlice {
                 byte_start: 0,
-                byte_end: content.len(),
+                byte_end: content_len,
                 source_column_start: 0,
-                used_cells: display_column(content, self.tab_width, self.ambiguous_width),
-            }];
+                // Only wrapped rows consume these measurements during drawing.
+                used_cells: 0,
+            });
+            layout.complete = true;
+            return;
         }
         let line_start = self.text.line_to_byte(line).unwrap_or(ByteOffset(0));
-        if content.is_empty() {
-            return vec![VisualRowSlice {
+        if content_len == 0 {
+            layout.slices.push(VisualRowSlice {
                 byte_start: 0,
                 byte_end: 0,
                 source_column_start: 0,
-                used_cells: self
-                    .inlay_widths
-                    .get(&line_start)
-                    .copied()
-                    .unwrap_or(0)
-                    .min(self.content_width),
-            }];
+                used_cells: self.inlay_width(line_start).min(self.content_width),
+            });
+            layout.complete = true;
+            return;
         }
-        let mut rows = Vec::new();
-        let mut row_start = 0usize;
-        let mut row_source_column = 0usize;
+        let mut row_start = layout.slices.last().map_or(0, |row| row.byte_end);
+        let mut row_source_column = layout.next_source_column;
         let mut row_used = 0usize;
-        let mut source_column = 0usize;
-        for (relative, grapheme) in content.grapheme_indices(true) {
+        let mut source_column = row_source_column;
+        for (relative, grapheme) in self.text.line_graphemes(line, row_start) {
+            let grapheme = grapheme.as_ref();
             let virtual_width = self
                 .inlay_widths
                 .get(&ByteOffset(line_start.get().saturating_add(relative)))
@@ -559,12 +648,16 @@ impl<'a> VisualRowModel<'a> {
                     .saturating_add(visible_width)
                     > self.content_width
             {
-                rows.push(VisualRowSlice {
+                layout.slices.push(VisualRowSlice {
                     byte_start: row_start,
                     byte_end: relative,
                     source_column_start: row_source_column,
                     used_cells: row_used,
                 });
+                layout.next_source_column = source_column;
+                if enough(&layout.slices) {
+                    return;
+                }
                 row_start = relative;
                 row_source_column = source_column;
                 row_used = 0;
@@ -576,12 +669,7 @@ impl<'a> VisualRowModel<'a> {
             source_column = source_column.saturating_add(source_width);
         }
         row_used = row_used
-            .saturating_add(
-                self.inlay_widths
-                    .get(&ByteOffset(line_start.get().saturating_add(content.len())))
-                    .copied()
-                    .unwrap_or(0),
-            )
+            .saturating_add(self.inlay_width(ByteOffset(line_start.get() + content_len)))
             .saturating_add(
                 markdown
                     .as_ref()
@@ -589,27 +677,19 @@ impl<'a> VisualRowModel<'a> {
                     .map_or(0, |(after, _)| text_width(after, self.ambiguous_width)),
             )
             .min(self.content_width);
-        rows.push(VisualRowSlice {
+        layout.slices.push(VisualRowSlice {
             byte_start: row_start,
-            byte_end: content.len(),
+            byte_end: content_len,
             source_column_start: row_source_column,
             used_cells: row_used,
         });
-        rows
+        layout.complete = true;
     }
 
     #[must_use]
     pub fn row_slice(&self, anchor: VisualRowAnchor) -> VisualRowSlice {
         let anchor = self.normalize(anchor);
-        self.line_rows(anchor.line)
-            .get(anchor.wrap_row)
-            .copied()
-            .unwrap_or(VisualRowSlice {
-                byte_start: 0,
-                byte_end: 0,
-                source_column_start: 0,
-                used_cells: 0,
-            })
+        self.rows.borrow()[&anchor.line].slices[anchor.wrap_row]
     }
 
     pub(super) fn row_cell_for_relative_byte(
@@ -618,15 +698,17 @@ impl<'a> VisualRowModel<'a> {
         row: VisualRowSlice,
         byte: usize,
     ) -> usize {
-        let text = self.text.line(line).unwrap_or_default();
-        let content = text.strip_suffix('\n').unwrap_or(&text);
-        let end = row.byte_end.min(content.len());
+        let content_len = self.text.line_content(line).len_bytes();
+        let end = row.byte_end.min(content_len);
         let line_start = self.text.line_to_byte(line).unwrap_or(ByteOffset(0));
         let markdown = self.markdown_line(line);
         let mut source_column = row.source_column_start;
         let mut cell = 0usize;
-        for (relative, grapheme) in content[row.byte_start..end].grapheme_indices(true) {
-            let relative = row.byte_start.saturating_add(relative);
+        for (relative, grapheme) in self.text.line_graphemes(line, row.byte_start) {
+            if relative >= end {
+                break;
+            }
+            let grapheme = grapheme.as_ref();
             if byte < relative {
                 return cell.min(self.content_width.saturating_sub(1));
             }
@@ -655,10 +737,10 @@ impl<'a> VisualRowModel<'a> {
             cell = cell.saturating_add(visible_width);
             source_column = source_column.saturating_add(source_width);
         }
-        if end == content.len() && byte >= end {
+        if end == content_len && byte >= end {
             cell = cell.saturating_add(
                 self.inlay_widths
-                    .get(&ByteOffset(line_start.get().saturating_add(content.len())))
+                    .get(&ByteOffset(line_start.get().saturating_add(content_len)))
                     .copied()
                     .unwrap_or(0)
                     .min(self.content_width),
@@ -690,22 +772,22 @@ impl<'a> VisualRowModel<'a> {
     ) -> usize {
         let anchor = self.normalize(anchor);
         let mut row = self.row_slice(anchor);
-        let text = self.text.line(anchor.line).unwrap_or_default();
-        let content = text.strip_suffix('\n').unwrap_or(&text);
-        let end = row.byte_end.min(content.len());
+        let content_len = self.text.line_content(anchor.line).len_bytes();
+        let end = row.byte_end.min(content_len);
         let line_start = self.text.line_to_byte(anchor.line).unwrap_or(ByteOffset(0));
         let markdown = self.markdown_line(anchor.line);
         if let Some(markdown) = &markdown
             && let Some(table) = &markdown.table
         {
-            return content
-                .grapheme_indices(true)
+            return self
+                .text
+                .line_graphemes(anchor.line, 0)
                 .filter_map(|(relative, grapheme)| {
                     let at = ByteOffset(line_start.get() + relative);
                     let (wrap_row, column) = table.place(at)?;
                     let width = markdown.drawn_width(
                         at,
-                        cell_text_width(grapheme, self.ambiguous_width),
+                        cell_text_width(&grapheme, self.ambiguous_width),
                         self.ambiguous_width,
                     );
                     if width == 0 {
@@ -720,23 +802,17 @@ impl<'a> VisualRowModel<'a> {
                 .map_or(row.byte_start, |(_, relative)| relative);
         }
         if !self.wrap {
-            row.byte_start = crate::render::editor::byte_offset_at_display_column(
-                content,
-                scroll_column,
-                self.tab_width,
-                self.ambiguous_width,
-            );
-            row.source_column_start = display_column(
-                &content[..row.byte_start],
-                self.tab_width,
-                self.ambiguous_width,
-            );
+            (row.byte_start, row.source_column_start) =
+                self.scroll_point(anchor.line, scroll_column);
         }
         let mut source_column = row.source_column_start;
         let mut used = 0usize;
         let mut last_grapheme = row.byte_start;
-        for (relative, grapheme) in content[row.byte_start..end].grapheme_indices(true) {
-            let relative = row.byte_start.saturating_add(relative);
+        for (relative, grapheme) in self.text.line_graphemes(anchor.line, row.byte_start) {
+            if relative >= end {
+                break;
+            }
+            let grapheme = grapheme.as_ref();
             last_grapheme = relative;
             let virtual_width = self
                 .inlay_width(ByteOffset(line_start.get() + relative))
@@ -760,7 +836,7 @@ impl<'a> VisualRowModel<'a> {
             used = used.saturating_add(visible_width);
             source_column = source_column.saturating_add(source_width);
         }
-        if row.byte_end < content.len() {
+        if row.byte_end < content_len {
             last_grapheme
         } else {
             row.byte_end
@@ -776,30 +852,35 @@ impl<'a> VisualRowModel<'a> {
         scroll_column: usize,
         width: usize,
     ) -> Vec<usize> {
+        self.visible_graphemes(anchor, scroll_column, width)
+            .into_iter()
+            .map(|(byte, _)| byte)
+            .collect()
+    }
+
+    fn visible_graphemes(
+        &self,
+        anchor: VisualRowAnchor,
+        scroll_column: usize,
+        width: usize,
+    ) -> Vec<(usize, usize)> {
         let anchor = self.normalize(anchor);
         let row = self.row_slice(anchor);
-        let text = self.text.line(anchor.line).unwrap_or_default();
-        let content = text.strip_suffix('\n').unwrap_or(&text);
-        let end = row.byte_end.min(content.len());
         let line_start = self.text.line_to_byte(anchor.line).unwrap_or(ByteOffset(0));
         let markdown = self.markdown_line(anchor.line);
         let table = markdown.as_ref().and_then(|line| line.table.as_ref());
-        let first = if self.wrap || table.is_some() {
-            row.byte_start
+        let (first, mut source_column) = if self.wrap || table.is_some() {
+            (row.byte_start, row.source_column_start)
         } else {
-            crate::render::editor::byte_offset_at_display_column(
-                content,
-                scroll_column,
-                self.tab_width,
-                self.ambiguous_width,
-            )
+            self.scroll_point(anchor.line, scroll_column)
         };
-        let mut source_column =
-            display_column(&content[..first], self.tab_width, self.ambiguous_width);
         let mut used = 0usize;
         let mut bytes = Vec::new();
-        for (relative, grapheme) in content[first..end].grapheme_indices(true) {
-            let relative = first + relative;
+        for (relative, grapheme) in self.text.line_graphemes(anchor.line, first) {
+            if relative >= row.byte_end {
+                break;
+            }
+            let grapheme = grapheme.as_ref();
             let at = ByteOffset(line_start.get() + relative);
             if let Some(table) = table {
                 let Some((painted_row, column)) = table.place(at) else {
@@ -831,7 +912,7 @@ impl<'a> VisualRowModel<'a> {
                 }
                 break;
             }
-            bytes.push(relative);
+            bytes.push((relative, grapheme.len()));
             used = used.saturating_add(source_width.min(self.content_width));
             source_column = source_column.saturating_add(source_width);
         }
@@ -842,11 +923,12 @@ impl<'a> VisualRowModel<'a> {
     pub fn normalize(&self, anchor: VisualRowAnchor) -> VisualRowAnchor {
         let maximum = self.text.len_lines().saturating_sub(1);
         let line = self.folds.header(anchor.line.min(maximum));
+        self.extend_rows(line, |rows| rows.len() > anchor.wrap_row);
         VisualRowAnchor {
             line,
             wrap_row: anchor
                 .wrap_row
-                .min(self.rows_for_line(line).saturating_sub(1)),
+                .min(self.rows.borrow()[&line].slices.len() - 1),
         }
     }
 
@@ -855,11 +937,8 @@ impl<'a> VisualRowModel<'a> {
         if !self.wrap && self.markdown.is_none() {
             return 1;
         }
-        self.rows
-            .borrow_mut()
-            .entry(line)
-            .or_insert_with(|| self.compute_line_rows(line))
-            .len()
+        self.extend_rows(line, |_| false);
+        self.rows.borrow()[&line].slices.len()
     }
 
     pub(super) fn next_line(&self, line: usize) -> usize {
@@ -874,7 +953,8 @@ impl<'a> VisualRowModel<'a> {
     #[must_use]
     pub fn next(&self, anchor: VisualRowAnchor) -> VisualRowAnchor {
         let anchor = self.normalize(anchor);
-        if anchor.wrap_row + 1 < self.rows_for_line(anchor.line) {
+        self.extend_rows(anchor.line, |rows| rows.len() > anchor.wrap_row + 1);
+        if anchor.wrap_row + 1 < self.rows.borrow()[&anchor.line].slices.len() {
             return VisualRowAnchor {
                 line: anchor.line,
                 wrap_row: anchor.wrap_row + 1,
@@ -993,28 +1073,22 @@ impl<'a> VisualRowModel<'a> {
                 0,
             );
         }
-        if !self.wrap {
-            let line_start = self.text.line_to_byte(line).unwrap_or(ByteOffset(0));
-            let prefix = self
-                .text
-                .slice(ByteRange::new(line_start, cursor).expect("cursor line range"))
-                .unwrap_or_default();
-            return (
-                VisualRowAnchor { line, wrap_row: 0 },
-                display_column(&prefix, self.tab_width, self.ambiguous_width),
-            );
-        }
         let line_start = self.text.line_to_byte(line).unwrap_or(ByteOffset(0));
         let relative = cursor.get().saturating_sub(line_start.get());
-        let rows = self.line_rows(line);
+        if !self.wrap {
+            return (
+                VisualRowAnchor { line, wrap_row: 0 },
+                self.source_column(line, relative),
+            );
+        }
+        self.extend_rows(line, |rows| {
+            rows.last().is_some_and(|row| row.byte_end > relative)
+        });
+        let cache = self.rows.borrow();
+        let rows = &cache[&line].slices;
         let row_index = rows
-            .iter()
-            .enumerate()
-            .find_map(|(index, row)| {
-                (relative < row.byte_end || (relative == row.byte_end && index + 1 == rows.len()))
-                    .then_some(index)
-            })
-            .unwrap_or_else(|| rows.len().saturating_sub(1));
+            .partition_point(|row| row.byte_end <= relative)
+            .min(rows.len() - 1);
         let anchor = VisualRowAnchor {
             line,
             wrap_row: row_index,
@@ -1032,7 +1106,15 @@ impl<'a> VisualRowModel<'a> {
 
     #[must_use]
     pub fn cursor_anchor(&self, cursor: ByteOffset) -> VisualRowAnchor {
-        self.cursor_projection(cursor).0
+        if self.wrap {
+            self.cursor_projection(cursor).0
+        } else {
+            let line = self.text.byte_to_line(cursor).unwrap_or(0);
+            VisualRowAnchor {
+                line: self.folds.header(line),
+                wrap_row: 0,
+            }
+        }
     }
 
     #[must_use]
@@ -1076,12 +1158,19 @@ pub(super) fn one_cell_symbol<'a>(
     }
 }
 
-pub(super) fn leading_indentation_width(text: &str, tab_width: usize) -> usize {
+pub(super) fn leading_indentation_width(
+    chars: impl Iterator<Item = char>,
+    tab_width: usize,
+    limit: usize,
+) -> usize {
     let mut column = 0usize;
-    for byte in text.bytes() {
-        match byte {
-            b' ' => column = column.saturating_add(1),
-            b'\t' => {
+    for ch in chars {
+        if column >= limit {
+            break;
+        }
+        match ch {
+            ' ' => column = column.saturating_add(1),
+            '\t' => {
                 column = column.saturating_add(tab_width - (column % tab_width));
             }
             _ => break,
@@ -1118,11 +1207,13 @@ pub(super) fn line_indentation(
     line: usize,
     tab_width: usize,
 ) -> Option<(usize, bool)> {
-    let source = text.line(line).ok()?;
-    let content = source.trim_end_matches(['\r', '\n']);
+    if line >= text.len_lines() {
+        return None;
+    }
+    let content = text.line_content(line);
     Some((
-        leading_indentation_width(content, tab_width),
-        content.trim().is_empty(),
+        leading_indentation_width(content.chars(), tab_width, usize::MAX),
+        content.chars().all(char::is_whitespace),
     ))
 }
 
@@ -1132,25 +1223,24 @@ pub(super) fn active_indent_guide(
     current_line: usize,
     tab_width: usize,
     indent_width: usize,
-    ambiguous_wide: bool,
 ) -> Option<ActiveIndentGuide> {
-    let source = text.line(current_line).ok()?;
-    let content = source.trim_end_matches(['\r', '\n']);
-    let indentation = leading_indentation_width(content, tab_width);
-    let trimmed = content.trim_start();
-    let closes_scope = trimmed.starts_with(['}', ')', ']']);
-    let opens_scope = trimmed.ends_with('{') || trimmed.ends_with(':');
+    let content = text.line_content(current_line);
+    let indentation = leading_indentation_width(content.chars(), tab_width, usize::MAX);
+    let closes_scope = content
+        .chars()
+        .find(|c| !c.is_whitespace())
+        .is_some_and(|c| matches!(c, '}' | ')' | ']'));
+    let opens_scope = content
+        .chars_at(content.len_chars())
+        .reversed()
+        .find(|c| !c.is_whitespace())
+        .is_some_and(|c| matches!(c, '{' | ':'));
     let line_start = text.line_to_byte(current_line).ok()?;
-    let cursor_column = display_column_at(
-        content,
-        cursor
-            .get()
-            .saturating_sub(line_start.get())
-            .min(content.len()),
-        DisplayWidthPolicy {
-            tab_width,
-            ambiguous_wide,
-        },
+    let relative = (cursor.get() - line_start.get()).min(content.len_bytes());
+    let cursor_column = leading_indentation_width(
+        content.byte_slice(..relative).chars(),
+        tab_width,
+        indentation,
     );
     let cursor_on_scope_delimiter = (opens_scope || closes_scope) && cursor_column >= indentation;
     let column = if cursor_on_scope_delimiter {
@@ -1364,6 +1454,26 @@ mod tests {
     }
 
     #[test]
+    fn horizontal_viewport_keeps_a_cross_chunk_grapheme_atomic() {
+        let cluster = format!("e{}", "\u{301}".repeat(1024));
+        let source = format!("{}{cluster}\t界{}", "a".repeat(4095), "z".repeat(100_000));
+        let text = crate::editor::text::TextBuffer::from_text(&source);
+        let model = VisualRowModel::new(
+            &text,
+            crate::editor::ViewId::default(),
+            &UiState::default(),
+            &Config::default(),
+            80,
+            false,
+        );
+        let start = VisualRowAnchor::default();
+        assert_eq!(model.visible_bytes(start, 4095, 1), vec![4095]);
+        assert_eq!(model.byte_at_scrolled_cell(start, 0, 4095), 4095);
+        assert_eq!(model.scroll_point(0, 4096), (4095 + cluster.len(), 4096));
+        assert!(model.columns.borrow()[&0].last().unwrap().0 < 10_000);
+    }
+
+    #[test]
     fn visible_source_excludes_inlays_and_clipped_wide_graphemes() {
         let text = crate::editor::text::TextBuffer::from_text("a界bcd");
         let mut config = Config::default();
@@ -1513,9 +1623,11 @@ mod tests {
         let last = model.forward(VisualRowAnchor::default(), 1000);
         assert_eq!(last.wrap_row, 1000);
         assert_eq!(model.rows.borrow().len(), 1);
-        let pointer = model.rows.borrow()[&0].as_ptr();
+        let first = model.rows.borrow()[&0].slices[0];
+        assert_eq!(model.rows.borrow()[&0].slices.len(), 1001);
         assert_eq!(model.forward(last, 1000).wrap_row, 2000);
-        assert_eq!(model.rows.borrow()[&0].as_ptr(), pointer);
+        assert_eq!(model.rows.borrow()[&0].slices[0], first);
+        assert_eq!(model.rows.borrow()[&0].slices.len(), 2001);
         let unwrapped = VisualRowModel::new(
             &text,
             crate::editor::ViewId::default(),

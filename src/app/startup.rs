@@ -543,6 +543,7 @@ impl App {
             switch_approved_terminals: Vec::new(),
             dashboard: crate::app::dashboard::Dashboard::default(),
             syntax_spans_source: (Vec::new(), Vec::new()),
+            syntax_fold_sources: Vec::new(),
             syntax_fold_positions: Vec::new(),
             media: Default::default(),
             format_on_save: std::collections::HashMap::new(),

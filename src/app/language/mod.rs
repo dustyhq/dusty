@@ -472,7 +472,7 @@ impl LspSession {
                 continue;
             }
             document.version = buffer.text.revision().0;
-            document.text = buffer.text.to_string();
+            document.text = buffer.text.rope_snapshot();
             self.sync_owned(server, document, (id, version))
                 .map_err(|error| error.to_string())?;
         }
@@ -618,7 +618,7 @@ impl LspSession {
                         .filter(|b| b.path.as_ref() == Some(&replay.path))
                 {
                     replay.version = current.text.revision().0;
-                    replay.text = current.text.to_string();
+                    replay.text = current.text.rope_snapshot();
                     let version = current.text.source_version();
                     if self
                         .service
@@ -694,7 +694,7 @@ impl LspSession {
                 if self.synced.get(&(key.clone(), *id)) == Some(&version) {
                     continue;
                 }
-                document.text = buffer.text.to_string();
+                document.text = buffer.text.rope_snapshot();
                 document.version = buffer.text.revision().0;
                 if self
                     .service
@@ -1101,7 +1101,7 @@ impl App {
             path: buffer.path.clone().unwrap_or_default(),
             language_id: String::new(),
             version: buffer.text.revision().0,
-            text: buffer.text.to_string(),
+            text: buffer.text.rope_snapshot(),
         };
         // The item belongs to the server that offered it: resolve there and read its positions in that server's encoding.
         let server = self
@@ -1138,7 +1138,7 @@ impl App {
             .state
             .active_view()
             .map_or(ByteOffset(0), |view| self.state.views[view].cursor);
-        let buffer = TextBuffer::from_text(&document.text);
+        let buffer = TextBuffer::from_normalized_rope(document.text.clone());
         let codec = PositionCodec::new(&buffer);
         let (line, character) = codec.byte_to_lsp(offset, encoding).unwrap_or((0, 0));
         let here = crate::language::lsp::LspPosition { line, character };
@@ -1278,7 +1278,7 @@ impl App {
                 }
             }
         }
-        let insertion_start = TextBuffer::from_text(&document.text);
+        let insertion_start = TextBuffer::from_normalized_rope(document.text.clone());
         let mut insertion_start = PositionCodec::new(&insertion_start)
             .lsp_to_byte(edit.range.start.line, edit.range.start.character, encoding)
             .ok();
@@ -2366,10 +2366,13 @@ impl App {
 impl App {
     /// Asks every attached server with a colour provider for the active document's colours.
     pub(in crate::app) fn request_lsp_colors(&mut self) {
-        let Some((buffer, document)) = self.active_lsp_document() else {
+        let Some((buffer, mut document)) = self.active_lsp_document_without_text() else {
             return;
         };
-        if !self.ui.large_file_buffers.contains(&buffer) {
+        if !self.ui.large_file_buffers.contains(&buffer)
+            && self.language.has_color_provider(buffer, &document)
+        {
+            document.text = self.state.buffers[buffer].text.rope_snapshot();
             self.language.request_colors(buffer, &document);
         }
     }
@@ -2584,7 +2587,7 @@ impl App {
                 .map_or(PositionEncoding::Utf16, |capabilities| {
                     capabilities.position_encoding
                 });
-            let buffer = TextBuffer::from_text(&document.text);
+            let buffer = TextBuffer::from_normalized_rope(document.text.clone());
             let codec = PositionCodec::new(&buffer);
             let (start, end) = selection.map_or((offset, offset), |selection| {
                 if selection.anchor <= selection.head {
@@ -3601,8 +3604,8 @@ impl App {
             self.language.reset_autostart();
             return;
         };
-        // The text is copied only for a server that needs it, not on every pass.
-        let Some((_, mut document)) = self.active_lsp_document_without_text() else {
+        // Capture the source only when a server still needs this revision.
+        let Some((_, document)) = self.active_lsp_document_without_text() else {
             let stale = self
                 .language
                 .sessions()
@@ -3682,13 +3685,15 @@ impl App {
                     && owner.uri == document.uri()
             });
         self.refresh_lsp_projection_owner();
+        let mut snapshot = None;
         for server in &sessions {
             if self.language.synced(server, buffer, &revision) {
                 continue;
             }
-            if document.text.is_empty() {
-                document.text = self.state.buffers[buffer].text.to_string();
-            }
+            let document = snapshot.get_or_insert_with(|| LspDocument {
+                text: self.state.buffers[buffer].text.rope_snapshot(),
+                ..document.clone()
+            });
             if self
                 .language
                 .sync_owned(server, document.clone(), (buffer, revision.clone()))
@@ -3778,19 +3783,15 @@ impl App {
     fn lsp_word_start(&self) -> Option<ByteOffset> {
         let view = &self.state.views[self.state.active_view()?];
         let text = &self.state.buffers.get(view.buffer)?.text;
-        let line_start = text
-            .line_to_byte(text.byte_to_line(view.cursor).ok()?)
-            .ok()?;
-        let before = text
-            .slice(ByteRange::new(line_start, view.cursor).ok()?)
-            .ok()?;
-        let word = before
-            .char_indices()
-            .rev()
-            .take_while(|(_, character)| completion_word_char(*character))
-            .last()
-            .map_or(before.len(), |(index, _)| index);
-        Some(ByteOffset(line_start.get() + word))
+        let cursor = text.byte_to_char(view.cursor).ok()?;
+        let bytes = text
+            .rope_snapshot()
+            .chars_at(cursor)
+            .reversed()
+            .take_while(|character| completion_word_char(*character))
+            .map(char::len_utf8)
+            .sum::<usize>();
+        Some(ByteOffset(view.cursor.get() - bytes))
     }
 }
 
@@ -3940,17 +3941,12 @@ impl App {
         {
             return 0;
         }
-        let Ok(line) = text.byte_to_line(start) else {
+        let Ok(range) = ByteRange::new(start, view.cursor) else {
             return 0;
         };
-        let (Ok(line_start), Ok(content)) = (text.line_to_byte(line), text.line(line)) else {
-            return 0;
-        };
-        let from = start.get().saturating_sub(line_start.get());
-        let to = view.cursor.get().saturating_sub(line_start.get());
-        content.get(from..to).map_or(0, |typed| {
+        text.slice(range).map_or(0, |typed| {
             u16::try_from(configured_text_width(
-                typed,
+                &typed,
                 self.configuration.settings().editor.tab_width,
                 self.configuration.settings().editor.ambiguous_width,
             ))
@@ -4010,7 +4006,7 @@ impl App {
         &self,
     ) -> Option<(crate::editor::BufferId, LspDocument)> {
         let (buffer_id, mut document) = self.active_lsp_document_without_text()?;
-        document.text = self.state.buffers[buffer_id].text.to_string();
+        document.text = self.state.buffers[buffer_id].text.rope_snapshot();
         Some((buffer_id, document))
     }
 }
@@ -4030,7 +4026,7 @@ impl App {
                 path,
                 language_id,
                 version: buffer.text.revision().0,
-                text: String::new(),
+                text: ropey::Rope::default(),
             },
         ))
     }

@@ -459,7 +459,7 @@ impl LspSession {
     ) -> Result<LspFeature, LspError> {
         let mut feature = feature.clone();
         if let LspFeature::CodeAction { range, diagnostics } = &mut feature {
-            let text = crate::editor::text::TextBuffer::from_text(&document.text);
+            let text = crate::editor::text::TextBuffer::from_normalized_rope(document.text.clone());
             let codec = PositionCodec::new(&text);
             let convert =
                 |position: &mut crate::language::lsp::LspPosition| -> Result<(), LspError> {
@@ -500,6 +500,17 @@ impl LspSession {
                     && state.capabilities.as_ref().is_some_and(&offers)
             })
             .map(|(key, _)| key.clone())
+    }
+    pub(in crate::app) fn has_color_provider(
+        &self,
+        buffer: BufferId,
+        document: &LspDocument,
+    ) -> bool {
+        self.attached_servers(buffer, &document.language_id, |c| {
+            LspFeature::DocumentColors.capability_for_document(c, document)
+        })
+        .next()
+        .is_some()
     }
     /// Asks every attached server with a colour provider for the document's colours.
     pub(in crate::app) fn request_colors(
@@ -641,7 +652,7 @@ impl LspSession {
         if owner.uri != document.uri() {
             return;
         }
-        let text = crate::editor::text::TextBuffer::from_text(&document.text);
+        let text = crate::editor::text::TextBuffer::from_normalized_rope(document.text.clone());
         let Ok((line, character)) = PositionCodec::new(&text)
             .byte_to_lsp(ByteOffset(text.len_bytes()), capabilities.position_encoding)
         else {
