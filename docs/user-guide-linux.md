@@ -740,6 +740,7 @@ Current Linux path resolution is:
 - Keymaps and dashboard: `keymaps.toml` and `dashboard.toml` beside the resolved `config.toml`.
 - Installed themes: `themes/*.toml` beside the resolved `config.toml`.
 - State directory: `$DUSTY_STATE_HOME` when set, otherwise `$XDG_STATE_HOME/dusty`, otherwise `$HOME/.local/state/dusty`.
+- Open files and splits are saved for each project folder in `session.json` in the state directory. Starting Dusty in a folder brings back that folder's files and never another folder's. Up to 33 folders are kept.
 
 Dusty accepts those environment paths as supplied, including relative overrides. If no applicable environment/home variable exists, it falls back to `./dusty`. Prefer absolute override directories so configuration and state do not depend on the current directory.
 

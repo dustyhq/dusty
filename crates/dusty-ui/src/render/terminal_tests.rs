@@ -82,6 +82,7 @@ fn terminal_is_a_full_width_bottom_dock_with_direct_cells_and_focus_cursor() {
         rows: Vec::new(),
         scroll: 0,
         loading: false,
+        reading: false,
         total: 0,
         matches: 0,
         query: String::new(),

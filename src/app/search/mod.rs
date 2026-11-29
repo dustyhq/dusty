@@ -43,6 +43,14 @@ pub(in crate::app) struct Search {
     pub(in crate::app) preview_scope: Option<(WorkspaceVersion, u64)>,
     pub(in crate::app) preview_epoch: std::sync::Arc<()>,
     pub(in crate::app) preview_read: Option<(crate::files::RequestId, usize)>,
+    /// The "loading…" preview put up while a file is read, the same preview with nothing in it,
+    /// and when the "loading…" may show. Until then the picker keeps the preview it had, so
+    /// moving through the list never flashes "loading…" between files.
+    pub(in crate::app) placeholder: Option<(
+        crate::ui::PickerPreview,
+        crate::ui::PickerPreview,
+        std::time::Instant,
+    )>,
     files: WorkspaceFileWorker,
     file_stream_id: Option<u64>,
     pub(in crate::app) file_scope: Option<(WorkspaceVersion, u64)>,

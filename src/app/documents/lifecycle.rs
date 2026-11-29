@@ -200,6 +200,24 @@ impl DocumentCommit {
     }
 }
 impl Documents {
+    /// Whether a file the user asked to open, or to reload, is still being read.
+    pub(in crate::app) fn reading(&self) -> (bool, bool) {
+        let open = self.has_startup_work()
+            || self
+                .pending_files
+                .values()
+                .any(|intent| matches!(intent.operation, Operation::Open { .. }));
+        let reload = self.pending_files.values().any(|intent| {
+            matches!(
+                intent.operation,
+                Operation::Reload {
+                    check_disk: false,
+                    ..
+                }
+            )
+        });
+        (open, reload)
+    }
     pub(in crate::app) fn file_work_pending(&self) -> bool {
         !self.pending_files.is_empty()
     }

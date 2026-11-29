@@ -261,7 +261,11 @@ impl From<RecentFile> for SavedRecentFile {
 #[serde(deny_unknown_fields)]
 pub struct PersistedState {
     pub version: u32,
+    /// The layout saved last. A worker set to a folder reads and writes that folder's layout here.
     pub session: Option<PersistedSession>,
+    /// The saved layouts of other project folders, newest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_sessions: Vec<PersistedSession>,
     pub recent_files: Vec<RecentFile>,
     pub marks: Vec<PersistedMark>,
     pub jumps: Vec<PersistedLocation>,
@@ -281,6 +285,7 @@ impl Default for PersistedState {
         Self {
             version: STATE_VERSION,
             session: None,
+            other_sessions: Vec::new(),
             recent_files: Vec::new(),
             marks: Vec::new(),
             jumps: Vec::new(),
@@ -309,16 +314,22 @@ impl PersistedState {
             self.breakpoints.len(),
             self.watches.len(),
             self.large_file_overrides.len(),
-            self.session.as_ref().map_or(0, |s| s.roots.len()),
-            self.session.as_ref().map_or(0, |s| s.tabs.len()),
-            self.session.as_ref().map_or(0, |s| s.window_rules.len()),
-            self.session
-                .as_ref()
-                .map_or(0, |s| s.content_descriptors.len()),
-        ] {
+        ]
+        .into_iter()
+        .chain(self.sessions().flat_map(|s| {
+            [
+                s.roots.len(),
+                s.tabs.len(),
+                s.window_rules.len(),
+                s.content_descriptors.len(),
+            ]
+        })) {
             if length > policy.maximum_entries {
                 return Err(PersistenceError::TooManyEntries);
             }
+        }
+        if self.other_sessions.len() > FOLDER_SESSION_LIMIT {
+            return Err(PersistenceError::TooManyEntries);
         }
         if self
             .command_history
@@ -336,7 +347,7 @@ impl PersistedState {
                 .chain(&self.jumps)
                 .chain(&self.changes)
                 .any(|location| location.scroll_column > MAXIMUM_SCROLL_COLUMN)
-            || self.session.as_ref().is_some_and(|session| {
+            || self.sessions().any(|session| {
                 session
                     .tabs
                     .iter()
@@ -356,12 +367,53 @@ impl PersistedState {
         {
             return Err(PersistenceError::EntryTooLarge);
         }
-        if let Some(session) = &self.session {
+        for session in self.sessions() {
             validate_window_rules(&session.window_rules)?;
             validate_content_descriptors(session, policy.maximum_entries)?;
         }
         Ok(())
     }
+
+    fn sessions(&self) -> impl Iterator<Item = &PersistedSession> {
+        self.session.iter().chain(&self.other_sessions)
+    }
+
+    /// The saved layout of the project folder with these roots. A layout belongs to its first
+    /// root, the folder Dusty was started in, so folders added later don't hide it.
+    #[must_use]
+    pub fn session_for(&self, roots: &[PathBuf]) -> Option<&PersistedSession> {
+        self.sessions()
+            .find(|session| same_roots(&session.roots, roots))
+    }
+
+    /// Saves a folder's layout, or forgets the layout of the folder with these roots for `None`.
+    /// Other folders keep theirs, up to `FOLDER_SESSION_LIMIT`.
+    pub fn set_session_for(&mut self, roots: &[PathBuf], session: Option<PersistedSession>) {
+        let roots = session
+            .as_ref()
+            .map_or_else(|| roots.to_vec(), |session| session.roots.clone());
+        let mut others = self
+            .session
+            .take()
+            .into_iter()
+            .chain(std::mem::take(&mut self.other_sessions))
+            .filter(|saved| !same_roots(&saved.roots, &roots))
+            .collect::<Vec<_>>();
+        self.session = match session {
+            Some(session) => Some(session),
+            None if others.is_empty() => None,
+            None => Some(others.remove(0)),
+        };
+        others.truncate(FOLDER_SESSION_LIMIT);
+        self.other_sessions = others;
+    }
+}
+
+/// Saved layouts kept for folders other than the one saved last.
+pub const FOLDER_SESSION_LIMIT: usize = 32;
+
+fn same_roots(left: &[PathBuf], right: &[PathBuf]) -> bool {
+    left.first() == right.first()
 }
 
 pub fn validate_content_descriptors(
@@ -642,6 +694,7 @@ enum Request {
         request_id: PersistenceId,
         path: PathBuf,
         policy: PersistencePolicy,
+        folder: Option<Vec<PathBuf>>,
     },
     Write {
         request_id: PersistenceId,
@@ -651,12 +704,14 @@ enum Request {
         session_write: SessionWrite,
         ignored_read: Option<PersistenceId>,
         history_write: HistoryWrite,
+        folder: Option<Vec<PathBuf>>,
     },
     Edit {
         request_id: PersistenceId,
         path: PathBuf,
         policy: PersistencePolicy,
         edit: StateEdit,
+        folder: Option<Vec<PathBuf>>,
     },
 }
 #[derive(Debug)]
@@ -677,6 +732,9 @@ pub enum PersistenceEvent {
     },
 }
 pub struct PersistenceWorker {
+    /// The roots of the project folder whose layout this worker reads and writes; unset, it
+    /// uses whichever layout was saved last.
+    folder: Option<Vec<PathBuf>>,
     last_id: Option<u64>,
     ids: Arc<dyn crate::clock::IdSource>,
     sender: SyncSender<Request>,
@@ -706,6 +764,7 @@ impl PersistenceWorker {
         let (sender, _) = mpsc::sync_channel(1);
         let (_, receiver) = mpsc::sync_channel(1);
         Self {
+            folder: None,
             ids: Arc::new(crate::clock::AtomicIds::new(1)),
             last_id: None,
             sender,
@@ -733,8 +792,13 @@ impl PersistenceWorker {
                             request_id,
                             path,
                             policy,
+                            folder,
                         } => match read_state(&path, &policy) {
-                            Ok(state) => {
+                            Ok(mut state) => {
+                                if let Some(roots) = &folder {
+                                    state.session = state.session_for(roots).cloned();
+                                    state.other_sessions.clear();
+                                }
                                 observed_layouts.insert(path.clone(), state.session.clone());
                                 previous.insert(path, (request_id, state.clone()));
                                 PersistenceEvent::Loaded {
@@ -752,6 +816,7 @@ impl PersistenceWorker {
                             session_write,
                             ignored_read,
                             history_write,
+                            folder,
                         } => match write_state(
                             &path,
                             &state,
@@ -761,6 +826,7 @@ impl PersistenceWorker {
                             &policy,
                             session_write,
                             history_write,
+                            folder.as_deref(),
                         ) {
                             Ok(()) => {
                                 if session_write == SessionWrite::Replace {
@@ -776,9 +842,10 @@ impl PersistenceWorker {
                             path,
                             policy,
                             edit,
+                            folder,
                         } => {
                             let observed = observed_layouts.get(&path).and_then(Option::as_ref);
-                            match edit_state(&path, &policy, &edit, observed) {
+                            match edit_state(&path, &policy, &edit, observed, folder.as_deref()) {
                                 Ok(changed) => {
                                     match edit {
                                         StateEdit::CheckpointLayout(layout) if changed => {
@@ -806,11 +873,17 @@ impl PersistenceWorker {
             })
             .expect("persistence worker");
         Self {
+            folder: None,
             last_id: None,
             ids,
             sender: tx,
             receiver: erx,
         }
+    }
+    /// Read and write the layout of the project folder with these roots from now on, leaving
+    /// other folders' layouts in the file alone.
+    pub fn set_folder(&mut self, roots: Vec<PathBuf>) {
+        self.folder = Some(roots);
     }
     fn id(&mut self) -> Result<PersistenceId, PersistenceError> {
         let id = self.ids.next();
@@ -833,6 +906,7 @@ impl PersistenceWorker {
                 request_id,
                 path,
                 policy,
+                folder: self.folder.clone(),
             })
             .map_err(queue_error)?;
         Ok(request_id)
@@ -877,6 +951,7 @@ impl PersistenceWorker {
                 session_write,
                 ignored_read,
                 history_write,
+                folder: self.folder.clone(),
             })
             .map_err(queue_error)?;
         Ok(request_id)
@@ -918,6 +993,7 @@ impl PersistenceWorker {
                 path,
                 policy,
                 edit,
+                folder: self.folder.clone(),
             })
             .map_err(queue_error)?;
         Ok(request_id)
@@ -955,7 +1031,7 @@ fn read_state(path: &Path, policy: &PersistencePolicy) -> Result<PersistedState,
     }
     let mut state: PersistedState =
         serde_json::from_slice(&bytes).map_err(PersistenceError::Json)?;
-    if let Some(session) = &mut state.session {
+    for session in state.session.iter_mut().chain(&mut state.other_sessions) {
         session.discard_legacy_problems_panel();
     }
     state.validate(policy)?;
@@ -981,9 +1057,11 @@ fn write_state(
     policy: &PersistencePolicy,
     session_write: SessionWrite,
     history_write: HistoryWrite,
+    folder: Option<&[PathBuf]>,
 ) -> Result<(), PersistenceError> {
     update_state(path, policy, |current| {
         let mut merged = state.clone();
+        merged.other_sessions.clear();
         if let Some(current) = &current {
             merge_shared_state(
                 &mut merged,
@@ -992,8 +1070,10 @@ fn write_state(
                 policy.maximum_entries,
                 history_write,
             );
-            if session_write == SessionWrite::Keep {
-                merged.session.clone_from(&current.session);
+            let layout = std::mem::replace(&mut merged.session, current.session.clone());
+            merged.other_sessions.clone_from(&current.other_sessions);
+            if session_write == SessionWrite::Replace {
+                replace_layout(&mut merged, folder, layout);
             }
         }
         limit_history(&mut merged, policy);
@@ -1006,11 +1086,24 @@ fn write_state(
     .map(|_| ())
 }
 
+/// Put `layout` in place of the folder's saved layout; with no folder, of the one saved last.
+fn replace_layout(
+    state: &mut PersistedState,
+    folder: Option<&[PathBuf]>,
+    layout: Option<PersistedSession>,
+) {
+    match folder {
+        Some(roots) => state.set_session_for(roots, layout),
+        None => state.session = layout,
+    }
+}
+
 fn edit_state(
     path: &Path,
     policy: &PersistencePolicy,
     edit: &StateEdit,
     observed_layout: Option<&PersistedSession>,
+    folder: Option<&[PathBuf]>,
 ) -> Result<bool, PersistenceError> {
     update_state(path, policy, |current| {
         let mut state = current.unwrap_or_default();
@@ -1023,12 +1116,14 @@ fn edit_state(
                 state.search_history.clear();
             }
             StateEdit::CheckpointLayout(layout) => {
-                if state.session.as_ref() != observed_layout
-                    || state.session.as_ref() == layout.as_deref()
-                {
+                let saved = match folder {
+                    Some(roots) => state.session_for(roots),
+                    None => state.session.as_ref(),
+                };
+                if saved != observed_layout || saved == layout.as_deref() {
                     return None;
                 }
-                state.session = layout.as_deref().cloned();
+                replace_layout(&mut state, folder, layout.as_deref().cloned());
             }
         }
         limit_history(&mut state, policy);
@@ -1088,8 +1183,16 @@ fn encode_state(state: &mut PersistedState, maximum: usize) -> Result<Vec<u8>, P
         return Ok(bytes);
     }
 
-    // Give the layout priority over recall when unusually long entries fill the file.
+    // The layout just saved matters most, then recall: older folders' layouts go first,
+    // oldest first, then the oldest history entries.
     let mut excess = bytes.len() - maximum;
+    while excess != 0 {
+        let Some(oldest) = state.other_sessions.pop() else {
+            break;
+        };
+        let bytes = serde_json::to_vec(&oldest).map_err(PersistenceError::Json)?;
+        excess = excess.saturating_sub(bytes.len() + 1);
+    }
     for history in [&mut state.command_history, &mut state.search_history] {
         let mut remove = 0;
         while excess != 0 && remove < history.len() {
@@ -1100,10 +1203,11 @@ fn encode_state(state: &mut PersistedState, maximum: usize) -> Result<Vec<u8>, P
         }
         history.drain(..remove);
     }
-    if excess != 0 {
+    let bytes = serde_json::to_vec(state).map_err(PersistenceError::Json)?;
+    if excess != 0 || bytes.len() > maximum {
         return Err(PersistenceError::TooLarge);
     }
-    serde_json::to_vec(state).map_err(PersistenceError::Json)
+    Ok(bytes)
 }
 
 fn merge_shared_state(
@@ -1273,37 +1377,37 @@ fn merge_entries<T: Clone + PartialEq, K: Eq>(
 
 #[derive(Debug, Error)]
 pub enum PersistenceError {
-    #[error("persistence I/O failed: {0}")]
+    #[error("couldn't read or write the session file: {0}")]
     Io(#[source] io::Error),
-    #[error("persistence JSON is invalid: {0}")]
+    #[error("the session file is damaged: {0}")]
     Json(#[source] serde_json::Error),
-    #[error("unsupported persistence version {0}")]
+    #[error("the session file is from a different Dusty version ({0})")]
     UnsupportedVersion(u32),
-    #[error("persistence file exceeds its byte limit")]
+    #[error("the session file is too big")]
     TooLarge,
-    #[error("persistence collection exceeds its entry limit")]
+    #[error("the session file has too many entries")]
     TooManyEntries,
-    #[error("persistent window rule is invalid or duplicated")]
+    #[error("a saved window placement is broken or repeated")]
     InvalidWindowRule,
-    #[error("persistent session structure is invalid")]
+    #[error("the saved session is damaged")]
     InvalidSession,
-    #[error("persistent content descriptor is invalid or duplicated")]
+    #[error("a saved view is broken or repeated")]
     InvalidContentDescriptor,
-    #[error("persistent content descriptor names an unknown content type")]
+    #[error("a saved view has a type Dusty doesn't know")]
     UnknownContentDescriptor,
-    #[error("persistent content descriptor names a forbidden content type")]
+    #[error("a saved view has a type that can't be reopened")]
     ForbiddenContentDescriptor,
-    #[error("persistent content descriptor is stale for its semantic layout")]
+    #[error("a saved view doesn't match the saved layout")]
     StaleContentDescriptor,
-    #[error("persistence entry exceeds its byte limit")]
+    #[error("an entry in the session file is too big")]
     EntryTooLarge,
-    #[error("persistence path has no parent")]
+    #[error("the session file has no folder")]
     InvalidPath,
-    #[error("persistence target is not a regular file")]
+    #[error("the session file isn't a regular file")]
     InvalidFileType,
-    #[error("persistence queue is full")]
+    #[error("too many session saves are waiting")]
     QueueFull,
-    #[error("persistence worker stopped")]
+    #[error("the session saver stopped")]
     Stopped,
 }
 
@@ -1425,6 +1529,7 @@ mod tests {
             &policy,
             SessionWrite::Replace,
             HistoryWrite::Merge,
+            None,
         )
         .unwrap();
         let loaded = read_state(&saved, &policy).unwrap();
@@ -1470,6 +1575,7 @@ mod tests {
             &policy,
             SessionWrite::Replace,
             HistoryWrite::Merge,
+            None,
         )
         .unwrap();
         let original = fs::read(&path).unwrap();
@@ -1481,7 +1587,8 @@ mod tests {
                 None,
                 &policy,
                 SessionWrite::Replace,
-                HistoryWrite::Merge
+                HistoryWrite::Merge,
+                None,
             ),
             Err(PersistenceError::Io(_))
         ));
@@ -1600,6 +1707,7 @@ mod tests {
             &policy,
             SessionWrite::Replace,
             HistoryWrite::Merge,
+            None,
         )
         .unwrap();
         let mut first = original.clone();
@@ -1654,6 +1762,7 @@ mod tests {
                         policy,
                         SessionWrite::Replace,
                         HistoryWrite::Merge,
+                        None,
                     )
                     .unwrap();
                 });
@@ -1686,6 +1795,7 @@ mod tests {
             &policy,
             SessionWrite::Replace,
             HistoryWrite::Merge,
+            None,
         )
         .unwrap();
         assert_eq!(read_state(&path, &policy).unwrap().marks.len(), 2);
@@ -1709,6 +1819,7 @@ mod tests {
             &policy,
             SessionWrite::Replace,
             HistoryWrite::Merge,
+            None,
         )
         .unwrap();
         let mut edited = previous.clone();
@@ -1720,6 +1831,7 @@ mod tests {
             &policy,
             SessionWrite::Keep,
             HistoryWrite::Merge,
+            None,
         )
         .unwrap();
         assert_eq!(
@@ -1744,6 +1856,7 @@ mod tests {
             &policy,
             SessionWrite::Replace,
             HistoryWrite::Append,
+            None,
         )
         .unwrap();
         let saved = read_state(&path, &policy).unwrap();
@@ -1761,6 +1874,7 @@ mod tests {
             &small,
             SessionWrite::Replace,
             HistoryWrite::Append,
+            None,
         )
         .unwrap();
         let saved = read_state(&smaller_path, &small).unwrap();
@@ -1916,6 +2030,127 @@ mod tests {
         );
     }
 
+    fn folder_session(root: &str) -> PersistedSession {
+        let mut session = state_with_horizontal_offsets().session.expect("session");
+        session.roots = vec![crate::files::absolute_test_path(root)];
+        session
+    }
+
+    #[test]
+    fn each_folder_keeps_its_own_layout_when_another_folder_saves_or_closes_everything() {
+        use super::{PersistenceEvent, PersistenceWorker};
+
+        let directory = tempdir().unwrap();
+        let path = directory.path().join("state.json");
+        let policy = PersistencePolicy::default();
+        let (project, course) = (folder_session("/project"), folder_session("/course"));
+        let mut first = PersistenceWorker::start(1);
+        let mut second = PersistenceWorker::start(1);
+        first.set_folder(project.roots.clone());
+        second.set_folder(course.roots.clone());
+        let wait = |worker: &PersistenceWorker| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                if let Some(event) = worker.try_event().unwrap() {
+                    break event;
+                }
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+        };
+        let save = |worker: &mut PersistenceWorker, session: Option<PersistedSession>| {
+            worker
+                .write(
+                    path.clone(),
+                    PersistedState {
+                        session,
+                        ..PersistedState::default()
+                    },
+                    policy.clone(),
+                )
+                .unwrap();
+            assert!(matches!(wait(worker), PersistenceEvent::Saved { .. }));
+        };
+        let load = |worker: &mut PersistenceWorker| {
+            worker.read(path.clone(), policy.clone()).unwrap();
+            match wait(worker) {
+                PersistenceEvent::Loaded { state, .. } => *state,
+                event => panic!("expected a load, got {event:?}"),
+            }
+        };
+
+        save(&mut first, Some(project.clone()));
+        save(&mut second, Some(course.clone()));
+        let disk = read_state(&path, &policy).unwrap();
+        assert_eq!(disk.session.as_ref(), Some(&course));
+        assert_eq!(disk.other_sessions, [project.clone()]);
+
+        // Each folder reads back only its own layout.
+        let loaded = load(&mut first);
+        assert_eq!(loaded.session.as_ref(), Some(&project));
+        assert!(loaded.other_sessions.is_empty());
+        assert_eq!(load(&mut second).session.as_ref(), Some(&course));
+
+        // Quitting the course folder with nothing open forgets only its layout.
+        save(&mut second, None);
+        let disk = read_state(&path, &policy).unwrap();
+        assert_eq!(disk.session.as_ref(), Some(&project));
+        assert!(disk.other_sessions.is_empty());
+        assert_eq!(load(&mut second).session, None);
+
+        // A layout checkpoint for one folder leaves the other folder's layout alone.
+        let mut checkpoint = course.clone();
+        checkpoint.active_tab = 0;
+        checkpoint.pinned = vec![crate::files::absolute_test_path("/course/notes.md")];
+        second
+            .checkpoint_layout(path.clone(), policy.clone(), Some(checkpoint.clone()))
+            .unwrap();
+        assert!(matches!(wait(&second), PersistenceEvent::Edited { .. }));
+        let disk = read_state(&path, &policy).unwrap();
+        assert_eq!(disk.session_for(&course.roots), Some(&checkpoint));
+        assert_eq!(disk.session_for(&project.roots), Some(&project));
+    }
+
+    #[test]
+    fn saved_layouts_of_other_folders_are_limited_newest_first() {
+        let mut state = PersistedState::default();
+        for index in 0..=FOLDER_SESSION_LIMIT + 1 {
+            state.set_session_for(&[], Some(folder_session(&format!("/folder{index}"))));
+        }
+        let newest = FOLDER_SESSION_LIMIT + 1;
+        assert_eq!(
+            state.session.as_ref().map(|session| session.roots.clone()),
+            Some(vec![crate::files::absolute_test_path(&format!(
+                "/folder{newest}"
+            ))])
+        );
+        assert_eq!(state.other_sessions.len(), FOLDER_SESSION_LIMIT);
+        assert_eq!(
+            state.other_sessions[0].roots,
+            [crate::files::absolute_test_path(&format!(
+                "/folder{}",
+                newest - 1
+            ))]
+        );
+        assert!(
+            state
+                .session_for(&folder_session("/folder0").roots)
+                .is_none()
+        );
+        state.validate(&PersistencePolicy::default()).unwrap();
+
+        // Saving a folder again moves it to the front instead of keeping two copies.
+        state.set_session_for(&[], Some(folder_session("/folder5")));
+        assert_eq!(state.other_sessions.len(), FOLDER_SESSION_LIMIT);
+        assert_eq!(
+            state
+                .sessions()
+                .filter(|session| session.roots == folder_session("/folder5").roots)
+                .count(),
+            1
+        );
+    }
+
     fn state_with_horizontal_offsets() -> PersistedState {
         PersistedState {
             version: STATE_VERSION,
@@ -1969,6 +2204,7 @@ mod tests {
             &policy,
             SessionWrite::Replace,
             HistoryWrite::Merge,
+            None,
         )
         .expect("write state");
         let restored = read_state(&path, &policy).expect("read state");

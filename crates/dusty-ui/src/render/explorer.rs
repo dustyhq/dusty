@@ -306,7 +306,7 @@ pub(super) fn render_explorer_dock(
         }
     }
 
-    if explorer.rows.is_empty() && !explorer.loading && available_rows > 0 {
+    if explorer.rows.is_empty() && !explorer.reading && available_rows > 0 {
         grid.put_text_clipped(
             1,
             body_top,
@@ -661,6 +661,7 @@ mod tests {
             rows: Vec::new(),
             scroll: 0,
             loading: false,
+            reading: false,
             total: 1,
             matches: 1,
             query: query.into(),

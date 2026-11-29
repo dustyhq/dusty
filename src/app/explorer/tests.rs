@@ -865,10 +865,12 @@ fn explorer_lazily_loads_and_opens_scoped_file() {
     app.reconcile_editor_windows();
     app.explorer_open_file(false);
     assert!(app.ui.explorer.is_some());
-    assert!(!app.ui.explorer_focused);
+    // The explorer keeps focus until the file is there, so nothing switches twice.
+    assert!(app.ui.explorer_focused);
     // A normal redraw can reconcile the graph before asynchronous I/O finishes.
     app.reconcile_editor_windows();
     wait_vfs(&mut app);
+    assert!(!app.ui.explorer_focused);
     let buffer = app.state.active_buffer_id().expect("opened");
     assert_eq!(app.state.buffers[buffer].path.as_ref(), Some(&path));
     // Without Nerd Font icons the file's tab uses the same plain glyph as the explorer.

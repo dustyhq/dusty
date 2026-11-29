@@ -1891,7 +1891,7 @@ impl App {
         let navigation = self
             .window_session
             .navigation_stamp(self.state.window_version(), self.state.active_view());
-        match self.documents.request_open_at_line(
+        if let Err(e) = self.documents.request_open_at_line(
             path,
             &self.state.workspace_root,
             &self.state.window_version(),
@@ -1899,14 +1899,13 @@ impl App {
             navigation,
             Some(line.saturating_sub(1)),
         ) {
-            Ok(()) => self.notify_message(self.message("opening_file", &[]), false),
-            Err(e) => self.show_document_failure(e),
+            self.show_document_failure(e);
         }
     }
 
     pub(in crate::app) fn start_open(&mut self, path: PathBuf) {
         self.record_jump();
-        match self.documents.request_open(
+        if let Err(e) = self.documents.request_open(
             path,
             &self.state.workspace_root,
             &self.state.window_version(),
@@ -1914,8 +1913,7 @@ impl App {
             self.window_session
                 .navigation_stamp(self.state.window_version(), self.state.active_view()),
         ) {
-            Ok(()) => self.notify_message(self.message("opening_file", &[]), false),
-            Err(e) => self.show_document_failure(e),
+            self.show_document_failure(e);
         }
     }
 }
@@ -1928,14 +1926,13 @@ impl App {
                 .get(id)
                 .map(|b| Self::document_view(id, b))
         });
-        match self.documents.request_reload(
+        if let Err(e) = self.documents.request_reload(
             view,
             force,
             &self.state.window_version(),
             self.workspace.version(),
         ) {
-            Ok(()) => self.notify_message(self.message("reloading", &[]), false),
-            Err(e) => self.show_document_failure(e),
+            self.show_document_failure(e);
         }
     }
 }
@@ -2706,12 +2703,6 @@ impl App {
                     self.ensure_cursor_visible();
                 }
                 self.record_recent_file(path.clone());
-                // "Opening file…" is done once the file is there.
-                if self.ui.notification.as_deref()
-                    == Some(self.message("opening_file", &[]).as_str())
-                {
-                    self.clear_notice();
-                }
             }
             DocumentChange::ReloadReplaced { buffer, path } => {
                 if let Some(stamp) = self.reload_stamps.remove(&buffer) {

@@ -649,6 +649,7 @@ pub(in crate::app) fn horizontal_follow_reconciles_gutter_explorer_resize_and_ne
         rows: Vec::new(),
         scroll: 0,
         loading: false,
+        reading: false,
         total: 0,
         matches: 0,
         query: String::new(),

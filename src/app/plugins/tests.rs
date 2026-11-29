@@ -3957,9 +3957,8 @@ fn health_virtual_dogfood_opens_refreshes_and_remains_read_only() {
     }
     app.report_unavailable_persisted_content(&persisted);
     assert!(app.ui.config_diagnostic.as_deref().is_some_and(|message| {
-        message.contains("production API 0.4")
+        message.contains("can't be reopened")
             && message.contains("builtin.health:builtin.health.virtual:health")
-            && message.contains("continuing without")
     }));
     let mut unavailable_restore = persisted.clone();
     unavailable_restore

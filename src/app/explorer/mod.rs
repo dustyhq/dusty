@@ -68,6 +68,10 @@ impl ExplorerCloneCandidate {
 /// How many entries a search reads at most, so a huge tree does not stall it.
 const SEARCH_ENTRY_LIMIT: usize = 50_000;
 
+/// How long a folder's first read may take before the explorer says it is loading. Most reads
+/// finish well inside this, and a label shown for a frame or two is only a flash.
+const LOADING_LABEL_DELAY: std::time::Duration = std::time::Duration::from_millis(300);
+
 pub(in crate::app) struct Explorer {
     primary: ExplorerViewState,
     cloned_views: BTreeMap<ExplorerViewId, ExplorerViewState>,
@@ -82,6 +86,9 @@ pub(in crate::app) struct Explorer {
     directory: DirectoryWorker,
     maximum_entries: BTreeMap<ExplorerNodeId, usize>,
     pending: Option<PendingDirectoryLoad>,
+    /// When the folder being read for the first time may show "loading…", and whether it does.
+    /// A folder read again because files changed keeps showing what it had and never has this.
+    slow_load: Option<(std::time::Instant, bool)>,
     epoch: Arc<()>,
     roots: Vec<PathBuf>,
     observed_roots: Vec<crate::files::RootIdentity>,
@@ -120,6 +127,7 @@ impl Explorer {
             directory: DirectoryWorker::default(),
             maximum_entries: BTreeMap::new(),
             pending: None,
+            slow_load: None,
             epoch: Arc::new(()),
             roots: Vec::new(),
             observed_roots: Vec::new(),
@@ -501,6 +509,12 @@ impl Explorer {
             return Ok(());
         };
         let revision = tree.root_revision();
+        let first_read = tree.node(node).is_some_and(|node| {
+            matches!(
+                node.load,
+                ExplorerLoadState::Unloaded | ExplorerLoadState::Error
+            )
+        });
         let maximum = self.maximum_entries.get(&node).copied().unwrap_or(maximum);
         let request_id = self
             .directory
@@ -522,6 +536,8 @@ impl Explorer {
         }
         self.synchronize_tree_data(source_view);
         self.mark_view_changed();
+        self.slow_load =
+            first_read.then(|| (std::time::Instant::now() + LOADING_LABEL_DELAY, false));
         self.pending = Some((
             source_view,
             node,
@@ -541,6 +557,7 @@ impl Explorer {
         let result = self.directory.poll_result()?;
         let (source_view, node, request_id, revision, expected, policy, epoch) =
             self.pending.take()?;
+        self.slow_load = None;
         let source_view = if self.tree_for(source_view).is_some() {
             source_view
         } else {
@@ -867,6 +884,7 @@ impl Explorer {
             }
         });
         let rich_icons = config.icon_mode == crate::config::ExplorerIconMode::NerdFont;
+        let loading_shown = self.loading_shown();
         let glyphs = config.active_glyphs();
         let decorations = git.decorations();
         let snapshot = git.status();
@@ -945,7 +963,7 @@ impl Explorer {
                         ExplorerKind::Root | ExplorerKind::Directory,
                         ExplorerLoadState::Loading(_),
                         _,
-                    ) => (glyphs.loading.clone(), ExplorerSegmentRole::Loading),
+                    ) if loading_shown => (glyphs.loading.clone(), ExplorerSegmentRole::Loading),
                     _ if rich_icon.is_some() => {
                         let icon = rich_icon.expect("checked rich explorer icon");
                         (icon.glyph.into(), explorer_icon_role(icon.color))
@@ -1026,7 +1044,23 @@ impl Explorer {
             searching: self.searching,
             rows,
             scroll,
-            loading: self.pending.is_some(),
+            loading: loading_shown,
+            reading: self.pending.is_some() || !self.next_loads.is_empty(),
+        }
+    }
+    /// Whether a folder's first read has taken long enough to say so.
+    fn loading_shown(&self) -> bool {
+        self.pending.is_some() && self.slow_load.is_some_and(|(_, shown)| shown)
+    }
+    /// Lets a slow first read show "loading…" once its delay has passed; true when that
+    /// changed what the explorer shows.
+    pub(in crate::app) fn reveal_slow_load(&mut self, now: std::time::Instant) -> bool {
+        match &mut self.slow_load {
+            Some((at, shown)) if !*shown && now >= *at && self.pending.is_some() => {
+                *shown = true;
+                true
+            }
+            _ => false,
         }
     }
     #[cfg(test)]
@@ -1212,10 +1246,8 @@ impl App {
         }
         match self.documents.open_explorer(request.path, request.roots) {
             Ok(id) => {
-                self.set_explorer_focus(false);
-                // Finish the requested focus change before capturing its async
-                // navigation guard; a redraw must not look like new navigation.
-                self.reconcile_editor_windows();
+                // The explorer keeps focus until the file is there: moving to the editor now
+                // would show the file open before for a moment, then switch again.
                 let navigation = self
                     .window_session
                     .navigation_stamp(self.state.window_version(), self.state.active_view());
@@ -1631,6 +1663,10 @@ impl App {
                 &self.state.window_version(),
                 self.state.active_view(),
             );
+            if activate {
+                self.set_explorer_focus(false);
+                self.reconcile_editor_windows();
+            }
             let mut draft = self.state.draft();
             if activate {
                 if reply.split
@@ -1944,6 +1980,7 @@ impl App {
             rows: Vec::new(),
             scroll: 0,
             loading: false,
+            reading: false,
             total: 0,
             matches: 0,
             query: String::new(),
@@ -2055,6 +2092,9 @@ impl App {
 
 impl App {
     pub(in crate::app) fn process_explorer_result(&mut self) {
+        if self.explorer.reveal_slow_load(std::time::Instant::now()) {
+            self.sync_explorer_ui();
+        }
         let Some(result) = self.explorer.poll(
             self.workspace.version(),
             self.configuration.binding_revision(),

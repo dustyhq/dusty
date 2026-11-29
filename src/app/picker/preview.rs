@@ -99,6 +99,9 @@ pub(in crate::app) fn picker_preview_lines_from(
         .collect()
 }
 
+/// How long a file preview may take to read before the picker says "loading…".
+const PREVIEW_LOADING_DELAY: std::time::Duration = std::time::Duration::from_millis(300);
+
 impl Search {
     pub(in crate::app) fn preview(&self) -> &Option<PickerPreview> {
         &self.preview
@@ -202,6 +205,7 @@ impl Search {
                 crate::language::syntax::language_for_path(&path),
             )),
         });
+        self.wait_before_loading();
         self.preview_path = Some(path);
         self.preview_location = location;
         (
@@ -241,8 +245,47 @@ impl Search {
                     None,
                 )),
             });
+            self.wait_before_loading();
         }
         previous_request
+    }
+
+    /// Remembers that the preview just put up only says "loading…", so the picker can keep
+    /// what it shows until the read has had a moment to finish.
+    fn wait_before_loading(&mut self) {
+        self.placeholder = self.preview.clone().map(|loading| {
+            let quiet = PickerPreview {
+                title: loading.title.clone(),
+                body: PickerPreviewBody::Text(PickerTextPreview::new(
+                    vec![String::new()],
+                    0,
+                    None,
+                    None,
+                )),
+            };
+            (
+                loading,
+                quiet,
+                std::time::Instant::now() + PREVIEW_LOADING_DELAY,
+            )
+        });
+    }
+
+    /// What the picker shows for the preview, given what it shows now. A preview that only
+    /// says "loading…" waits a moment: the picker keeps the last file's preview, or shows an
+    /// empty one when there was none.
+    pub(in crate::app) fn shown_preview(
+        &mut self,
+        shown: Option<&PickerPreview>,
+        now: std::time::Instant,
+    ) -> Option<PickerPreview> {
+        if let Some((loading, quiet, at)) = &self.placeholder {
+            if now < *at && self.preview.as_ref() == Some(loading) {
+                return Some(shown.unwrap_or(quiet).clone());
+            }
+            self.placeholder = None;
+        }
+        self.preview.clone()
     }
 
     pub(in crate::app) fn poll_diff_preview(

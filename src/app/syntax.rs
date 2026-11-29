@@ -788,11 +788,23 @@ impl App {
 impl App {
     /// A file that was just opened is drawn once it has its colours and, when they are on,
     /// its inlay hints, unless those take longer than a moment.
-    pub(in crate::app) fn hold_first_frame(&mut self) -> bool {
+    ///
+    /// A key or click since the last frame ends the wait at once: a screen that doesn't answer
+    /// looks stuck, which is worse than colours that fill in a moment later.
+    pub(in crate::app) fn hold_first_frame(&mut self, input: bool) -> bool {
         let now = self.clock.monotonic();
+        if input {
+            self.persistence.stop_startup_wait();
+        } else if self.persistence.hold_for_startup_restore(now) {
+            return true;
+        }
         let Some(buffer) = self.state.active_buffer_id() else {
             return false;
         };
+        if input {
+            self.syntax.first_frame_shown(buffer);
+            return false;
+        }
         if !self.syntax.first_frame_pending(buffer, now) {
             return false;
         }

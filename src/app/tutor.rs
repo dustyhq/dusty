@@ -949,7 +949,9 @@ impl App {
             && std::mem::take(&mut practice.checkpoint_home)
         {
             let layout = practice.layout.clone();
-            self.checkpoint_home_layout(layout);
+            let home = crate::files::canonicalize(&practice.home)
+                .unwrap_or_else(|_| practice.home.clone());
+            self.checkpoint_home_layout(layout, home);
         }
     }
 

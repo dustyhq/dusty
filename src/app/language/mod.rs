@@ -198,6 +198,9 @@ impl LspSession {
         self.navigation_reads
             .insert(id, (range, encoding, navigation, workspace));
     }
+    pub(in crate::app) fn navigation_read_pending(&self) -> bool {
+        !self.navigation_reads.is_empty()
+    }
     pub(in crate::app) fn take_navigation_read(
         &mut self,
         id: crate::files::RequestId,

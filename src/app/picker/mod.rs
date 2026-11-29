@@ -1606,6 +1606,13 @@ fn first_problem_line(message: &str) -> String {
 
 impl App {
     pub(in crate::app) fn sync_picker_ui(&mut self) {
+        // The preview on screen now, before the rows are rebuilt, so a "loading…" preview the
+        // picker hasn't shown yet is never mistaken for the one it shows.
+        let shown = self
+            .ui
+            .picker
+            .as_ref()
+            .and_then(|picker| picker.preview.clone());
         self.close_stale_picker();
         let explorer = &self.configuration.settings().ui.explorer;
         let icon = (explorer.icon_mode == crate::config::ExplorerIconMode::NerdFont)
@@ -1698,14 +1705,40 @@ impl App {
         if !self.search.help_is_open() {
             self.sync_picker_preview();
         }
+        self.project_picker_preview(shown);
+        self.refresh_window_content();
+    }
+}
+
+impl App {
+    fn project_picker_preview(&mut self, shown: Option<crate::ui::PickerPreview>) {
+        let help = self.search.help_is_open();
+        let preview = self
+            .search
+            .shown_preview(shown.as_ref(), std::time::Instant::now());
         if let Some(picker) = &mut self.ui.picker {
-            if self.search.help_is_open() {
-                picker.preview = None;
-            } else {
-                picker.preview.clone_from(self.search.preview());
+            let preview = if help { None } else { preview };
+            if picker.preview != preview {
+                picker.preview = preview;
             }
         }
-        self.refresh_window_content();
+    }
+
+    /// Shows "loading…" in the picker's preview once a file has taken a moment to read.
+    pub(in crate::app) fn reveal_picker_loading(&mut self) {
+        if self
+            .search
+            .placeholder
+            .as_ref()
+            .is_some_and(|(_, _, at)| std::time::Instant::now() >= *at)
+        {
+            let shown = self
+                .ui
+                .picker
+                .as_ref()
+                .and_then(|picker| picker.preview.clone());
+            self.project_picker_preview(shown);
+        }
     }
 }
 

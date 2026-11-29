@@ -1112,7 +1112,10 @@ pub struct ExplorerUiState {
     pub title: String,
     pub rows: Vec<ExplorerUiRow>,
     pub scroll: usize,
+    /// Whether to say "loading…": a folder's first read has taken more than a moment.
     pub loading: bool,
+    /// Whether folders are still being read, so an empty tree may not be empty yet.
+    pub reading: bool,
     pub total: usize,
     /// Entries whose name holds the query; the folders above them are only context.
     pub matches: usize,

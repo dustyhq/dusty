@@ -97,8 +97,27 @@ pub(in crate::app) struct Persistence {
     exit_request: Option<PersistenceId>,
     navigation_reads:
         std::collections::HashMap<crate::files::RequestId, crate::persistence::PersistedLocation>,
+    /// Until when the first frame waits for the last session to come back, so starting Dusty
+    /// never shows the dashboard for a moment before the saved files replace it.
+    startup_wait: Option<std::time::Instant>,
 }
+/// How long the first frame waits for the last session before drawing what is there.
+const STARTUP_RESTORE_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
 impl Persistence {
+    /// Whether the first frame should still wait for the last session to come back.
+    pub(in crate::app) fn hold_for_startup_restore(&mut self, now: std::time::Instant) -> bool {
+        let waiting = self
+            .startup_wait
+            .is_some_and(|until| now < until && self.restoring());
+        if !waiting {
+            self.startup_wait = None;
+        }
+        waiting
+    }
+    pub(in crate::app) fn stop_startup_wait(&mut self) {
+        self.startup_wait = None;
+    }
     pub(in crate::app) fn undo_directory(&self) -> PathBuf {
         self.path.parent().expect("state directory").join("undo")
     }
@@ -137,6 +156,7 @@ impl Persistence {
             saved_on_exit: false,
             exit_request: None,
             navigation_reads: Default::default(),
+            startup_wait: None,
         }
     }
     pub(in crate::app) fn remember_initial_layout(&mut self, state: &crate::editor::EditorState) {
@@ -291,7 +311,7 @@ impl Persistence {
     }
     pub(in crate::app) fn load(&mut self, policy: PersistencePolicy) -> Result<(), String> {
         if self.pending() || self.closing {
-            return Err("persistence is busy or closing".into());
+            return Err("The session file is busy. Try again in a moment.".into());
         }
         let id = self
             .worker
@@ -309,7 +329,7 @@ impl Persistence {
         explicit: bool,
     ) -> Result<(), String> {
         if self.pending() {
-            return Err("persistence is already pending".into());
+            return Err("The session is still being saved.".into());
         }
         self.save_requested = false;
         state.command_history.clone_from(&self.history.commands);
@@ -410,7 +430,7 @@ impl Persistence {
                         .prepend(std::mem::take(&mut self.saving_history));
                     return Some(Err(match event {
                         PersistenceEvent::Failed { error, .. } => self.failed(error),
-                        _ => self.failed("unexpected persistence terminal result"),
+                        _ => self.failed("the session file gave an unexpected answer"),
                     }));
                 }
             }
@@ -424,15 +444,15 @@ impl Persistence {
     }
     pub(in crate::app) fn shutdown_result(&self) -> Result<(), String> {
         if self.pending() {
-            return Err("persistence did not finish before the exit deadline; an accepted write may still complete".into());
+            return Err(
+                "The session didn't finish saving before Dusty quit; it may still finish.".into(),
+            );
         }
         if let Some(error) = &self.failure {
             return Err(error.clone());
         }
         if self.save_expected && !self.saved_on_exit {
-            return Err(
-                "exit snapshot was not saved; previous persistent state was not replaced".into(),
-            );
+            return Err("The session wasn't saved on quit; the last saved one is kept.".into());
         }
         Ok(())
     }
@@ -504,6 +524,8 @@ impl App {
         if !configured.enabled || !configured.restore_on_startup || self.workspace.safe_mode() {
             return;
         }
+        let startup =
+            !self.documents.has_startup_work() && self.persistence.layout_is_initial(&self.state);
         if let Err(error) = self.persistence.load_session(
             self.persistence_policy(),
             RestoreContext {
@@ -513,11 +535,13 @@ impl App {
                 windows: &self.window_session,
                 configuration: self.configuration.binding_revision(),
             },
-            (!self.documents.has_startup_work() && self.persistence.layout_is_initial(&self.state))
-                .then_some(session::RestoreKind::Startup),
+            startup.then_some(session::RestoreKind::Startup),
         ) {
             self.ui.config_diagnostic = Some(error);
         } else {
+            if startup {
+                self.persistence.startup_wait = Some(self.clock.monotonic() + STARTUP_RESTORE_WAIT);
+            }
             self.tooling.begin_restore();
             self.debugger_session.begin_restore();
             self.configuration.begin_theme_restore();
@@ -658,10 +682,17 @@ impl App {
         }
     }
 
-    pub(in crate::app) fn checkpoint_home_layout(&mut self, layout: Option<PersistedSession>) {
+    /// Saves the layout of the `home` folder while the workspace has already moved elsewhere,
+    /// such as into a tutor practice project.
+    pub(in crate::app) fn checkpoint_home_layout(
+        &mut self,
+        layout: Option<PersistedSession>,
+        home: PathBuf,
+    ) {
         if !self.configuration.settings().persistence.enabled || self.workspace.safe_mode() {
             return;
         }
+        self.persistence.set_home_folder(home);
         if self
             .persistence
             .checkpoint_layout(layout, self.persistence_policy())
@@ -707,6 +738,7 @@ impl App {
         let state = PersistedState {
             version: STATE_VERSION,
             session,
+            other_sessions: Vec::new(),
             // Older sessions saved tutor files as recent; saving again drops them.
             recent_files: self
                 .persistence
@@ -738,6 +770,7 @@ impl App {
             watches: self.debugger_session.persisted_watches(),
             metadata,
         };
+        self.persistence.set_folder(&self.workspace);
         if let Err(error) =
             self.persistence
                 .save(state, self.persistence_policy(), session_write, explicit)
@@ -838,7 +871,7 @@ impl App {
         let unavailable = session.unavailable_virtual_descriptors();
         if !unavailable.is_empty() {
             self.ui.config_diagnostic = Some(format!(
-                "persistent virtual content unavailable under production API 0.4; continuing without: {}",
+                "Some saved views can't be reopened, so they were left out: {}",
                 unavailable.into_iter().collect::<Vec<_>>().join(", ")
             ));
         }
@@ -873,9 +906,8 @@ impl App {
         };
         if paths.is_empty() {
             if let Err(error) = self.apply_persisted_window_rules(&empty_rules) {
-                self.ui.config_diagnostic = Some(format!(
-                    "persistent window layout rejected transactionally: {error}"
-                ));
+                self.ui.config_diagnostic =
+                    Some(format!("Couldn't restore the window layout: {error}"));
                 self.session_restore_notice = false;
             } else {
                 if tutor_return {

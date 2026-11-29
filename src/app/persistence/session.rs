@@ -184,6 +184,7 @@ impl Persistence {
         context: RestoreContext<'_>,
         kind: Option<RestoreKind>,
     ) -> Result<(), String> {
+        self.set_folder(context.workspace);
         self.load(policy)?;
         self.load_source = kind.map(|kind| RestoreSource::capture(&context, kind));
         Ok(())
@@ -203,7 +204,7 @@ impl Persistence {
         maximum: usize,
     ) -> Result<Option<Vec<PathBuf>>, String> {
         if self.restore.is_some() || self.closing {
-            return Err("session restoration is already pending or closing".into());
+            return Err("A session is already being restored.".into());
         }
         session.discard_legacy_problems_panel();
         validate_window_rules(&session.window_rules).map_err(|error| error.to_string())?;
@@ -223,20 +224,26 @@ impl Persistence {
             .into_iter()
             .map(|pane| pane.path)
             .collect::<BTreeSet<_>>();
-        if paths.len() > maximum
-            || paths.iter().any(|path| {
-                !path.is_absolute()
-                    || path
-                        .components()
-                        .any(|part| matches!(part, std::path::Component::ParentDir))
-                    || !context
-                        .workspace
-                        .roots()
-                        .iter()
-                        .any(|root| path.starts_with(&root.identity.canonical_path))
-            })
-        {
-            return Err("session restore paths exceed policy or leave the workspace".into());
+        if paths.len() > maximum {
+            return Err(format!(
+                "Couldn't restore the last session: it has more than {maximum} files."
+            ));
+        }
+        if paths.iter().any(|path| {
+            !path.is_absolute()
+                || path
+                    .components()
+                    .any(|part| matches!(part, std::path::Component::ParentDir))
+                || !context
+                    .workspace
+                    .roots()
+                    .iter()
+                    .any(|root| path.starts_with(&root.identity.canonical_path))
+        }) {
+            return Err(
+                "Couldn't restore the last session: some of its files are outside this folder."
+                    .into(),
+            );
         }
         if paths.is_empty() {
             return Ok(Some(Vec::new()));
@@ -517,6 +524,20 @@ impl Persistence {
             let extra = current.len().saturating_sub(maximum);
             current.drain(..extra);
         }
+    }
+    /// Read and write the saved layout of this workspace's folders, leaving other folders' alone.
+    /// A tutor practice project is not one of them: it is deleted when the tutor ends.
+    pub(in crate::app) fn set_home_folder(&mut self, root: PathBuf) {
+        self.worker.set_folder(vec![root]);
+    }
+    pub(in crate::app) fn set_folder(&mut self, workspace: &Workspace) {
+        let roots = workspace
+            .roots()
+            .iter()
+            .map(|root| root.identity.canonical_path.clone())
+            .filter(|root| !crate::app::tutor::in_practice_project(root))
+            .collect();
+        self.worker.set_folder(roots);
     }
     pub(in crate::app) fn capture_session(
         &self,

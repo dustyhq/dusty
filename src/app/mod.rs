@@ -352,9 +352,6 @@ pub fn run_interactive(
         application.reconcile_editor_windows();
         application.load_persistence();
     }
-    if application.documents.has_startup_work() {
-        application.notify_message(application.message("opening_file", &[]), false);
-    }
     let terminal_ui = &application.configuration.settings().ui;
     let mut terminal = TerminalSession::enter(
         TerminalOptions {
@@ -381,6 +378,8 @@ pub fn run_interactive(
     let mut drawn = None;
     let mut drawn_logo = None;
     let mut input_arrived = true;
+    // A key, click or resize since the last frame; the first frame may wait, input never.
+    let mut user_input = false;
     while !application.should_quit {
         application.process_vfs_results();
         application.process_input_replacement();
@@ -439,6 +438,7 @@ pub fn run_interactive(
         application.flush_keymap_timeout();
         application.update_key_hint_ui();
         application.update_notification_timer();
+        application.reveal_picker_loading();
         application.update_yank_highlight();
         application.update_live_crash_snapshot();
         application.reconcile_editor_windows();
@@ -469,7 +469,7 @@ pub fn run_interactive(
             && !terminal.needs_full_draw()
             && drawn == Some(inputs)
             && drawn_logo != Some(logo_frame);
-        let holding = application.hold_first_frame();
+        let holding = application.hold_first_frame(user_input);
         let git_frame = if application.git_screen_visible
             && (input_arrived || terminal.needs_full_draw() || drawn != Some(inputs))
         {
@@ -510,6 +510,7 @@ pub fn run_interactive(
             }
         })?;
         input_arrived &= holding;
+        user_input &= holding;
         application.schedule_recovery_work();
         still_polls = if painted && !only_dust {
             0
@@ -532,6 +533,7 @@ pub fn run_interactive(
         if let Some(event) = terminal.poll_event(poll)? {
             still_polls = 0;
             input_arrived = true;
+            user_input = true;
             if matches!(
                 event,
                 UiEvent::Resize(_, _) | UiEvent::FocusGained | UiEvent::FocusLost

@@ -110,7 +110,6 @@ impl App {
                         ),
                         self.workspace.version(),
                     );
-                    self.notify_message(self.message("opening_file", &[]), false);
                 }
                 Err(error) => self.show_error(error),
             }

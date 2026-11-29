@@ -821,7 +821,7 @@ impl TestSession {
                 .as_ref()
                 .unwrap_err()
                 .to_string()
-                .contains("exit snapshot was not saved"),
+                .contains("wasn't saved on quit"),
             "unexpected shutdown result: {result:?}"
         );
         let accepted = self.application.persistence.pending();
