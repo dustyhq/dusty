@@ -459,8 +459,14 @@ pub enum DashboardPanel {
 pub struct DashboardWorkspace {
     /// Recently opened files in any project, newest first.
     pub recent_files: Vec<DashboardFile>,
-    /// The workspace's changed files, or `None` outside a Git repository.
+    /// Recent history has been checked, so an empty list is final.
+    pub recent_checked: bool,
+    /// The workspace's changed files, once the status has been checked.
     pub changes: Option<DashboardChanges>,
+    /// Git confirmed this workspace is outside a repository.
+    pub not_repository: bool,
+    /// The branch for the displayed changes, if known.
+    pub branch: Option<String>,
     /// This workspace first, then other projects Dusty has opened.
     pub projects: Vec<DashboardProject>,
     /// The last commit's subject and when it was made, such as `3h ago`.
@@ -1511,6 +1517,13 @@ pub struct YankHighlight {
     pub until: std::time::Instant,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// Whether the startup file read has taken long enough to show a hint.
+pub enum StartupFile {
+    Waiting,
+    Slow,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct UiState {
     pub media: std::collections::HashMap<crate::editor::BufferId, media::MediaPane>,
@@ -1519,6 +1532,7 @@ pub struct UiState {
     pub chrome: chrome::ChromeLayout,
     pub surface_content: crate::render::SurfaceContentGeometry,
     pub dashboard: bool,
+    pub startup_file: Option<StartupFile>,
     pub prompt: Option<PromptState>,
     pub notification: Option<String>,
     pub notification_error: bool,
@@ -2336,26 +2350,33 @@ pub fn render_with_documentation_geometry(
                 ..area
             })
         });
-    let content_bounds = if (ui.dashboard || state.active_view().is_none()) && !dashboard_floating {
+    let show_dashboard = ui.dashboard || state.active_view().is_none() && ui.startup_file.is_none();
+    let content_bounds = if show_dashboard && !dashboard_floating {
         compositor.map(dashboard_rect)
     } else {
         workspace
     };
     let content_width = content_bounds.map_or(width, |bounds| bounds.width);
     let content_height = content_bounds.map_or(workspace_height, |bounds| bounds.height);
-    let content = if dashboard_floating && (ui.dashboard || state.active_view().is_none()) {
+    let content = if ui.startup_file.is_some() || show_dashboard && dashboard_floating {
+        let mut grid = CellGrid::new_with_policy(
+            content_width,
+            content_height,
+            CONTROL_CHARACTER_REPLACEMENT,
+            ZERO_WIDTH_REPLACEMENT,
+            config.editor.ambiguous_width == AmbiguousWidth::Wide,
+        );
+        if ui.startup_file == Some(StartupFile::Slow)
+            && let Some(message) = config.messages.get("opening_file")
+        {
+            grid.put_text(0, 0, message, Style::Muted);
+        }
         Frame {
             graphics: Vec::new(),
-            grid: CellGrid::new_with_policy(
-                content_width,
-                content_height,
-                CONTROL_CHARACTER_REPLACEMENT,
-                ZERO_WIDTH_REPLACEMENT,
-                config.editor.ambiguous_width == AmbiguousWidth::Wide,
-            ),
+            grid,
             cursor: None,
         }
-    } else if ui.dashboard || state.active_view().is_none() {
+    } else if show_dashboard {
         render_dashboard(
             &state.workspace_root,
             ui,
@@ -2537,7 +2558,8 @@ pub fn render_with_documentation_geometry(
             if render_non_tiled_editor_window(&mut frame, state, ui, config, projected) {
                 continue;
             }
-            if compositor.surfaces.dashboard == Some(projected.window) {
+            if ui.startup_file.is_none() && compositor.surfaces.dashboard == Some(projected.window)
+            {
                 let rect = projected.rect;
                 let dashboard = render_dashboard(
                     &state.workspace_root,

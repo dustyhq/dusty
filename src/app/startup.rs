@@ -3,6 +3,7 @@
 use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use thiserror::Error;
 
@@ -367,6 +368,7 @@ use crate::app::debugger::Debugger;
 use crate::app::diagnostics::MAXIMUM_DIAGNOSTICS;
 use crate::app::diagnostics::MAXIMUM_DIAGNOSTICS_PER_URI;
 use crate::app::documents::Documents;
+use crate::app::documents::StartupRead;
 use crate::app::documents::VFS_QUEUE_CAPACITY;
 use crate::app::input::InputState;
 use crate::app::persistence::PERSISTENCE_QUEUE_CAPACITY;
@@ -388,6 +390,7 @@ use crate::files::VfsWorker;
 use crate::persistence::PersistenceWorker;
 use crate::tools::RegistryWorker;
 use crate::ui::UiState;
+use crate::ui::render::StartupFile;
 use crate::workspace::WorkspaceId;
 use crate::workspace::WorkspaceState;
 
@@ -611,14 +614,21 @@ impl App {
     }
 }
 
+const STARTUP_FRAME_WAIT: Duration = Duration::from_millis(300);
+
 impl App {
-    pub(in crate::app) fn draw_before_startup_reads(
-        &mut self,
-        draw: impl FnOnce(&Self) -> Result<bool, crate::ui::TerminalError>,
-    ) -> Result<bool, crate::ui::TerminalError> {
-        let painted = draw(self)?;
-        self.queue_startup_reads();
-        Ok(painted)
+    pub(in crate::app) fn sync_startup_file(&mut self, elapsed: Duration) {
+        let opening = (self.documents.startup_primary_pending()
+            && self
+                .documents
+                .startup_activation(&self.state, &self.window_session)
+            && !self.window_session.dashboard_visible())
+        .then_some(if elapsed < STARTUP_FRAME_WAIT {
+            StartupFile::Waiting
+        } else {
+            StartupFile::Slow
+        });
+        self.ui.set(opening, |ui| &mut ui.startup_file);
     }
 
     pub(in crate::app) fn queue_startup_reads(&mut self) {
@@ -634,6 +644,7 @@ impl App {
     }
     pub(in crate::app) fn open_startup_document(
         &mut self,
+        read: &StartupRead,
         text: TextBuffer,
         path: PathBuf,
     ) -> Result<crate::editor::BufferId, String> {
@@ -642,7 +653,9 @@ impl App {
         let mut candidate = self.state.draft();
         let activate = self
             .documents
-            .startup_activation(&self.state, &self.window_session);
+            .startup_activation(&self.state, &self.window_session)
+            && (read.primary
+                || self.state.active_view().is_none() && !self.documents.startup_primary_pending());
         let buffer = if activate {
             candidate.open_document(text, path.clone())?.0
         } else {
@@ -659,13 +672,16 @@ impl App {
     }
     pub(super) fn open_startup_media(
         &mut self,
+        read: &StartupRead,
         path: PathBuf,
         kind: dusty_media::MediaKind,
         bytes: u64,
     ) -> Result<crate::editor::BufferId, String> {
         let activate = self
             .documents
-            .startup_activation(&self.state, &self.window_session);
+            .startup_activation(&self.state, &self.window_session)
+            && (read.primary
+                || self.state.active_view().is_none() && !self.documents.startup_primary_pending());
         let buffer = self.open_media(path, kind, bytes, activate)?;
         if activate {
             self.documents
@@ -681,6 +697,7 @@ impl App {
             .documents
             .take_startup_primary(&self.state.window_version(), self.workspace.root_revision())
             && activate
+            && self.state.active_buffer_id() != Some(buffer)
             && self.state.buffers.contains_key(buffer)
         {
             if let Err(error) = self

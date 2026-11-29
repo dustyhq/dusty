@@ -160,56 +160,59 @@ pub fn snapshot(choice: &ThemeChoice) -> Result<String, String> {
     serde_json::to_string(&value).map_err(|e| e.to_string())
 }
 
+/// Validates a theme saved in the editor state and resolves bundled themes from this build.
+pub fn decode_snapshot(source: &str) -> Result<ThemeChoice, String> {
+    if source.len() > 128 * 1024 {
+        return Err(
+            "Your saved theme is too large to load. Dusty is using the theme from Settings."
+                .to_string(),
+        );
+    }
+    // A bundled theme comes from this build, so a copy saved by an older one, with
+    // fields since removed, still restores and picks up the new colours.
+    let mut saved: serde_json::Value = serde_json::from_str(source).map_err(|e| {
+        format!("Couldn't read your saved theme. Dusty is using the theme from Settings: {e}")
+    })?;
+    let bundled = saved
+        .as_object_mut()
+        .and_then(|object| object.remove("bundled"))
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false);
+    let choice = bundled
+        .then(|| {
+            saved
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .and_then(bundled_named)
+        })
+        .flatten();
+    let path = choice.as_ref().map(|choice| choice.path.clone());
+    let theme: ThemeConfig = match choice {
+        Some(choice) => choice.theme,
+        None => serde_json::from_value(saved).map_err(|e| {
+            format!("Couldn't read your saved theme. Dusty is using the theme from Settings: {e}")
+        })?,
+    };
+    if !valid_theme_name(&theme.name) {
+        return Err(
+            "Couldn't read your saved theme name. Dusty is using the theme from Settings.".into(),
+        );
+    }
+    theme.validate().map_err(|error| {
+        format!("Couldn't load your saved theme. Dusty is using the theme from Settings: {error}")
+    })?;
+    Ok(ThemeChoice {
+        path: path.unwrap_or_else(|| format!("<editor-state:theme:{}>", theme.name).into()),
+        theme,
+    })
+}
+
 pub(super) fn discover(request: ThemeRead) {
     if request.cancelled.load(Ordering::Acquire) {
         return;
     }
     if let ThemeReadSource::Saved(source) = &request.source {
-        let result = (|| {
-            if source.len() > 128 * 1024 {
-                return Err("Your saved theme is too large to load. Dusty is using the theme from Settings.".to_string());
-            }
-            // A bundled theme comes from this build, so a copy saved by an older one, with
-            // fields since removed, still restores and picks up the new colours.
-            let mut saved: serde_json::Value = serde_json::from_str(source).map_err(|e| {
-                format!(
-                    "Couldn't read your saved theme. Dusty is using the theme from Settings: {e}"
-                )
-            })?;
-            let bundled = saved
-                .as_object_mut()
-                .and_then(|object| object.remove("bundled"))
-                .and_then(|value| value.as_bool())
-                .unwrap_or(false);
-            let choice = bundled
-                .then(|| {
-                    saved
-                        .get("name")
-                        .and_then(serde_json::Value::as_str)
-                        .and_then(bundled_named)
-                })
-                .flatten();
-            let path = choice.as_ref().map(|choice| choice.path.clone());
-            let theme: ThemeConfig = match choice {
-                Some(choice) => choice.theme,
-                None => serde_json::from_value(saved)
-                    .map_err(|e| format!("Couldn't read your saved theme. Dusty is using the theme from Settings: {e}"))?,
-            };
-            if !valid_theme_name(&theme.name) {
-                return Err(
-                    "Couldn't read your saved theme name. Dusty is using the theme from Settings."
-                        .into(),
-                );
-            }
-            theme.validate().map_err(|error| format!(
-                "Couldn't load your saved theme. Dusty is using the theme from Settings: {error}"
-            ))?;
-            Ok(ThemeChoice {
-                path: path.unwrap_or_else(|| format!("<editor-state:theme:{}>", theme.name).into()),
-                theme,
-            })
-        })();
-        let catalog = match result {
+        let catalog = match decode_snapshot(source) {
             Ok(choice) => ThemeCatalog {
                 choices: vec![choice],
                 diagnostics: vec![],

@@ -276,8 +276,8 @@ impl App {
 
         let terminals = self.terminal_session.descriptions();
         let mut signature = self.native_surface_signature();
-        signature.dashboard_visible =
-            self.window_session.dashboard_visible() || candidate.topology().active_tab().is_none();
+        signature.dashboard_visible = self.window_session.dashboard_visible()
+            || candidate.topology().active_tab().is_none() && self.ui.startup_file.is_none();
         let title = self.message("explorer_title", &[]);
         let descriptions = NativeDescriptions {
             signature,

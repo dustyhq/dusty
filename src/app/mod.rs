@@ -353,6 +353,7 @@ pub fn run_interactive(
         application.reconcile_editor_windows();
         application.load_persistence();
     }
+    application.queue_startup_reads();
     let terminal_ui = &application.configuration.settings().ui;
     let mut terminal = TerminalSession::enter(
         TerminalOptions {
@@ -379,10 +380,12 @@ pub fn run_interactive(
     let mut input_arrived = true;
     // A key, click or resize since the last frame; the first frame may wait, input never.
     let mut user_input = false;
+    let started = application.clock.monotonic();
     while !application.should_quit {
         let git_file_open = application.git_file_open;
         application.process_vfs_results();
         input_arrived |= application.git_file_open != git_file_open;
+        application.queue_startup_reads();
         application.process_input_replacement();
         application.process_select_replacement();
         // Git commands need status from the start, not only once a file or the tree is open.
@@ -446,6 +449,11 @@ pub fn run_interactive(
         application.update_picker_loading_hint();
         application.update_yank_highlight();
         application.update_live_crash_snapshot();
+        let startup_elapsed = application
+            .clock
+            .monotonic()
+            .saturating_duration_since(started);
+        application.sync_startup_file(startup_elapsed);
         application.reconcile_editor_windows();
         application.preview_substitute();
         application.reconcile_git_signs();
@@ -472,7 +480,10 @@ pub fn run_interactive(
             application.window_session.height(),
         );
         let logo_frame = application.ui.dashboard_logo_frame;
-        let holding = application.hold_first_frame(user_input);
+        let holding = application.hold_first_frame(user_input)
+            || drawn.is_none()
+                && !user_input
+                && application.ui.startup_file == Some(crate::ui::render::StartupFile::Waiting);
         let git_frame = if application.git_screen_visible
             && (input_arrived || terminal.needs_full_draw() || drawn != Some(inputs))
         {
@@ -484,26 +495,21 @@ pub fn run_interactive(
         } else {
             None
         };
-        application.draw_before_startup_reads(|application| {
-            if holding {
-                Ok(false)
-            } else if input_arrived
+        if !holding
+            && (input_arrived
                 || terminal.needs_full_draw()
                 || drawn != Some(inputs)
-                || drawn_logo != Some(logo_frame)
-            {
-                drawn = Some(inputs);
-                drawn_logo = Some(logo_frame);
-                let mut frame = application.render_editor_frame();
-                application.project_mode_cursor(&mut frame);
-                if let Some((rect, git_frame)) = &git_frame {
-                    crate::git::screen::GitScreen::compose(&mut frame, *rect, git_frame);
-                }
-                terminal.draw(&frame)
-            } else {
-                Ok(false)
+                || drawn_logo != Some(logo_frame))
+        {
+            drawn = Some(inputs);
+            drawn_logo = Some(logo_frame);
+            let mut frame = application.render_editor_frame();
+            application.project_mode_cursor(&mut frame);
+            if let Some((rect, git_frame)) = &git_frame {
+                crate::git::screen::GitScreen::compose(&mut frame, *rect, git_frame);
             }
-        })?;
+            terminal.draw(&frame)?;
+        }
         input_arrived &= holding;
         user_input &= holding;
         application.schedule_recovery_work();

@@ -155,7 +155,7 @@ pub(super) fn render_dashboard(
             cursor: None,
         };
     }
-    let layout = DashboardLayout::new(root, ui, configured, editor_config, width, height);
+    let layout = DashboardLayout::new(ui, configured, editor_config, width, height);
     let mut screen = Screen {
         grid,
         ui,
@@ -197,7 +197,6 @@ pub(super) fn render_dashboard(
 
 /// The action area relative to the dashboard and the number of columns drawn in it.
 pub fn dashboard_start_grid(
-    root: &Path,
     ui: &UiState,
     configured: &DashboardConfig,
     config: &Config,
@@ -207,7 +206,7 @@ pub fn dashboard_start_grid(
     if width < configured.minimum_width || height < configured.minimum_height {
         return None;
     }
-    let layout = DashboardLayout::new(root, ui, configured, config, width, height);
+    let layout = DashboardLayout::new(ui, configured, config, width, height);
     let (_, start) = layout
         .boxes
         .iter()
@@ -236,7 +235,6 @@ struct DashboardLayout {
 
 impl DashboardLayout {
     fn new(
-        root: &Path,
         ui: &UiState,
         configured: &DashboardConfig,
         config: &Config,
@@ -254,7 +252,7 @@ impl DashboardLayout {
             height
         };
         let (logo, boxes) = if shown.len() == ALL_PANELS.len() {
-            let logo = HeaderLogo::fit(root, ui, configured, config, block, height);
+            let logo = HeaderLogo::fit(ui, configured, config, block, height);
             let top = logo.as_ref().map_or(5, |logo| logo.rows().max(5) + 2);
             (
                 logo,
@@ -301,7 +299,6 @@ enum LogoArt {
 
 impl HeaderLogo {
     fn fit(
-        root: &Path,
         ui: &UiState,
         configured: &DashboardConfig,
         config: &Config,
@@ -333,12 +330,14 @@ impl HeaderLogo {
             return None;
         }
 
-        let icons = config.ui.explorer.icon_mode == ExplorerIconMode::NerdFont;
-        let mut info_width = workspace_line_width(root, ui.git_branch.as_deref(), icons, ambiguous);
-        if configured.show_version {
-            info_width += width(&dashboard_version(configured));
-        }
-        (info_width + gap + usize::from(HEADER_TEXT_GAP) <= room).then_some(Self {
+        // The branch and workspace name are clipped into the room beside the logo;
+        // their contents must not move the boxes.
+        let version_width = if configured.show_version {
+            width(&dashboard_version(configured)) + usize::from(HEADER_TEXT_GAP)
+        } else {
+            0
+        };
+        (version_width + gap + 4 <= room).then_some(Self {
             art,
             info_offset: u16::try_from(art_width + gap).ok()?,
         })
@@ -369,19 +368,6 @@ fn dashboard_version(configured: &DashboardConfig) -> String {
 
 fn branch_icon(icons: bool) -> &'static str {
     if icons { "\u{e0a0} " } else { "" }
-}
-
-fn workspace_line_width(
-    root: &Path,
-    branch: Option<&str>,
-    icons: bool,
-    ambiguous: AmbiguousWidth,
-) -> usize {
-    let width = |text: &str| cell_text_width(text, ambiguous);
-    width(&directory_name(root))
-        + branch.map_or(0, |branch| {
-            width(HEADER_SEPARATOR) + width(branch_icon(icons)) + width(branch)
-        })
 }
 
 fn display_width(text: &str, ambiguous: AmbiguousWidth) -> u16 {
@@ -586,25 +572,9 @@ impl Screen<'_> {
             }
             identity.push_str(&version);
         }
-        let identity = if self.configured.show_identity
-            && let Some(branch) = self.ui.git_branch.as_deref()
-            && workspace_line_width(self.root, Some(branch), self.icons, self.ambiguous)
-                + usize::from(self.cell_width(&identity))
-                + usize::from(HEADER_TEXT_GAP)
-                > usize::from(right - x)
-        {
-            // Keep the optional label from taking cells the branch needs.
-            if self.configured.show_version {
-                version.as_str()
-            } else {
-                ""
-            }
-        } else {
-            identity.as_str()
-        };
         if !identity.is_empty() {
-            let identity_x = right.saturating_sub(self.cell_width(identity));
-            self.put(identity_x, 1, identity, Style::Muted, right);
+            let identity_x = right.saturating_sub(self.cell_width(&identity));
+            self.put(identity_x, 1, &identity, Style::Muted, right);
             name_right = identity_x.saturating_sub(HEADER_TEXT_GAP);
         }
         self.draw_workspace_line(x, 1, name_right);
@@ -615,10 +585,12 @@ impl Screen<'_> {
     /// The workspace's name, its branch and how many files differ from it.
     fn draw_workspace_line(&mut self, x: u16, y: u16, right: u16) {
         let mut x = self.put(x, y, &directory_name(self.root), Style::Default, right);
-        if let Some(branch) = &self.ui.git_branch {
+        if let Some(branch) = &self.ui.dashboard_workspace.branch {
             let icon = branch_icon(self.icons);
             x = self.put(x, y, HEADER_SEPARATOR, Style::Muted, right);
-            x = self.put(x, y, &format!("{icon}{branch}"), Style::Accent, right);
+            let room = usize::from(right.saturating_sub(x));
+            let branch = ellipsized(&format!("{icon}{branch}"), room, self.ambiguous);
+            x = self.put(x, y, &branch, Style::Accent, right);
         }
         let ui = self.ui;
         let Some(changes) = &ui.dashboard_workspace.changes else {
@@ -690,7 +662,7 @@ impl Screen<'_> {
             x = self.put(x, 0, " · ", Style::Muted, right);
         }
         x = self.put(x, 0, &directory_name(self.root), Style::Default, right);
-        if let Some(branch) = &self.ui.git_branch {
+        if let Some(branch) = &self.ui.dashboard_workspace.branch {
             x = self.put(x, 0, " · ", Style::Muted, right);
             self.put(x, 0, branch, Style::Accent, right);
         }
@@ -760,7 +732,7 @@ impl Screen<'_> {
                     "1-9"
                 };
                 let content = self.draw_box(rect, "Recent files", hint, focused);
-                if workspace.recent_files.is_empty() {
+                if workspace.recent_checked && workspace.recent_files.is_empty() {
                     self.put_empty(&content, "Files you open show up here");
                 }
                 for (row, index) in visible_rows(&content, workspace.recent_files.len(), selected) {
@@ -768,10 +740,13 @@ impl Screen<'_> {
                 }
             }
             DashboardPanel::Changes => {
-                let branch = ui.git_branch.as_deref().unwrap_or_default();
+                let branch = workspace.branch.as_deref().unwrap_or_default();
                 let content = self.draw_box(rect, "Changes", branch, focused);
                 match &workspace.changes {
-                    None => self.put_empty(&content, "Not a Git repository"),
+                    None if workspace.not_repository => {
+                        self.put_empty(&content, "Not a Git repository");
+                    }
+                    None => {}
                     Some(changes) if changes.files.is_empty() => self.put_empty(&content, "clean"),
                     Some(changes) => {
                         for (row, index) in visible_rows(&content, changes.files.len(), selected) {
@@ -782,15 +757,7 @@ impl Screen<'_> {
             }
             DashboardPanel::Projects => {
                 let content = self.draw_box(rect, "Projects", "", focused);
-                let names = workspace
-                    .projects
-                    .iter()
-                    .map(|project| self.width(&project.name))
-                    .max()
-                    .unwrap_or(0);
-                let path_offset = names
-                    .saturating_add(3)
-                    .min(content.right.saturating_sub(content.x) / 3);
+                let path_offset = content.right.saturating_sub(content.x) / 3;
                 for (row, index) in visible_rows(&content, workspace.projects.len(), selected) {
                     self.draw_project(&content, row, index, path_offset, selected == Some(index));
                 }
@@ -883,8 +850,12 @@ impl Screen<'_> {
             .iter()
             .map(|(text, _)| self.width(text) + 1)
             .sum::<u16>();
-        let mut x = right.saturating_sub(counts_width.saturating_sub(1));
-        let counts_x = x;
+        // Keep the path width independent of whether the counts are available.
+        let counts_room = (right.saturating_sub(content.x) / 3).min(16);
+        let counts_x = right.saturating_sub(counts_room);
+        let mut x = right
+            .saturating_sub(counts_width.saturating_sub(1))
+            .max(counts_x);
         for (text, style) in counts {
             x = self.put(x, y, &text, tone(style, selected), right) + 1;
         }
@@ -909,14 +880,17 @@ impl Screen<'_> {
         }
         let right = content.right;
         let path_x = content.x + path_offset;
-        let mut path_right = right;
+        let branch_room = right.saturating_sub(path_x) / 2;
+        let path_right = right.saturating_sub(branch_room);
         if let Some(branch) = &project.branch {
-            // A long branch name takes at most half the room after the name.
-            let icon = if self.icons { "\u{e0a0} " } else { "" };
-            let room = usize::from(right.saturating_sub(path_x) / 2);
-            let branch = ellipsized(&format!("{icon}{branch}"), room, self.ambiguous);
-            path_right = right.saturating_sub(self.width(&branch));
-            self.put(path_right, y, &branch, tone(Style::Accent, selected), right);
+            let icon = branch_icon(self.icons);
+            let branch = ellipsized(
+                &format!("{icon}{branch}"),
+                usize::from(branch_room),
+                self.ambiguous,
+            );
+            let branch_x = right.saturating_sub(self.width(&branch));
+            self.put(branch_x, y, &branch, tone(Style::Accent, selected), right);
         }
         self.put(
             content.x,

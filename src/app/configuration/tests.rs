@@ -711,12 +711,17 @@ pub(in crate::app) fn theme_picker_previews_cancels_applies_and_never_overwrites
     .unwrap();
     restarted.load_persistence();
     let deadline = Instant::now() + Duration::from_secs(20);
-    while restarted.configuration.theme() != &amber {
+    assert!(
+        restarted
+            .persistence
+            .hold_for_startup_restore(restarted.clock.monotonic())
+    );
+    while restarted.persistence.loading() {
         restarted.process_persistence_events();
-        restarted.process_theme_results();
         assert!(Instant::now() < deadline);
         thread::sleep(Duration::from_millis(1));
     }
+    assert_eq!(restarted.configuration.theme(), &amber);
     assert_eq!(restarted.configuration.settings(), &original_settings);
     assert!(
         restarted

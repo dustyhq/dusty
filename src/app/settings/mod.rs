@@ -515,8 +515,8 @@ impl App {
             }
             self.settings_status(error, true);
         } else if save.setup {
+            // The editor or dashboard under Setup stays as it was.
             self.ui.settings = None;
-            self.set_dashboard_visibility(true);
         } else if let Some(status) = save.success {
             self.settings_status(status, false);
         }

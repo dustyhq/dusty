@@ -105,19 +105,23 @@ pub(in crate::app) struct Persistence {
     startup_wait: Option<std::time::Instant>,
 }
 /// How long the first frame waits for the last session before drawing what is there.
-const STARTUP_RESTORE_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+const STARTUP_RESTORE_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
 
 impl Persistence {
     /// Whether the first frame should still wait for the last session to come back.
     pub(in crate::app) fn hold_for_startup_restore(&mut self, now: std::time::Instant) -> bool {
         let waiting = self
             .startup_wait
-            .is_some_and(|until| now < until && self.restoring());
+            .is_some_and(|until| now < until && (self.loading() || self.restoring()));
         if !waiting {
             self.startup_wait = None;
         }
         waiting
     }
+    pub(in crate::app) fn loading(&self) -> bool {
+        self.pending.is_some_and(|(_, saving)| !saving)
+    }
+
     pub(in crate::app) fn stop_startup_wait(&mut self) {
         self.startup_wait = None;
     }
@@ -568,9 +572,7 @@ impl App {
         ) {
             self.ui.config_diagnostic = Some(error);
         } else {
-            if startup {
-                self.persistence.startup_wait = Some(self.clock.monotonic() + STARTUP_RESTORE_WAIT);
-            }
+            self.persistence.startup_wait = Some(self.clock.monotonic() + STARTUP_RESTORE_WAIT);
             self.tooling.begin_restore();
             self.debugger_session.begin_restore();
             self.configuration.begin_theme_restore();
@@ -934,10 +936,15 @@ impl App {
                 Ok(mut state) => {
                     let session = state.session.clone();
                     self.tooling.restore(&state.metadata);
-                    if let Err(error) = self
-                        .configuration
-                        .restore_theme(state.metadata.get("ui.theme.snapshot").map(String::as_str))
-                    {
+                    let snapshot = state.metadata.get("ui.theme.snapshot").map(String::as_str);
+                    let theme = if self.session_load_requested {
+                        self.configuration.restore_theme(snapshot)
+                    } else {
+                        // The state came from the persistence worker; decode the bounded
+                        // snapshot here so the first draw doesn't wait for another worker.
+                        self.configuration.restore_startup_theme(snapshot)
+                    };
+                    if let Err(error) = theme {
                         self.ui.config_diagnostic = Some(error);
                     }
                     if let Some(session) = &session {

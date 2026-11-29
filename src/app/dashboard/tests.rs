@@ -15,6 +15,19 @@ use std::time::Duration;
 #[cfg(unix)]
 use std::time::Instant;
 
+fn wait_dashboard(app: &mut crate::app::App) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    app.sync_dashboard_ui();
+    while app.dashboard.reading.is_some() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "dashboard read timed out"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        app.sync_dashboard_ui();
+    }
+}
+
 #[test]
 fn showing_the_last_editor_dismisses_the_dashboard() {
     let (_app_dirs, mut app) = app();
@@ -83,7 +96,7 @@ fn the_dashboard_lists_recent_files_with_their_projects_and_this_workspace_first
         app.persistence
             .record_recent(path, now - minutes_ago * 60, 256);
     }
-    app.sync_dashboard_ui();
+    wait_dashboard(&mut app);
     let first_name = first.file_name().unwrap().to_string_lossy().into_owned();
     let summary = &app.ui.dashboard_workspace;
     let files = summary
@@ -107,14 +120,7 @@ fn the_dashboard_lists_recent_files_with_their_projects_and_this_workspace_first
         ]
     );
     assert_eq!(summary.projects[0].path, second_path);
-    // Other projects appear once the background read confirms they still exist.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while app.ui.dashboard_workspace.projects.len() < 2 {
-        assert!(std::time::Instant::now() < deadline);
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        app.sync_dashboard_ui();
-    }
-    assert_eq!(app.ui.dashboard_workspace.projects[1].path, first);
+    assert_eq!(summary.projects[1].path, first);
 }
 
 #[cfg(unix)]
@@ -224,7 +230,7 @@ fn recent_files_saved_without_an_open_time_show_no_age() {
         ..crate::persistence::PersistedState::default()
     };
     app.persistence.restore_history(&mut saved);
-    app.sync_dashboard_ui();
+    wait_dashboard(&mut app);
     let file = &app.ui.dashboard_workspace.recent_files[0];
     assert_eq!((file.label.as_str(), file.age.as_str()), ("notes.md", ""));
 }
@@ -245,7 +251,7 @@ fn ctrl_hjkl_move_between_boxes_and_enter_and_numbers_open_the_right_file() {
         for name in ["c.txt", "b.txt", "a.txt"] {
             app.persistence.record_recent(root.join(name), 0, 256);
         }
-        app.sync_dashboard_ui();
+        wait_dashboard(app);
         assert_eq!(app.active_input_context(), "dashboard");
     };
     let focus = |driver: &mut TestSession| {

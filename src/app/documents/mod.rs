@@ -74,6 +74,7 @@ struct StartupIntent {
 pub(in crate::app) struct StartupRead {
     owner: Arc<()>,
     request: RequestId,
+    pub(in crate::app) primary: bool,
 }
 pub(in crate::app) enum DocumentEvent {
     Legacy(VfsResult),
@@ -177,7 +178,7 @@ impl Documents {
             self.startup_activate &=
                 windows.navigation_current(stamp, &editor.window_version(), editor.active_view());
         } else {
-            // New startup files were opened synchronously and need no read read.
+            // New startup files were opened synchronously and need no read.
             self.primary = self.primary_path.as_ref().and_then(|path| {
                 editor
                     .buffers
@@ -200,6 +201,10 @@ impl Documents {
         editor.revision().is_some()
             && self.editor.same_editor(editor)
             && self.root_revision == root_revision
+    }
+    pub(in crate::app) fn startup_primary_pending(&self) -> bool {
+        self.startup.iter().any(|(_, primary)| *primary)
+            || self.pending_startup.values().any(|intent| intent.primary)
     }
     pub(in crate::app) fn has_startup_work(&self) -> bool {
         !self.startup.is_empty() || !self.pending_startup.is_empty()
@@ -347,6 +352,7 @@ impl Documents {
                     read: StartupRead {
                         owner: self.owner.clone(),
                         request: id,
+                        primary: intent.primary,
                     },
                     path,
                     text,
@@ -1167,10 +1173,10 @@ impl App {
                 Ok(Some(DocumentEvent::Startup { read, path, text })) => {
                     let buffer = match text.and_then(|opened| match opened {
                         crate::app::media::OpenedFile::Text(text) => {
-                            self.open_startup_document(text, path)
+                            self.open_startup_document(&read, text, path)
                         }
                         crate::app::media::OpenedFile::Media(kind, bytes) => {
-                            self.open_startup_media(path, kind, bytes)
+                            self.open_startup_media(&read, path, kind, bytes)
                         }
                     }) {
                         Ok(buffer) => Some(buffer),

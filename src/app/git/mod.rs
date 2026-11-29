@@ -66,6 +66,7 @@ pub(super) struct Git {
     status_request_id: Option<GitStatusRequestId>,
     status_root_revision: Option<u64>,
     status_snapshot: Option<GitStatusSnapshot>,
+    not_repository: bool,
     branch: Option<String>,
     decorations: BTreeMap<PathBuf, GitFileStatus>,
     silent: bool,
@@ -167,6 +168,9 @@ pub(super) struct HunkReady {
 impl Git {
     pub(in crate::app) fn status(&self) -> Option<&GitStatusSnapshot> {
         self.status_snapshot.as_ref()
+    }
+    pub(in crate::app) fn not_repository(&self) -> bool {
+        self.not_repository
     }
     /// The checked-out branch as of the last status result.
     pub(in crate::app) fn branch(&self) -> Option<&str> {
@@ -292,6 +296,7 @@ impl Git {
         self.status_request_id = None;
         self.status_root_revision = None;
         self.status_snapshot = None;
+        self.not_repository = false;
         self.branch = None;
         self.decorations.clear();
         self.silent = false;
@@ -387,6 +392,7 @@ impl Git {
             Err(error) => {
                 let report = !self.silent;
                 self.clear();
+                self.not_repository = matches!(error, crate::git::GitStatusError::NotRepository);
                 if report {
                     Err(error.to_string())
                 } else {

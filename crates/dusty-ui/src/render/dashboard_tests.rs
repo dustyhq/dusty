@@ -271,8 +271,10 @@ fn workspace_ui() -> UiState {
     UiState {
         dashboard: true,
         dashboard_actions: bundled_actions(),
-        git_branch: Some("master".into()),
         dashboard_workspace: DashboardWorkspace {
+            branch: Some("master".into()),
+            recent_checked: true,
+            not_repository: false,
             recent_files: vec![
                 file("src/count.rs", None, "2m"),
                 file("README.md", None, "1h"),
@@ -568,46 +570,28 @@ fn shorter_windows_drop_the_wordmark_before_the_boxes() {
     loaded.dashboard.show_version = false;
     let mut ui = ui;
     let branch = "b".repeat(71);
-    ui.git_branch = Some(branch.clone());
+    ui.dashboard_workspace.branch = Some(branch.clone());
     let (_, rows) = draw_with(&ui, &loaded.dashboard, &loaded.config, 100, 24);
     assert_eq!(rows[1].trim(), format!("tally · {branch} · 1 new"));
 }
 
 #[test]
-fn the_text_wordmark_keeps_the_full_branch_and_version() {
+fn a_long_branch_does_not_move_the_logo_or_boxes() {
     let mut ui = workspace_ui();
     let mut loaded = crate::config::load_bundled_config();
     loaded.config.ui.explorer.icon_mode = ExplorerIconMode::Ascii;
-    let long_version = "v0123456789012345678901234567890123456";
-    for (branch, version, label) in [
-        ("feature/start-grid".to_owned(), version(), "dusty "),
-        ("master".to_owned(), long_version.to_owned(), "dusty "),
-        ("b".repeat(73), version(), ""),
-    ] {
-        ui.git_branch = Some(branch.clone());
-        loaded.dashboard.version_format.clone_from(&version);
-        let (_, rows) = draw_with(&ui, &loaded.dashboard, &loaded.config, 100, 30);
-        assert!(!rows.iter().any(|row| row.contains("██")), "{rows:#?}");
-        assert!(
-            rows[1].starts_with(&format!("    tally · {branch}")),
-            "{}",
-            rows[1]
-        );
-        assert!(
-            rows[1].trim_end().ends_with(&format!("{label}{version}")),
-            "{}",
-            rows[1]
-        );
-        if label.is_empty() {
-            assert!(!rows[1].contains("dusty"), "{}", rows[1]);
-        }
+    ui.dashboard_workspace.branch = None;
+    let (before, initial) = draw_configured(&ui, &loaded.dashboard, &loaded.config, 100, 35);
+    ui.dashboard_workspace.branch = Some("feature/".to_owned() + &"b".repeat(60));
+    let (after, updated) = draw_configured(&ui, &loaded.dashboard, &loaded.config, 100, 35);
+    assert!(matches!(style(&before, 9, 3), Style::Pixels(..)));
+    assert_eq!(style(&before, 9, 3), style(&after, 9, 3));
+    for rows in [&initial, &updated] {
+        assert!(rows[10].contains("Recent files"), "{rows:#?}");
+        assert!(rows[4].trim_end().ends_with(&version()), "{}", rows[4]);
     }
-    // With nothing on the right, a branch that reaches the edge is not clipped.
-    loaded.dashboard.show_version = false;
-    let branch = "b".repeat(83);
-    ui.git_branch = Some(branch.clone());
-    let (_, rows) = draw_with(&ui, &loaded.dashboard, &loaded.config, 100, 30);
-    assert_eq!(rows[1].trim(), format!("tally · {branch}"), "{rows:#?}");
+    assert!(updated[4].contains("feature/"), "{}", updated[4]);
+    assert!(updated[4].contains('…'), "{}", updated[4]);
 }
 
 #[test]
@@ -681,7 +665,14 @@ fn the_changes_box_says_when_the_tree_is_clean_or_not_a_repository() {
     assert!(rows[2].contains("master · clean"), "{}", rows[2]);
     assert_eq!(column(&rows[9], "clean"), 83);
     ui.dashboard_workspace.changes = None;
-    ui.git_branch = None;
+    ui.dashboard_workspace.branch = None;
+    let (_, pending) = draw(&ui, 160, 39);
+    assert!(
+        !pending
+            .iter()
+            .any(|row| row.contains("Not a Git repository"))
+    );
+    ui.dashboard_workspace.not_repository = true;
     let (_, rows) = draw(&ui, 160, 39);
     assert_eq!(column(&rows[9], "Not a Git repository"), 83);
     // Without a branch or a status the name stands alone before the version.
@@ -822,6 +813,6 @@ fn a_long_branch_name_gives_way_to_the_project_name_and_path() {
     ui.dashboard_workspace.projects[0].branch = Some("worktree-agent-a87150a942f7389cd".into());
     let (_, rows) = draw(&ui, 100, 30);
     let row = rows.iter().find(|row| row.contains("│ tally")).unwrap();
-    assert!(row.contains("│ tally   /work/tally"), "{row}");
+    assert!(row.contains("/work/tally"), "{row}");
     assert!(row.contains('…'), "{row}");
 }

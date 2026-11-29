@@ -25,9 +25,10 @@ const PROJECT_CANDIDATES_LIMIT: usize = 32;
 /// gone.
 #[derive(Default)]
 pub(in crate::app) struct Dashboard {
+    root: Option<PathBuf>,
     read_for: Option<ReadFor>,
     reading: Option<mpsc::Receiver<GitFacts>>,
-    facts: GitFacts,
+    facts: Option<GitFacts>,
     changes_for: Option<(u64, u64, PathBuf)>,
     changes: Option<DashboardChanges>,
     /// A recent file in another project, opened once the switch to that project finishes.
@@ -43,7 +44,6 @@ struct ReadFor {
     recent_files: Vec<PathBuf>,
 }
 
-#[derive(Default)]
 struct GitFacts {
     lines: BTreeMap<PathBuf, (usize, usize)>,
     last_commit: Option<(String, i64)>,
@@ -61,16 +61,24 @@ struct ProjectFacts {
     branch: Option<String>,
 }
 
-fn read_git_facts(root: &Path, projects: &[PathBuf], recent_files: &[PathBuf]) -> GitFacts {
+fn read_git_facts(read: &ReadFor) -> GitFacts {
     GitFacts {
-        hidden_files: recent_files
+        hidden_files: read
+            .recent_files
             .iter()
             .filter(|file| !file.exists() || crate::app::tutor::in_practice_project(file))
             .cloned()
             .collect(),
-        lines: crate::git::git_line_counts(root, COUNTED_FILES_LIMIT).unwrap_or_default(),
-        last_commit: crate::git::git_last_commit(root),
-        projects: projects
+        lines: if read.status_revision.is_some() {
+            crate::git::git_line_counts(&read.root, COUNTED_FILES_LIMIT).unwrap_or_default()
+        } else {
+            BTreeMap::new()
+        },
+        last_commit: read
+            .status_revision
+            .and_then(|_| crate::git::git_last_commit(&read.root)),
+        projects: read
+            .projects
             .iter()
             .map(|project| {
                 let canonical = project
@@ -131,17 +139,32 @@ impl App {
     /// Gathers what the dashboard shows: the saved recent files, the last Git status, the
     /// workspaces Dusty has opened, and what the worker last read about them.
     pub(in crate::app) fn sync_dashboard_ui(&mut self) {
-        if !self.ui.dashboard && self.state.active_view().is_some() {
+        if !self.ui.dashboard
+            && (self.state.active_view().is_some() || self.ui.startup_file.is_some())
+        {
             return;
         }
         let root = self.state.workspace_root.clone();
+        if self.dashboard.root.as_ref() != Some(&root) {
+            self.dashboard.root = Some(root.clone());
+            self.dashboard.read_for = None;
+            self.dashboard.reading = None;
+            self.dashboard.facts = None;
+            self.dashboard.changes_for = None;
+            self.dashboard.changes = None;
+            self.ui.set(DashboardWorkspace::default(), |ui| {
+                &mut ui.dashboard_workspace
+            });
+        }
+        if self.persistence.loading() {
+            return;
+        }
         let seen = self.workspace.seen_roots();
         let now = self
             .clock
             .system_time()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |since| since.as_secs());
-        let mut summary = DashboardWorkspace::default();
         // This workspace first, then projects in the order their files were last opened.
         let mut projects = vec![root.clone()];
         let mut recent = Vec::new();
@@ -166,9 +189,12 @@ impl App {
         projects.extend(others);
         projects.truncate(PROJECT_CANDIDATES_LIMIT);
 
+        let status = self.git.status().filter(|status| {
+            status.root_revision == self.workspace.root_revision() && status.scope_root == root
+        });
         let read_for = ReadFor {
             root: root.clone(),
-            status_revision: self.git.status().map(|status| status.revision),
+            status_revision: status.map(|status| status.revision),
             projects: projects.clone(),
             recent_files: recent.iter().map(|(file, _)| file.path.clone()).collect(),
         };
@@ -178,16 +204,17 @@ impl App {
             let started = std::thread::Builder::new()
                 .name("dusty-dashboard".into())
                 .spawn(move || {
-                    let facts = read_git_facts(&read.root, &read.projects, &read.recent_files);
+                    let facts = read_git_facts(&read);
                     let _ = sender.send(facts);
                 });
             self.dashboard.read_for = Some(read_for);
+            self.dashboard.facts = None;
             self.dashboard.reading = started.is_ok().then_some(receiver);
         }
         if let Some(receiver) = &self.dashboard.reading {
             match receiver.try_recv() {
                 Ok(facts) => {
-                    self.dashboard.facts = facts;
+                    self.dashboard.facts = Some(facts);
                     self.dashboard.changes_for = None;
                     self.dashboard.reading = None;
                 }
@@ -195,10 +222,17 @@ impl App {
                 Err(mpsc::TryRecvError::Disconnected) => self.dashboard.reading = None,
             }
         }
-        let facts = &self.dashboard.facts;
+        let Some(facts) = &self.dashboard.facts else {
+            // Keep the previous, verified rows for this root until the replacement is ready.
+            return;
+        };
+        let old = &self.ui.dashboard_workspace;
+        let mut summary = DashboardWorkspace {
+            recent_checked: true,
+            ..DashboardWorkspace::default()
+        };
 
-        // Deleted files, and files of tutor practice projects saved by older versions, are
-        // left out once the worker has checked them.
+        // Only publish files that were checked for this list.
         for (file, project) in recent
             .iter()
             .filter(|(file, _)| !facts.hidden_files.contains(&file.path))
@@ -224,22 +258,30 @@ impl App {
             });
         }
 
-        let status = self.git.status().filter(|status| {
-            status.root_revision == self.workspace.root_revision() && status.scope_root == root
-        });
-        let changes_for =
-            status.map(|status| (status.revision, status.root_revision, &status.scope_root));
-        if changes_for
-            != self
-                .dashboard
-                .changes_for
-                .as_ref()
-                .map(|(revision, root_revision, root)| (*revision, *root_revision, root))
-            || (status.is_none() && self.dashboard.changes.is_some())
-        {
-            self.dashboard.changes_for = changes_for
-                .map(|(revision, root_revision, root)| (revision, root_revision, root.clone()));
-            self.dashboard.changes = status.map(|status| {
+        if self.git.not_repository() {
+            summary.not_repository = true;
+        } else if status.is_none() {
+            // A refresh clears the Git worker's current result; that is not a new answer.
+            summary.changes.clone_from(&old.changes);
+            summary.branch.clone_from(&old.branch);
+            summary.last_commit.clone_from(&old.last_commit);
+            summary.not_repository = old.not_repository;
+        }
+        if let Some(status) = status {
+            let changes_for = (status.revision, status.root_revision, &status.scope_root);
+            if self.dashboard.changes.is_none()
+                || self
+                    .dashboard
+                    .changes_for
+                    .as_ref()
+                    .map(|(revision, root_revision, root)| (*revision, *root_revision, root))
+                    != Some(changes_for)
+            {
+                self.dashboard.changes_for = Some((
+                    status.revision,
+                    status.root_revision,
+                    status.scope_root.clone(),
+                ));
                 let (mut changed, mut untracked) = (0, 0);
                 let mut tracked_rows = Vec::new();
                 let mut untracked_rows = Vec::new();
@@ -273,51 +315,53 @@ impl App {
                         }
                     })
                     .collect();
-                DashboardChanges {
+                self.dashboard.changes = Some(DashboardChanges {
                     files,
                     changed,
                     untracked,
-                }
+                });
+            }
+            summary.changes.clone_from(&self.dashboard.changes);
+            summary.branch = self.git.branch().map(str::to_owned);
+            summary.last_commit = facts.last_commit.as_ref().map(|(subject, time)| {
+                let made = u64::try_from(*time).unwrap_or(0);
+                let age = match short_age(now.saturating_sub(made)) {
+                    age if age == "now" => "just now".to_owned(),
+                    age => format!("{age} ago"),
+                };
+                (subject.clone(), age)
             });
         }
-        summary.changes.clone_from(&self.dashboard.changes);
-        summary.last_commit = facts.last_commit.as_ref().map(|(subject, time)| {
-            let made = u64::try_from(*time).unwrap_or(0);
-            let age = match short_age(now.saturating_sub(made)) {
-                age if age == "now" => "just now".to_owned(),
-                age => format!("{age} ago"),
-            };
-            (subject.clone(), age)
-        });
-        // Each folder once, however it was reached; until the worker has looked, only this
-        // workspace is listed.
+        // Each verified folder once, however it was reached.
         let mut listed = Vec::new();
         summary.projects = projects
             .iter()
             .filter_map(|project| {
-                let read = facts.projects.iter().find(|read| read.path == *project);
-                let canonical = match read {
-                    Some(read) => read.canonical.clone()?,
-                    None if *project == root => project.clone(),
-                    None => return None,
-                };
+                let read = facts.projects.iter().find(|read| read.path == *project)?;
+                let canonical = read.canonical.as_ref()?;
                 if listed.contains(&canonical) {
                     return None;
                 }
                 listed.push(canonical);
-                let branch = if *project == root {
-                    self.ui.git_branch.clone()
-                } else {
-                    None
-                };
                 Some(DashboardProject {
                     path: project.clone(),
                     name: directory_name(project),
-                    branch: branch.or_else(|| read.and_then(|read| read.branch.clone())),
+                    branch: read.branch.clone(),
                 })
             })
             .take(DASHBOARD_LIST_LIMIT)
             .collect();
+        let panel = crate::ui::render::dashboard_focus(&self.ui, self.dashboard_panels());
+        let old_paths = row_paths(old, panel);
+        let new_paths = row_paths(&summary, panel);
+        let selected = crate::ui::render::dashboard_selected_row(&self.ui, panel);
+        let row = old_paths
+            .get(selected)
+            .and_then(|path| new_paths.iter().position(|new| new == path))
+            .unwrap_or_else(|| selected.min(new_paths.len().saturating_sub(1)));
+        if panel != DashboardPanel::Start {
+            self.ui.set(row, |ui| &mut ui.dashboard_row);
+        }
         self.ui.set(summary, |ui| &mut ui.dashboard_workspace);
     }
 
@@ -335,7 +379,6 @@ impl App {
     fn start_grid(&self) -> Option<(crate::windows::WindowRect, usize)> {
         let (width, height) = self.dashboard_size();
         crate::ui::render::dashboard_start_grid(
-            &self.state.workspace_root,
             &self.ui,
             self.configuration.dashboard(),
             self.configuration.settings(),
@@ -377,6 +420,28 @@ impl App {
             .open_after_switch
             .take()
             .filter(|file| file.starts_with(root))
+    }
+}
+
+fn row_paths(workspace: &DashboardWorkspace, panel: DashboardPanel) -> Vec<&Path> {
+    match panel {
+        DashboardPanel::RecentFiles => workspace
+            .recent_files
+            .iter()
+            .map(|file| file.path.as_path())
+            .collect(),
+        DashboardPanel::Projects => workspace
+            .projects
+            .iter()
+            .map(|project| project.path.as_path())
+            .collect(),
+        DashboardPanel::Changes => workspace
+            .changes
+            .iter()
+            .flat_map(|changes| &changes.files)
+            .map(|file| file.path.as_path())
+            .collect(),
+        DashboardPanel::Start => Vec::new(),
     }
 }
 

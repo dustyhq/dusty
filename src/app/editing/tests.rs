@@ -27,11 +27,11 @@ use std::time::Instant;
 use tempfile::tempdir;
 
 #[test]
-fn first_frame_renders_before_startup_file_is_queued_and_vfs_then_opens_it() {
+fn startup_holds_the_first_frame_until_the_named_file_opens() {
     let root = tempdir().unwrap();
     let state = tempdir().unwrap();
     let path = root.path().join("startup.txt");
-    fs::write(&path, b"startup\n").expect("startup file");
+    fs::write(&path, b"file contents loaded\n").expect("startup file");
     let mut app = App::new(
         StartupTarget::File {
             workspace_root: root.path().into(),
@@ -49,32 +49,55 @@ fn first_frame_renders_before_startup_file_is_queued_and_vfs_then_opens_it() {
     app.window_session.observe_size((80, 24));
     assert!(app.documents.has_startup_work());
     assert!(!app.ui.dashboard);
-    // This is the same draw/request boundary used by run_interactive.
-    let painted = app
-        .draw_before_startup_reads(|app| {
-            assert_eq!(app.documents.pending_count(), 0);
-            assert!(app.state.buffers.is_empty());
-            let frame = crate::ui::render(
-                &app.state,
-                &app.ui,
-                app.configuration.settings(),
-                app.configuration.dashboard(),
-                80,
-                24,
-            );
-            assert_eq!(frame.grid.width(), 80);
-            Ok(true)
-        })
-        .unwrap();
-    assert!(painted);
+    app.queue_startup_reads();
+    app.sync_startup_file(Duration::ZERO);
+    assert_eq!(
+        app.ui.startup_file,
+        Some(crate::ui::render::StartupFile::Waiting)
+    );
     assert_eq!(app.documents.startup_pending(), 1);
+    let slow = Duration::from_secs(1);
+    app.sync_startup_file(slow);
+    assert_eq!(
+        app.ui.startup_file,
+        Some(crate::ui::render::StartupFile::Slow)
+    );
+    let frame = render(
+        &app.state,
+        &app.ui,
+        app.configuration.settings(),
+        app.configuration.dashboard(),
+        80,
+        24,
+    );
+    assert_eq!(
+        frame.grid.row_text(0).trim(),
+        app.message("opening_file", &[])
+    );
     wait_vfs(&mut app);
+    app.sync_startup_file(Duration::ZERO);
+    assert!(app.ui.startup_file.is_none());
+    let frame = render(
+        &app.state,
+        &app.ui,
+        app.configuration.settings(),
+        app.configuration.dashboard(),
+        80,
+        24,
+    );
+    assert!(
+        (0..frame.grid.height())
+            .any(|row| frame.grid.row_text(row).contains("file contents loaded"))
+    );
     let buffer = app.state.active_buffer_id().expect("startup buffer");
     assert_eq!(
         app.state.buffers[buffer].path.as_deref(),
         Some(path.as_path())
     );
-    assert_eq!(app.state.buffers[buffer].text.to_string(), "startup\n");
+    assert_eq!(
+        app.state.buffers[buffer].text.to_string(),
+        "file contents loaded\n"
+    );
     assert!(!app.documents.has_startup_work());
     assert_eq!(app.documents.startup_pending(), 0);
 }

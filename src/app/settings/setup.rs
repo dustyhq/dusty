@@ -108,7 +108,6 @@ impl App {
         {
             self.ui.settings = None;
             self.input.capture_changed();
-            self.set_dashboard_visibility(true);
             return;
         }
         let Some(setup) = self
@@ -389,10 +388,10 @@ mod tests {
                 assert!(!path.exists(), "draft answers must not create config.toml");
                 session.key(key);
                 assert!(session.application().ui.settings.is_none());
-                assert!(session.application().state.buffers.contains_key(buffer));
+                assert_eq!(session.application().state.active_buffer_id(), Some(buffer));
                 assert_eq!(
                     session.application_mut().active_input_context(),
-                    "dashboard"
+                    "editor.normal"
                 );
                 assert_eq!(
                     toml::Value::try_from(session.application().configuration.settings()).unwrap(),
@@ -405,6 +404,7 @@ mod tests {
                 assert!(session.application().ui.settings.is_none());
                 assert!(session.application().ui.tutor.is_none());
                 assert!(session.application().ui.picker.is_none());
+                session.application_mut().set_dashboard_visibility(true);
                 let frame = session.frame();
                 let text = (0..40)
                     .map(|y| frame.grid.row_text(y))
@@ -445,7 +445,7 @@ mod tests {
         }
         assert_eq!(
             session.application_mut().active_input_context(),
-            "dashboard"
+            "editor.normal"
         );
         assert!(session.application().ui.tutor.is_none());
         let source = std::fs::read_to_string(&path).unwrap();
@@ -459,6 +459,11 @@ mod tests {
         session.key("j");
         session.key("escape");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+        assert_eq!(
+            session.application_mut().active_input_context(),
+            "editor.normal"
+        );
+        session.application_mut().set_dashboard_visibility(true);
         session.key("t");
         assert!(session.application().ui.picker.is_some());
 

@@ -112,13 +112,26 @@ impl Configuration {
             .is_none()
             .then(|| self.stamp.clone());
     }
-    pub(in crate::app) fn restore_theme(&mut self, snapshot: Option<&str>) -> Result<(), String> {
-        let Some(source) = self
-            .themes
+    fn take_theme_restore_source(&mut self) -> Option<Arc<()>> {
+        self.themes
             .restore_source
             .take()
             .filter(|source| Arc::ptr_eq(source, &self.stamp))
-        else {
+    }
+
+    pub(in crate::app) fn restore_startup_theme(
+        &mut self,
+        snapshot: Option<&str>,
+    ) -> Result<(), String> {
+        if let (Some(_), Some(snapshot)) = (self.take_theme_restore_source(), snapshot) {
+            let choice = crate::config::decode_theme_snapshot(snapshot)?;
+            self.themes.applied = Some(Arc::new(choice));
+        }
+        Ok(())
+    }
+
+    pub(in crate::app) fn restore_theme(&mut self, snapshot: Option<&str>) -> Result<(), String> {
+        let Some(source) = self.take_theme_restore_source() else {
             return Ok(());
         };
         let Some(snapshot) = snapshot else {

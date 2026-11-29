@@ -2817,7 +2817,7 @@ impl App {
                 } else if over_explorer {
                     "explorer_mouse"
                 } else if self.window_session.dashboard_visible()
-                    || self.state.active_view().is_none()
+                    || self.state.active_view().is_none() && self.ui.startup_file.is_none()
                 {
                     "dashboard_mouse"
                 } else {
@@ -3029,7 +3029,9 @@ impl App {
         if self.focused_media().is_some() {
             return "media".into();
         }
-        if self.window_session.dashboard_visible() || self.state.active_view().is_none() {
+        if self.window_session.dashboard_visible()
+            || self.state.active_view().is_none() && self.ui.startup_file.is_none()
+        {
             return "dashboard".into();
         }
         let mode = self

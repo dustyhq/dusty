@@ -40,6 +40,7 @@ pub use themes::ThemeCatalog;
 pub use themes::ThemeChoice;
 pub use themes::ThemeRead;
 pub use themes::ThemeReadSource;
+pub use themes::decode_snapshot as decode_theme_snapshot;
 pub use themes::snapshot as theme_snapshot;
 pub use themes::theme_display_name;
 
