@@ -46,7 +46,6 @@ enum Pending {
 pub(super) enum RecoveryUpdate {
     Quiet,
     Error(String),
-    Pruned(usize),
     Discarded,
     CrashCleared,
 }
@@ -473,7 +472,7 @@ impl Recovery {
                 if !cleanup.diagnostics.is_empty() {
                     RecoveryUpdate::Error(cleanup.diagnostics.join("; "))
                 } else {
-                    RecoveryUpdate::Pruned(cleanup.deleted.len())
+                    RecoveryUpdate::Quiet
                 }
             }
             (

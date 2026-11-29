@@ -11,7 +11,15 @@ use crate::workspace::PickerItemId;
 impl App {
     pub(in crate::app) fn process_theme_results(&mut self) {
         if let Some(Err(error)) = self.configuration.poll_theme_restore() {
-            self.show_error(error);
+            self.health.record(
+                crate::telemetry::LogLevel::Warn,
+                "theme",
+                "restore-failed",
+                std::collections::BTreeMap::from([("error".into(), error)]),
+            );
+            self.show_error(
+                "Couldn't restore your saved theme. Dusty is using the theme from your settings.",
+            );
         }
         self.close_stale_picker();
         if let Some(rows) = self

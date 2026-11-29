@@ -126,7 +126,7 @@ impl Configuration {
         };
         if snapshot.len() > 128 * 1024 {
             return Err(
-                "Your saved theme is too large to load. Dusty is using the theme from Settings."
+                "Your saved theme is too large to load. Dusty is using the theme from your settings."
                     .into(),
             );
         }
@@ -138,11 +138,7 @@ impl Configuration {
                 cancelled: cancelled.clone(),
                 reply,
             })
-            .map_err(|e| {
-                format!(
-                    "Couldn't load your saved theme. Dusty is using the theme from Settings: {e}"
-                )
-            })?;
+            .map_err(|_| "Couldn't restore your saved theme. Dusty is using the theme from your settings.")?;
         self.themes.restore = Some(ThemeRestore {
             source,
             receiver,
@@ -161,10 +157,7 @@ impl Configuration {
             Err(TryRecvError::Empty) => return None,
             Err(TryRecvError::Disconnected) => ThemeCatalog {
                 choices: vec![],
-                diagnostics: vec![
-                    "Couldn't load your saved theme. Dusty is using the theme from Settings."
-                        .into(),
-                ],
+                diagnostics: vec!["Couldn't restore your saved theme. Dusty is using the theme from your settings.".into()],
             },
         };
         self.themes.restore = None;
@@ -220,7 +213,7 @@ impl Configuration {
                 cancelled: cancelled.clone(),
                 reply,
             })
-            .map_err(|e| e.to_string())?;
+            .map_err(|_| "Couldn't list installed themes. Your current theme hasn't changed.")?;
         self.themes.restore_source = None;
         self.themes.restore = None;
         let current = self.themes.applied.clone().unwrap_or_else(|| {

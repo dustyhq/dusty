@@ -363,10 +363,7 @@ impl Search {
                 self.preview_scope = None;
             }
             if let Some(text) = self.preview.as_mut().and_then(PickerPreview::as_text_mut) {
-                text.set_content(
-                    vec![format!("preview unavailable: {error}")],
-                    text.language(),
-                );
+                text.set_content(vec!["Couldn't open this preview.".into()], text.language());
             }
         }
     }
@@ -391,7 +388,7 @@ impl Search {
         if let Some(text) = self.preview.as_mut().and_then(PickerPreview::as_text_mut) {
             let lines = match result {
                 Ok(bytes) if bytes.len() > maximum => {
-                    vec!["preview exceeds requested byte limit".into()]
+                    vec!["This file is too large to preview.".into()]
                 }
                 Ok(bytes) => crate::editor::text::decode_utf8(bytes).map_or_else(
                     |_| vec!["binary preview unavailable".into()],
@@ -404,7 +401,10 @@ impl Search {
                         picker_preview_lines_from(&decoded.text, first, 512, self.preview_location)
                     },
                 ),
-                Err(error) => vec![format!("preview unavailable: {error}")],
+                Err(VfsError::DocumentTooLarge { .. }) => {
+                    vec!["This file is too large to preview.".into()]
+                }
+                Err(_) => vec!["Couldn't open this preview.".into()],
             };
             let language = text.language().or_else(|| {
                 crate::language::syntax::language_for_document(

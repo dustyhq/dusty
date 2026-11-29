@@ -205,6 +205,8 @@ pub enum WorkspaceSearchError {
     EmptyQuery,
     #[error("workspace search requires at least one root")]
     NoRoots,
+    #[error("The search text is too long. Try a shorter phrase.")]
+    QueryTooLong,
     #[error("workspace search policy exceeds a safety limit: {0}")]
     UnsafePolicy(&'static str),
     #[error("failed to start workspace search worker: {0}")]
@@ -218,7 +220,7 @@ pub(super) fn validate_workspace_search_policy(
         return Err(WorkspaceSearchError::EmptyQuery);
     }
     if policy.query.len() > 65_536 {
-        return Err(WorkspaceSearchError::UnsafePolicy("query length"));
+        return Err(WorkspaceSearchError::QueryTooLong);
     }
     if policy.roots.is_empty() {
         return Err(WorkspaceSearchError::NoRoots);

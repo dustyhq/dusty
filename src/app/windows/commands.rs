@@ -263,32 +263,32 @@ pub(in crate::app) fn register_commands(
     for (id, title, effect) in [
         (
             "surface.retained.focus.next",
-            "Focus next retained UI node",
+            "Focus next panel item",
             AppEffect::RetainedUiFocus(1),
         ),
         (
             "surface.retained.focus.previous",
-            "Focus previous retained UI node",
+            "Focus previous panel item",
             AppEffect::RetainedUiFocus(-1),
         ),
         (
             "surface.retained.scroll.down",
-            "Scroll retained UI down",
+            "Scroll panel down",
             AppEffect::RetainedUiScroll(1),
         ),
         (
             "surface.retained.scroll.up",
-            "Scroll retained UI up",
+            "Scroll panel up",
             AppEffect::RetainedUiScroll(-1),
         ),
         (
             "surface.retained.activate",
-            "Activate focused retained UI node",
+            "Activate selected item",
             AppEffect::RetainedUiActivate,
         ),
         (
             "surface.retained.mouse.select",
-            "Select retained UI node at mouse position",
+            "Select item under the mouse",
             AppEffect::RetainedUiMouseSelect,
         ),
         (
@@ -490,19 +490,36 @@ impl App {
                     .windows()
                     .filter_map(|window| {
                         let content = graph.content_for_window(window.id)?;
+                        use crate::windows::ContentLifecycle;
+                        let lifecycle = match content.lifecycle {
+                            ContentLifecycle::Ready => "Ready",
+                            ContentLifecycle::Preflight | ContentLifecycle::Starting => "Starting…",
+                            ContentLifecycle::Running => "Running",
+                            ContentLifecycle::Stopping => "Stopping",
+                            ContentLifecycle::Exited => "Exited",
+                            ContentLifecycle::Failed => "Failed",
+                            ContentLifecycle::Unknown => "Status unknown",
+                        };
+                        let placement = match window.placement {
+                            WindowPlacement::Tiled => "Tiled",
+                            WindowPlacement::Docked { edge, .. } => match edge {
+                                DockEdge::Left => "Left dock",
+                                DockEdge::Right => "Right dock",
+                                DockEdge::Top => "Top dock",
+                                DockEdge::Bottom => "Bottom dock",
+                            },
+                            WindowPlacement::Floating(_) => "Floating",
+                            WindowPlacement::Fullscreen => "Full screen",
+                            WindowPlacement::Overlay(_) => "Overlay",
+                            WindowPlacement::Hidden => "Hidden",
+                        };
                         Some((
                             PickerItem {
                                 badge: String::new(),
                                 kind: crate::workspace::PickerItemKind::Entry,
                                 id: PickerItemId(format!("window:{}", window.id.0)),
                                 label: content.title.clone(),
-                                detail: format!(
-                                    "{} · {:?} · {:?} · tab {}",
-                                    content.content_type.as_str(),
-                                    content.lifecycle,
-                                    window.placement,
-                                    window.tab.0
-                                ),
+                                detail: format!("{lifecycle} · {placement} · Tab {}", window.tab.0),
                                 source: content.owner.clone(),
                                 action: PickerAction::None,
                             },

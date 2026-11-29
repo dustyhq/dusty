@@ -1399,7 +1399,14 @@ impl GitScreen {
                             String::new()
                         }
                         Ok(text) => text.trim().into(),
-                        Err(error) => error.replace(['\r', '\n'], " "),
+                        Err(error) => {
+                            if let Some((summary, details)) = error.split_once("\n\n") {
+                                self.show_action_message(summary, details.to_owned());
+                                summary.into()
+                            } else {
+                                error
+                            }
+                        }
                     };
                     if let Some(notice) = finished.or(stage_notice) {
                         self.notice = notice;
@@ -2203,20 +2210,25 @@ impl GitScreen {
         };
         let rebase_identity = if operation == "rebase" {
             use std::io::Read;
+            let rebase_error =
+                "Couldn't read the rebase in progress. Run git status to see what's left.";
             let (backend, directory) = ["rebase-merge", "rebase-apply"]
                 .into_iter()
                 .map(|name| (name, repository.path().join(name)))
                 .find(|(_, path)| path.is_dir())
-                .ok_or("Rebase metadata is unavailable")?;
+                .ok_or(rebase_error)?;
             let read = |name: &str| -> Result<Vec<u8>, String> {
                 let mut bytes = Vec::new();
                 std::fs::File::open(directory.join(name))
-                    .map_err(|_| "Couldn't read the rebase in progress".to_string())?
+                    .map_err(|error| format!("{rebase_error}\n\n{name}: {error}"))?
                     .take(4097)
                     .read_to_end(&mut bytes)
-                    .map_err(|_| "Couldn't read the rebase in progress".to_string())?;
+                    .map_err(|error| format!("{rebase_error}\n\n{name}: {error}"))?;
                 if bytes.is_empty() || bytes.len() > 4096 {
-                    return Err(format!("Invalid rebase {name} metadata"));
+                    return Err(format!(
+                        "{rebase_error}\n\n{name}: expected 1 to 4,096 bytes, found {}",
+                        bytes.len()
+                    ));
                 }
                 Ok(bytes)
             };

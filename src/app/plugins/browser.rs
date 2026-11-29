@@ -58,7 +58,7 @@ fn status_label(status: Option<&PluginStatus>, disabled: bool, safe_mode: bool) 
     match status {
         Some(PluginStatus::Active(_) | PluginStatus::Instantiated) => "loaded".into(),
         Some(PluginStatus::Loading) => "loading".into(),
-        Some(PluginStatus::Indexed) => "indexed".into(),
+        Some(PluginStatus::Indexed) => "Ready to load".into(),
         Some(PluginStatus::Failed(reason) | PluginStatus::ValidatedUntilHost(reason)) => {
             format!("failed: {reason}")
         }
@@ -580,6 +580,10 @@ mod tests {
         assert_eq!(
             status_label(Some(&PluginStatus::Active(vec![])), false, false),
             "loaded"
+        );
+        assert_eq!(
+            status_label(Some(&PluginStatus::Indexed), false, false),
+            "Ready to load"
         );
         assert_eq!(status_label(None, true, false), "disabled");
         assert_eq!(

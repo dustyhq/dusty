@@ -191,15 +191,15 @@ pub enum WorkspaceError {
     },
     #[error("diagnostic replacement mixes URI or version ownership")]
     MixedDiagnosticSet,
-    #[error("workspace edit exceeds the file safety limit")]
+    #[error("This change affects too many files.")]
     ProposalFileLimit,
-    #[error("workspace edit exceeds the edit safety limit")]
+    #[error("This request contains too many edits.")]
     ProposalEditLimit,
-    #[error("workspace edit contains duplicate target {0}")]
+    #[error("The request lists {0} more than once.")]
     DuplicateProposalTarget(PathBuf),
-    #[error("workspace edit has no captured snapshot for {0}")]
+    #[error("Dusty couldn't check the original text of {0}.")]
     MissingSnapshot(PathBuf),
-    #[error("workspace edit for {path} is stale: expected {expected:?}, found {actual:?}")]
+    #[error("{path} changed after the edit was requested. Ask for the change again.")]
     StaleProposal {
         path: PathBuf,
         expected: Option<BufferRevision>,
@@ -209,7 +209,7 @@ pub enum WorkspaceError {
     InvalidText(String),
     #[error("workspace edit is invalid: {0}")]
     InvalidEdit(String),
-    #[error("workspace edit proposal is already closed")]
+    #[error("This review has already closed. Request the change again.")]
     ProposalClosed,
     #[error("workspace edit has no file at index {0}")]
     UnknownProposalFile(usize),

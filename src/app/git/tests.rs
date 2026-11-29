@@ -1027,7 +1027,7 @@ fn workspace_replacement_previews_without_disk_mutation_and_checked_save_rejects
         app.ui
             .notification
             .as_deref()
-            .is_some_and(|message| message.contains("externally modified"))
+            .is_some_and(|message| message.contains("changed on disk."))
     );
 }
 

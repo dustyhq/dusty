@@ -1319,7 +1319,9 @@ impl Git {
                     && s.revision == snapshot.status_revision
                     && s.root_revision == revision
             })
-            .ok_or("Git hunk is stale")?;
+            .ok_or(
+                "This block of changes no longer matches the diff. Refresh and select it again.",
+            )?;
         if !reset && snapshot.layer == GitDiffLayer::Staged {
             return Err("that hunk is already staged; unstage it instead".into());
         }

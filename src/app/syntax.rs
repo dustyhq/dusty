@@ -745,7 +745,6 @@ impl App {
             .take_while(|byte| matches!(*byte, b' ' | b'\t'))
             .count();
         if text.get(..whitespace) == Some(desired.as_str()) {
-            self.notify_message(self.message("syntax_indent_unchanged", &[]), false);
             return;
         }
         let start = match buffer.text.line_to_byte(line) {

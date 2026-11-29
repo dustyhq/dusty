@@ -1170,12 +1170,8 @@ impl App {
                 Break(update) => {
                     use crate::app::documents::recovery::RecoveryUpdate;
                     match update {
-                        RecoveryUpdate::Quiet | RecoveryUpdate::Pruned(0) => {}
+                        RecoveryUpdate::Quiet => {}
                         RecoveryUpdate::Error(error) => self.show_error(error),
-                        RecoveryUpdate::Pruned(count) => self.notify_message(
-                            self.message("recovery_pruned", &[("count", count.to_string())]),
-                            false,
-                        ),
                         RecoveryUpdate::Discarded => {
                             if self.recovery_picker_open() {
                                 self.open_recovery_picker();
@@ -1195,12 +1191,16 @@ impl App {
                 | VfsResult::PathsResolved { .. }
                 | VfsResult::RecoveryDiscovered { .. }
                 | VfsResult::RecoveryCleaned { .. }
-                | VfsResult::RecoveryWritten { .. } => {
-                    self.show_error(self.message("unexpected_completion", &[]))
-                }
+                | VfsResult::RecoveryWritten { .. } => self.show_error(self.message(
+                    "unexpected_completion",
+                    &[("action", "the file operation".into())],
+                )),
                 VfsResult::Deleted { result, .. } => match result {
                     Err(error) => self.show_error(error),
-                    Ok(()) => self.show_error(self.message("unexpected_completion", &[])),
+                    Ok(()) => self.show_error(self.message(
+                        "unexpected_completion",
+                        &[("action", "deleting the file".into())],
+                    )),
                 },
                 VfsResult::ExplorerMutated { .. } => {
                     self.show_error("unowned explorer mutation result")
@@ -1220,6 +1220,17 @@ impl App {
                         self.workspace.version(),
                         self.configuration.binding_revision(),
                     ) {
+                        if let Err(error) = &result {
+                            self.health.record(
+                                crate::telemetry::LogLevel::Warn,
+                                "preview",
+                                "read-failed",
+                                std::collections::BTreeMap::from([(
+                                    "error".into(),
+                                    format!("{error:?}"),
+                                )]),
+                            );
+                        }
                         self.sync_picker_ui();
                         continue;
                     }
@@ -1539,7 +1550,10 @@ impl App {
                                 self.set_dashboard_visibility(false);
                                 self.ensure_cursor_visible();
                             }
-                            _ => self.show_error(self.message("unexpected_read", &[])),
+                            _ => self.show_error(self.message(
+                                "unexpected_read",
+                                &[("path", self.notice_file_label(&path))],
+                            )),
                         },
                         Err(error) => self.show_error(error),
                     }
@@ -1565,14 +1579,20 @@ impl App {
                         }
                         (Some(_), Err(_)) => {}
                         (_, Err(error)) => self.show_error(error),
-                        _ => self.show_error(self.message("unexpected_completion", &[])),
+                        _ => self.show_error(self.message(
+                            "unexpected_completion",
+                            &[("action", "listing the folder".into())],
+                        )),
                     }
                 }
                 VfsResult::Write { result, .. } => {
                     if let Err(error) = result {
                         self.show_error(error);
                     } else {
-                        self.show_error(self.message("unexpected_completion", &[]));
+                        self.show_error(self.message(
+                            "unexpected_completion",
+                            &[("action", "saving the file".into())],
+                        ));
                     }
                 }
             }
@@ -2824,13 +2844,7 @@ impl App {
                 } else {
                     self.notify_message(
                         if still_dirty {
-                            self.message(
-                                "saved_dirty",
-                                &[
-                                    ("revision", revision.0.to_string()),
-                                    ("path", self.notice_file_label(&path)),
-                                ],
-                            )
+                            self.message("saved_dirty", &[("path", self.notice_file_label(&path))])
                         } else {
                             self.message("saved", &[("path", self.notice_file_label(&path))])
                         },

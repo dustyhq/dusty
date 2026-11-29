@@ -427,7 +427,7 @@ fn save_as_reload_close_and_external_change_protection_work() {
         app.ui
             .notification
             .as_deref()
-            .is_some_and(|message| message.contains("externally modified"))
+            .is_some_and(|message| message.contains("changed on disk."))
     );
     // `:e! new.txt` on the current file takes the disk's text and drops the unsaved edit.
     app.process_effect(AppEffect::ForceOpenPath(PathBuf::from("new.txt")));

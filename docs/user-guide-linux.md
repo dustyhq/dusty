@@ -30,32 +30,30 @@ Press `:` from the dashboard, editor, or explorer to open the command menu. Star
 
 Dusty uses Vim-style Normal, Insert, Visual, and command-line modes.
 
-| Action | Key |
-|---|---|
-| Insert text | `i` |
-| Return to Normal mode | `Escape` |
-| Save | `:w` |
-| Quit | `:q` |
-| Save and quit | `:wq` |
-| Force quit/discard | `:q!` |
-| Open file | `:e path` |
-| New buffer | `:new` |
-| Close buffer | `:bd` |
-| Force-close dirty buffer | `:bd!` |
-| Undo / redo | `u` / `Ctrl-r` |
-| Search forward/backward | `/` / `?` |
-| Repeat search | `n` / `N` |
-| Find a character on the line | `f`/`F`/`t`/`T`, then `;` / `,` to repeat |
-| Change inside quotes, brackets, a word | `ci"`, `ci(`, `ciw` (also `a…` for around, `ip`/`ap` paragraph) |
-| Change inside an HTML, XML or JSX tag | `cit`, `dat`, `yit`, `vat` (a count reaches outer tags) |
-| Delete / change / yank to the end of the line | `D` / `C` / `Y` (`Y` is `y$`, as in Neovim) |
-| Insert where Insert mode last stopped | `gi` |
-| Reselect the last Visual selection | `gv` (in Visual mode it swaps with the current one) |
-| Toggle comment | `gcc` line, `gc` + motion, `gc` in Visual |
-| Add / delete / replace surrounding pair | `gsa` + motion + char, `gsd` + char, `gsr` + old + new |
-| Command palette | `F1` or `Space :` |
-| File picker | `Space Space` |
-| Workspace grep | `Space /` or `Space s g` |
+- Insert text: `i`.
+- Return to Normal mode: `Escape`.
+- Save: `:w`.
+- Quit: `:q`.
+- Save and quit: `:wq`.
+- Force quit/discard: `:q!`.
+- Open file: `:e path`.
+- New buffer: `:new`.
+- Close buffer: `:bd`.
+- Force-close dirty buffer: `:bd!`.
+- Undo / redo: `u` / `Ctrl-r`.
+- Search forward/backward: `/` / `?`.
+- Repeat search: `n` / `N`.
+- Find a character on the line: `f`/`F`/`t`/`T`, then `;` / `,` to repeat.
+- Change inside quotes, brackets, a word: `ci"`, `ci(`, `ciw` (also `a…` for around, `ip`/`ap` paragraph).
+- Change inside an HTML, XML or JSX tag: `cit`, `dat`, `yit`, `vat` (a count reaches outer tags).
+- Delete / change / yank to the end of the line: `D` / `C` / `Y` (`Y` is `y$`, as in Neovim).
+- Insert where Insert mode last stopped: `gi`.
+- Reselect the last Visual selection: `gv` (in Visual mode it swaps with the current one).
+- Toggle comment: `gcc` line, `gc` + motion, `gc` in Visual.
+- Add / delete / replace surrounding pair: `gsa` + motion + char, `gsd` + char, `gsr` + old + new.
+- Command palette: `F1` or `Space :`.
+- File picker: `Space Space`.
+- Workspace grep: `Space /` or `Space s g`.
 
 With `[editor] wrap = true`, `j`/`k` and `Down`/`Up` move one screen row in Normal
 and Visual modes. Add a count, as in `2j`, to move by file lines instead. `gj`/`gk`
@@ -80,13 +78,11 @@ to the original cursor. Moving or editing starts a fresh selection history.
 
 Use these objects after an operator (`d`, `c`, `y`) or in character Visual mode:
 
-| Object | Around | Inside |
-|---|---|---|
-| Function or method | `af` | `if` |
-| Class, struct or similar definition | `ac` | `ic` |
-| Argument or parameter | `aa` | `ia` |
-| Comment | `a/` | `i/` |
-| Tag pair (HTML, XML, JSX) | `at` | `it` |
+- Function or method: `af` for around, `if` for inside.
+- Class, struct or similar definition: `ac` for around, `ic` for inside.
+- Argument or parameter: `aa` for around, `ia` for inside.
+- Comment: `a/` for around, `i/` for inside.
+- Tag pair (HTML, XML, JSX): `at` for around, `it` for inside.
 
 Inside a function/class selects its body; inside a comment omits its delimiters;
 inside a tag is the text between its opening and closing tags. Tags come from the
@@ -109,25 +105,23 @@ pending parse report an unavailable action rather than editing guessed ranges.
 
 Open the explorer with `e` on the dashboard, `Space e` in Normal mode, or `:explore`.
 
-| Action | Key |
-|---|---|
-| Move | `j` / `k` |
-| First / last row | `gg` / `G` |
-| Parent / open child | `h` / `l` |
-| Open / split-open | `Enter` / `s` |
-| Add file | `a`, enter `name.ext` |
-| Add directory | `a`, enter `name/` |
-| Rename (prefilled path prompt) | `e` or `r` |
-| Delete | `d`, review the target, choose **Yes** or **No** |
-| Copy / move selection | `c` / `m` |
-| Paste into selected directory | `p` |
-| Yank absolute path | `y` |
-| Refresh | `R` |
-| Toggle hidden / ignored | `.` / `I` |
-| Show changed line counts | `+` or `Ctrl-g` |
-| Open command menu | `:` |
-| Show explorer key help | `?` |
-| Close explorer | `Escape` |
+- Move: `j` / `k`.
+- First / last row: `gg` / `G`.
+- Parent / open child: `h` / `l`.
+- Open / split-open: `Enter` / `s`.
+- Add file: `a`, enter `name.ext`.
+- Add directory: `a`, enter `name/`.
+- Rename (prefilled path prompt): `e` or `r`.
+- Delete: `d`, review the target, choose **Yes** or **No**.
+- Copy / move selection: `c` / `m`.
+- Paste into selected directory: `p`.
+- Yank absolute path: `y`.
+- Refresh: `R`.
+- Toggle hidden / ignored: `.` / `I`.
+- Show changed line counts: `+` or `Ctrl-g`.
+- Open command menu: `:`.
+- Show explorer key help: `?`.
+- Close explorer: `Escape`.
 
 The tree shifts sideways as you select deeply nested entries. Long names keep their beginning and end. If the tree is shifted or the selected name is shortened, the bottom border shows its path relative to the project root.
 
@@ -135,15 +129,15 @@ Press `+` or `Ctrl-g` to switch between Git status letters and added/removed lin
 
 By default, the explorer colors changed names by change type and shows staged letters in green. A file with both staged and unstaged edits shows two letters, index first. Set `ui.explorer.git_colors` to `single` for one color, or `off` to leave names unchanged and dim the status marks.
 
-Rename opens the shared **Rename path** prompt, prefilled relative to its displayed workspace root. Edit the path and press Enter; Escape cancels before application. A collision keeps the entered name available for correction. Source inspection is asynchronous; wait for it to finish before submitting. New names are literal (not shell or command-line text), limited to 4096 UTF-8 bytes without controls or `..` traversal. Existing names with control characters or invalid UTF-8 show replacement characters. Open dirty buffers and their split views retain their text after rename. `:explorer.rename target=...` remains the direct selected-path command with parent-relative target semantics.
+The **Rename path** prompt shows the path inside the workspace. Wait for Dusty to check the file. Edit the path and press Enter, or press Escape to cancel. If the name is taken, edit it and try again. New names must fit in 4,096 UTF-8 bytes. They cannot contain control characters or `..` path segments. Dusty uses the text as typed, not as a shell command. Existing names with control characters or invalid UTF-8 show replacement characters. Open files and splits keep their unsaved edits. To rename directly, use `:explorer.rename target=...` with a path relative to the item’s current folder.
 
 Explorer deletion opens the shared protected **Delete this path?** dialog with **No** selected. Left/Right, Tab, Y/N choose an answer; Enter submits it; Escape cancels without answering. Dusty disables positive confirmation until the complete escaped target is visible, so resize a too-small terminal before choosing **Yes**. Deletion requires confirmation; pressing `d` alone never deletes the path.
 
-Explorer mutations are asynchronous, confined to canonical workspace roots, reject overwrite and symlink mutation, and reconcile open buffers. Deleting an open file keeps its text as a dirty recoverable scratch buffer. Recursive copy and deletion of non-empty directories are intentionally refused; empty directories are supported.
+Explorer updates files and folders in the background. It works inside your workspace folders. It won’t overwrite files or change symbolic links. It updates the paths of open files. If you delete an open file, its text stays available in an unsaved tab. You can copy or delete empty folders, but not folders with contents.
 
 ## Finders and search
 
-Dusty exposes the daily Telescope/Snacks-style workflows through its bounded picker. `Space /` and `Space s g` open the Grep panel directly—there is no intermediate command prompt—and typing restarts the cancellable live search. File and grep results use a compact result list, live result count, and adaptive file preview: readable panes sit side by side when their measured content fits, otherwise Dusty stacks the preview below the results. Grep rows put the matching code first, with a shortened path and coloured line number on the right. Long directory names give way to their initials and then an ellipsis, keeping the filename readable. Previews centre and highlight the selected match line, including in a stacked preview. File previews read up to 256 KiB by default through scoped asynchronous VFS reads (`[ui.picker].maximum_preview_bytes`), so files larger than 120 KiB are not rejected:
+Search files and text from a result list with a preview. `Space /` and `Space s g` open Grep. The search updates as you type. The preview appears beside the results when there’s room and below them otherwise. Grep rows put the matching code first, with a shortened path and coloured line number on the right. Long directory names give way to their initials and then an ellipsis, keeping the filename readable. Previews centre and highlight the selected match line, including in a stacked preview. Dusty reads previews in the background, up to 256 KiB per file by default (`[ui.picker].maximum_preview_bytes`).
 
 - `Space Space` or `Space f f`: files in the active workspace roots;
 - `Space /` or `Space s g`: workspace text search;
@@ -158,7 +152,7 @@ Pickers open in **Insert** mode: every letter (including `j` and `k`) types into
 
 Controls are configurable in the `picker` (Insert) and `picker_normal` contexts. Insert-context Escape invokes `picker.mode.normal`; `picker.cancel` closes directly. Workspace-edit review uses separate toggle/apply/reject controls.
 
-`Space s R` resumes the last grep with its query, results and selected match, even after accepting a result or opening another picker. Closing grep stops the search worker but keeps the results already received; editing the resumed query starts a fresh search. A new grep replaces the retained results. Workspace or configuration changes invalidate them, and accepting a result still checks for changed file contents. These results last for the current editor session.
+`Space s R` resumes the last grep with its query, results and selected match, even after accepting a result or opening another picker. Closing grep stops the search worker but keeps the results already received; editing the resumed query starts a fresh search. A new grep replaces the previous results. Workspace or configuration changes invalidate them, and accepting a result still checks for changed file contents. These results last for the current editor session.
 
 `Space s r` opens checked workspace replacement.
 
@@ -181,12 +175,10 @@ Diagnostic messages appear beside the affected source line by default. Navigatin
 
 **Turning things off:** `Space u d` toggles messages beside code for now. To set a default, use **Settings → Messages Beside Code**, or set `inline_diagnostics = "off"` (or `"errors"`) under `[lsp]`. Underlines and gutter marks stay visible, and `Space x x` still opens Problems. `Space u c` toggles completion while typing; to set a default, use **Settings → Completion While Typing** or set `auto_completion = false` under `[lsp]`. `Ctrl-Space` still opens completion. Both toggles reset to their configured values whenever Dusty reloads its config, even on an automatic reload. `Space u h` toggles inlay hints; set `inlay_hints = false` under `[lsp]` to turn them off by default.
 
-| Action | Next | Previous |
-|---|---|---|
-| Error | `]e` | `[e` |
-| Warning | `]w` | `[w` |
-| Error or warning | `]d` | `[d` |
-| Git hunk | `]h` | `[h` |
+- Error: `]e` for next, `[e` for previous.
+- Warning: `]w` for next, `[w` for previous.
+- Error or warning: `]d` for next, `[d` for previous.
+- Git hunk: `]h` for next, `[h` for previous.
 
 `Space x x` (or `Space s d`) opens **Problems**: every diagnostic and failed test in the workspace, errors first. `Space x X` (or `Space s D`) shows only the current file. Type to filter, `Enter` jumps to the problem, `Esc` closes. The list updates while you edit, even when messages beside code are off. The status line and each tab show the error or warning count for that file.
 
@@ -198,13 +190,13 @@ Code navigation uses `g d` for definition, `g D` for declaration, `g I` for impl
 
 `K` opens hover documentation. Scroll hover/signature/Git documentation with `j`/`k`, arrow keys, `Ctrl-d`/`Ctrl-u`, or the mouse wheel; close it with `q` or Escape. Completion documentation uses `Ctrl-d`/`Ctrl-u` or the wheel while completion remains active. Scrollable popups show their visible line range in the lower border. Documentation and completion previews are revision-owned and close when their source becomes stale.
 
-Use `Space c m` or `:lsp` for Tools, `:lsp.server.status` for status, and `:lsp.server.logs` for the live bounded log surface. Tools puts **For this project** first, using all open buffers' languages and the workspace roots' catalog markers (such as `Cargo.toml`, `package.json`, `pyproject.toml`, and `go.mod`). The remaining tools follow under **Other tools**; Tab still switches categories and `/` searches both groups. Opening or refreshing Tools updates the grouping. Rows distinguish **not installed**, **installing**, **installed**, **running**, **failed**, and **blocked: untrusted**; failures explain why in the detail pane. Press `t` to review workspace trust for a blocked tool. Safe mode is shown separately and cannot be bypassed by trusting the workspace.
+Use `Space c m` or `:lsp` for Tools, `:lsp.server.status` for status, and `:lsp.server.logs` for recent language server logs. Tools puts **For this project** first, using all open buffers' languages and the workspace roots' catalog markers (such as `Cargo.toml`, `package.json`, `pyproject.toml`, and `go.mod`). The remaining tools follow under **Other tools**; Tab still switches categories and `/` searches both groups. Opening or refreshing Tools updates the grouping. Rows distinguish **not installed**, **installing**, **installed**, **running**, **failed**, and **blocked: untrusted**; failures explain why in the detail pane. Press `t` to review workspace trust for a blocked tool. Safe mode is shown separately and cannot be bypassed by trusting the workspace.
 
 The existing LSP status-line segment follows the current buffer: `rust-analyzer ✓` means its attached server is ready; startup, restart, failure and trust blocks are named explicitly. `no server: <leader>cm` points to Tools when no server is available. Scratch buffers without a detected language leave the segment empty. A `rust-analyzer` PATH entry that is only a rustup proxy is probed before launch. If its active toolchain lacks the component, Dusty shows `failed` with the probe reason instead of looping in `starting`; press `i` on that PATH row to explicitly run bounded, shell-free `rustup component add rust-analyzer` for the active workspace toolchain. Dusty never changes the user toolchain automatically. Use `p` to choose a Dusty-managed build instead.
 
 ## Notifications, tasks, and logs
 
-Short notifications expire automatically. `:messages` opens the bounded notification history, including errors that have already expired.
+Short notifications expire automatically. `:messages` shows recent notifications, including errors that have already expired.
 
 Task output and LSP logs update while their surfaces are open and follow the tail until you move away from it. Use:
 
@@ -240,7 +232,7 @@ For terminal key help, press Escape twice to enter Normal mode, then `?`. Close
 help and press `i` to return to shell input; `?` typed in shell input still reaches
 the child process.
 
-Terminal processes are never restored as fake live sessions. Zero-exit terminals close automatically; failed terminals retain bounded output.
+Dusty doesn’t reopen old terminal processes. Terminals close automatically when a program finishes successfully. If a program fails, its recent output stays available.
 
 ## Agent
 
@@ -402,15 +394,14 @@ draft. If the push succeeds but PR creation fails, the draft remains available;
 choose Already pushed to retry only the PR. Both repositories must be on the
 displayed GitHub host, with an existing fork relationship for cross-repository PRs.
 
-Actions keeps workflow definitions and dispatch separate from run history.
-`Ctrl-h/l` changes column; `Ctrl-j/k` switches workflows/run history. Dispatch
-forms use the workflow's required fields, defaults, boolean and choice inputs.
+Actions shows workflows and run history separately.
+`Ctrl-h/l` changes column; `Ctrl-j/k` switches workflows/run history. The form for starting a workflow uses its required fields, defaults, checkboxes, and choices.
 Run details expose attempts, matrix jobs, dependencies, steps, expandable logs,
 cancellation and reruns. Run rows include workflow, branch and ID. Running status
 refreshes automatically, and expanded logs load when the job completes. If GitHub
 omits step names, timestamp-matched output is labelled; Full job log remains
 available without guessing step boundaries. Expanding a step reveals its output
-without an extra scroll; the run identity stays in the pane heading. Empty lists retain the terminal
+without an extra scroll; the run number stays in the pane heading. Empty lists retain the terminal
 cursor. Remote writes require explicit form submission.
 
 On a conflicted file, Enter opens a side-selection form; `o/t` choose ours/theirs.
@@ -570,7 +561,7 @@ On every forge tab: `<`/`>` previous and next top tab, `j/k` move, `Enter` open,
 - Actions: `[`/`]` All, Failing, Running, Mine; `Enter` or `Tab` open a run; `n`/`N`
   next or previous error line; `f` the job's full log and back; `z` zoom the run
   (`Esc` returns); `a` attempts; `/` filter runs or find in a log; `w` wrap; `r`
-  rerun; `x` cancel; `d` dispatch; `A` approve a waiting run; `Ctrl-s` save a log.
+  rerun; `x` cancel; `d` start a workflow; `A` approve a waiting run; `Ctrl-s` save a log.
 
 Sheets submit with Ctrl-Enter.
 
@@ -612,47 +603,45 @@ arguments = { profile = "lazygit" }
 
 #### The Git and debugger prefixes
 
-`Space g` and `Space d` show available Git and debugger commands. The table records
+`Space g` and `Space d` show available Git and debugger commands. The list shows
 which shortcuts are bound; unassigned keys do not invoke another action. Lazygit,
 `gh` and `tea` must be installed separately. The `gh pr` profiles require GitHub;
 the pull-request picker and review-comment commands also support Gitea/Forgejo via `tea`.
 
-| Keys | Action | Status |
-|---|---|---|
-| `Space g g` | Native Dusty Git workspace | bound |
-| `Space g G` | Lazygit in the current file's directory | bound |
-| `Space g c` | Lazygit log | bound |
-| `Space g l` | Lazygit log | bound |
-| `Space g f` | Lazygit file history | bound |
-| `Space g s` | Changed files and diff | bound |
-| `Space g x` | Conflicts | bound |
-| `Space g w` | Worktrees | bound |
-| `Space g d` | Changed hunks in the project | bound |
-| `Space g h p` | Preview the hunk at the cursor | bound |
-| `Space g b` | Blame the cursor line | bound |
-| `Space g B` | Open the file on the forge | bound |
-| `Space g Y` | Copy the file's forge URL | bound |
-| `Space g p p` | Pick a pull request and check it out in a worktree | bound |
-| `Space g p v` | Pull request description (`gh pr view`) | bound |
-| `Space g p d` | Pull request diff (`gh pr diff`) | bound |
-| `Space g p r` | Submit a review (`gh pr review`) | bound |
-| `Space g p c` | Review comments | bound |
-| `Space g p a` | Comment on the cursor line | bound |
-| `Space g i` | Unassigned | no command |
-| `Space d s` | Start a debug session | bound |
-| `Space d c` | Continue | bound |
-| `Space d O` | Step over | bound |
-| `Space d i` | Step in | bound |
-| `Space d o` | Step out | bound |
-| `Space d p` | Pause | bound |
-| `Space d t` | Stop the debuggee | bound |
-| `Space d R` | Restart the session | bound |
-| `Space d b` | Toggle a breakpoint | bound |
-| `Space d B` | Set a condition or hit count | bound |
-| `Space d l` | List breakpoints and verification state | bound |
-| `Space d w` | Unassigned; use `:dap.watch.add expression=...` | no prompt command |
-| `Space d D` | Detach, leaving the process alive | bound |
-| `Space d r` | Debug console for the selected frame | bound |
+- `Space g g`: Native Dusty Git workspace.
+- `Space g G`: Lazygit in the current file's directory.
+- `Space g c`: Lazygit log.
+- `Space g l`: Lazygit log.
+- `Space g f`: Lazygit file history.
+- `Space g s`: Changed files and diff.
+- `Space g x`: Conflicts.
+- `Space g w`: Worktrees.
+- `Space g d`: Changed hunks in the project.
+- `Space g h p`: Preview the hunk at the cursor.
+- `Space g b`: Blame the cursor line.
+- `Space g B`: Open the file on the forge.
+- `Space g Y`: Copy the file's forge URL.
+- `Space g p p`: Pick a pull request and check it out in a worktree.
+- `Space g p v`: Pull request description (`gh pr view`).
+- `Space g p d`: Pull request diff (`gh pr diff`).
+- `Space g p r`: Submit a review (`gh pr review`).
+- `Space g p c`: Review comments.
+- `Space g p a`: Comment on the cursor line.
+- `Space g i`: Unassigned.
+- `Space d s`: Start a debug session.
+- `Space d c`: Continue.
+- `Space d O`: Step over.
+- `Space d i`: Step in.
+- `Space d o`: Step out.
+- `Space d p`: Pause.
+- `Space d t`: Stop the debuggee.
+- `Space d R`: Restart the session.
+- `Space d b`: Toggle a breakpoint.
+- `Space d B`: Set a condition or hit count.
+- `Space d l`: List breakpoints and verification state.
+- `Space d w`: Unassigned; use `:dap.watch.add expression=...`.
+- `Space d D`: Detach, leaving the process alive.
+- `Space d r`: Debug console for the selected frame.
 
 The debug console is opened with `Space d r`; `Space d R` restarts the session.
 
@@ -709,8 +698,8 @@ loaded/failed/disabled state, and permissions in plain words. Enter opens action
 - Read the full failure reason or permission list if the row is clipped.
 
 As elsewhere, Escape enters picker Normal mode and a second Escape closes.
-Safe mode blocks loading even if you choose Enable. File access is workspace-scoped;
-permission to run processes gives programs your ordinary user access, not a sandbox.
+Safe mode blocks loading even if you choose Enable. Plugins with file access can access files in the workspace.
+Programs started by a plugin run with your usual user permissions.
 Use the existing `:pkgsearch <name>` registry flow for installation and package
 commands for updates; see [registry documentation](registry-client.md).
 
@@ -722,13 +711,13 @@ Wasm target is required to build guests, but not to use prebuilt components.
 
 ## Recovery and health
 
-Dirty buffers are journaled asynchronously. Use `:recovery`, `:recover`, or the dashboard recovery action after an unclean exit. Dusty never overwrites the original file automatically during recovery.
+Dusty saves recovery copies of unsaved edits in the background. After an unexpected exit, use `:recovery`, `:recover`, or Recovery on the dashboard. Dusty never overwrites the original file automatically during recovery.
 
-Use `:health`, `dusty --health`, or `application.safe_mode.status` to inspect runtime state. `crash.clear` clears retained crash records.
+Use `:health`, `dusty --health`, or `application.safe_mode.status` to check what Dusty is running. `crash.clear` deletes saved crash reports.
 
 ## Configuration
 
-User configuration is loaded transactionally. Invalid reloads retain the previous working configuration. WhichKey-style help appears after `[ui.key_hints].delay_ms`; a pure prefix such as `g`, `Space`, or `Space s` remains open until the next key or cancellation. Only a prefix that is also a complete command expires through `[input].mapping_timeout_ms`.
+If your new settings contain an error, Dusty keeps using your previous settings. WhichKey-style help appears after `[ui.key_hints].delay_ms`; a pure prefix such as `g`, `Space`, or `Space s` remains open until the next key or cancellation. Only a prefix that is also a complete command expires through `[input].mapping_timeout_ms`.
 The popup's **Keys:** heading shows the complete prefix pressed so far. Commands
 come before groups, with keys sorted case-insensitively within each; explicit user
 group `order` values still take precedence. Group names follow LazyVim (`file/find`,
@@ -751,9 +740,9 @@ Available fields, defaults and bounds are defined by the configuration serialize
 
 Use `:theme.select` (or `Space u C` from editor Normal mode). Type to filter, then use Up/Down to preview the selected theme on the actual screen. **Enter applies and remembers it in editor state. Escape or Ctrl-C cancels immediately**, restoring the previously chosen theme without saving the preview. This selection dialog uses the configurable `theme_picker` context, rather than the two-Escape result-picker grammar. A newer accepted configuration reload wins over an older preview or pending discovery.
 
-The compact chooser leaves the editor visible for live preview (up to 64 columns and 12 rows by default). It lists **Dusty**, **Catppuccin Latte, Frappé, Macchiato and Mocha**, **Gruvbox Dark**, **Nord**, **Tokyo Night / Storm / Moon / Day**, **Rosé Pine / Moon / Dawn**, and validated `themes/<name>.toml` files beside the accepted user `config.toml`. Identical current/catalog entries appear only once. Theme names are left-aligned; `Builtin`, `Installed` or `Saved` provenance is right-aligned. `Current` is separate from the keyboard selection. This uses the common picker row renderer, including plugin-provider pickers; long source labels are clipped to at most a third of the row. The optional `ui.picker.source_separator` is a prefix for that trailing source column (empty by default). Longer lists scroll; other pickers keep their existing size. `builtin.theme` has its own ordinary-window placement rule. The file's declared `name` must match its filename; names use letters, digits, `-` or `_` (up to 96 UTF-8 bytes). Files are regular, non-symlink TOML files of at most 128 KiB, with the existing semantic roles and validated color fallbacks. Discovery examines at most 256 directory entries and loads at most 31 installed files; it reports invalid files and limits instead of silently applying a fallback. `--clean` skips installed-theme discovery, but does not clear editor state; safe mode skips state restoration. Palette sources and MIT/Apache-2.0 license notices are in `assets/themes/README.md` and `LICENSES/`.
+The compact chooser leaves the editor visible for live preview (up to 64 columns and 12 rows by default). It lists **Dusty**, **Catppuccin Latte, Frappé, Macchiato and Mocha**, **Gruvbox Dark**, **Nord**, **Tokyo Night / Storm / Moon / Day**, **Rosé Pine / Moon / Dawn**, and validated `themes/<name>.toml` files beside the accepted user `config.toml`. Identical current/catalog entries appear only once. The right column shows where each theme came from: Builtin, Installed, or Saved. `Current` is separate from the keyboard selection. This uses the common picker row renderer, including plugin-provider pickers; long source labels are clipped to at most a third of the row. The optional `ui.picker.source_separator` is a prefix for that trailing source column (empty by default). Longer lists scroll; other pickers keep their existing size. `builtin.theme` has its own ordinary-window placement rule. The file's declared `name` must match its filename; names use letters, digits, `-` or `_` (up to 96 UTF-8 bytes). Files are regular, non-symlink TOML files of at most 128 KiB, with the existing semantic roles and validated color fallbacks. Discovery examines at most 256 directory entries and loads at most 31 installed files; it reports invalid files and limits instead of silently applying a fallback. `--clean` skips installed-theme discovery, but does not clear editor state; safe mode skips state restoration. Palette sources and MIT/Apache-2.0 license notices are in `assets/themes/README.md` and `LICENSES/`.
 
-Theme selection does not reload the rest of your configuration or restart tools. The atomic state writer saves the chosen palette snapshot under `metadata["ui.theme.snapshot"]` in `session.json` below the resolved state directory above. It restores on the next launch, including when opening a file directly. Preview alone is never saved. The save runs in the background, and state-save errors are reported. Normal persistence settings apply: disabling persistence disables automatic theme saving; disabling `restore_on_startup` disables restoration. `:config.explain key=ui.theme` and `:config.explain key=theme.styles.accent.foreground` identify the effective editor-state selection. An accepted configuration reload cancels any older pending theme restore. Child terminal programs still control their own output colors.
+Theme selection does not reload the rest of your configuration or restart tools. Dusty remembers your chosen theme in its saved session, even if you open a file directly on the next launch. Previewing a theme does not save it. Dusty tells you if it couldn’t save your choice. Normal persistence settings apply: disabling persistence disables automatic theme saving; disabling `restore_on_startup` disables restoration. `:config.explain key=ui.theme` and `:config.explain key=theme.styles.accent.foreground` identify the effective editor-state selection. An accepted configuration reload cancels any older pending theme restore. Child terminal programs still control their own output colors.
 
 **No configuration-file write is needed to remember a choice.** A changed `ui.theme` in `config.toml` takes over when Dusty reloads it while running. Reloading an unchanged `ui.theme` keeps your choice, and editing `config.toml` while Dusty is closed does not override a saved choice at startup. In Settings, press `r` on **Color Theme** to clear the choice and return to the configured theme or the default. If there is no chosen theme, `r` removes the `ui.theme` setting and returns to the default. Selecting a theme never rewrites configuration files. Bundled names are `dusty`, `catppuccin-latte`, `catppuccin-frappe`, `catppuccin-macchiato`, `catppuccin-mocha`, `gruvbox-dark`, `nord`, `tokyo-night`, `tokyo-night-storm`, `tokyo-night-moon`, `tokyo-night-day`, `rose-pine`, `rose-pine-moon` and `rose-pine-dawn`. The 14 bundled palettes work offline; chooser discovery does not download anything. Plugins cannot yet contribute themes through their manifests or WIT—use custom Dusty TOML files for now, not executable Neovim theme plugins. For names other than the reserved original `dusty`, an installed same-name file takes precedence when loading configuration; malformed installed files are reported, not silently replaced by the bundled palette.
 

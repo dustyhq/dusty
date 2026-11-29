@@ -204,7 +204,7 @@ impl Explorer {
                 .map(|r| &r.identity.canonical_path)
                 .ne(self.roots.iter())
         {
-            return Err("explorer rename source is stale".into());
+            return Err("The file changed. Select it again to rename it.".into());
         }
         self.rename = Some(RenamePrompt {
             path: path.clone(),
@@ -231,7 +231,7 @@ impl Explorer {
                 rename.pending.is_none() && rename.inspected.is_none() && rename.submitted.is_none()
             })
             .map(RenameInspection)
-            .ok_or_else(|| "rename inspection is stale or already consumed".into())
+            .ok_or_else(|| "Couldn't check the file. Open the rename prompt again.".into())
     }
     pub(in crate::app) fn accept_rename_inspection(
         &mut self,
@@ -252,7 +252,7 @@ impl Explorer {
         let rename = self.rename.as_mut().expect("matched rename inspection");
         rename.pending = None;
         Some(if !current {
-            Err("explorer rename source is stale".into())
+            Err("The file changed. Select it again to rename it.".into())
         } else {
             result
                 .map_err(|error| error.to_string())
@@ -287,26 +287,22 @@ impl Explorer {
         editor: &EditorWindowVersion,
     ) -> Result<ExplorerMutation, String> {
         if !self.rename_current(&scope, configuration, editor) {
-            return Err("explorer rename source is stale".into());
+            return Err("The file changed. Select it again to rename it.".into());
         }
         let rename = self.rename.as_ref().expect("current rename");
         if rename.inspected.is_none() {
-            return Err(
-                "rename source inspection is not ready; reopen the prompt if inspection failed"
-                    .into(),
-            );
+            return Err("Checking the file. Try again in a moment.".into());
+        }
+        if value.len() > 4096 {
+            return Err("The name is too long.".into());
         }
         if value.is_empty()
-            || value.len() > 4096
             || value.chars().any(char::is_control)
             || !Path::new(value)
                 .components()
                 .all(|c| matches!(c, std::path::Component::Normal(_)))
         {
-            return Err(
-                "enter a nonempty workspace-relative path without traversal (maximum 4096 bytes)"
-                    .into(),
-            );
+            return Err("Enter a new name or a path inside this workspace.".into());
         }
         let Ok(relative) = rename.path.strip_prefix(&rename.root) else {
             return Err("rename source has no workspace root".into());
@@ -326,7 +322,7 @@ impl Explorer {
             _ => rename.root.join(entered),
         };
         if target == rename.path {
-            return Err("rename target is unchanged".into());
+            return Err("Enter a different name to rename the file.".into());
         }
         Ok(ExplorerMutation::Rename {
             source: rename.path.clone(),
@@ -577,7 +573,9 @@ impl Explorer {
         // Once a write is accepted, its result must still reconcile buffer paths even
         // if the explorer closes or its configuration changes in the meantime.
         if !current && !matches!(intent.phase, Phase::Applying(_)) {
-            return Some(MutationUpdate::Failed("explorer result is stale".into()));
+            return Some(MutationUpdate::Failed(
+                "The file or workspace changed. Select the file and try again.".into(),
+            ));
         }
         match (reply, &intent.phase) {
             (
@@ -635,14 +633,14 @@ impl Explorer {
         let intent = self
             .mutation
             .as_ref()
-            .ok_or("explorer delete request is stale")?;
+            .ok_or("The file changed. Select it again to delete it.")?;
         if !intent.confirmation || !self.mutation_current(intent, &scope, configuration, editor) {
-            return Err("explorer delete request is stale".into());
+            return Err("The file changed. Select it again to delete it.".into());
         }
         let mut intent = self.mutation.take().expect("checked confirmation");
         let Phase::Ready(prepared) = intent.phase else {
             self.mutation = Some(intent);
-            return Err("explorer target inspection is not ready".into());
+            return Err("Checking the file. Try again in a moment.".into());
         };
         intent.phase = Phase::SubmittingApply;
         self.mutation = Some(intent);
@@ -840,7 +838,9 @@ impl Explorer {
             || editor.revision().is_none()
             || open.excluded.iter().any(|closed| closed == path)
         {
-            return Some(Err("explorer open result is stale".into()));
+            return Some(Err(
+                "The file or workspace changed. Select the file again to open it.".into(),
+            ));
         }
         Some(Ok(OpenReply {
             navigation: open.read.expect("checked navigation").1,

@@ -635,10 +635,7 @@ impl Explorer {
                 self.mark_view_changed();
 
                 Some(if truncated && count >= 100_000 {
-                    Err(
-                        "directory listing exceeds 100000 entries; showing a partial listing"
-                            .into(),
-                    )
+                    Err("Showing the first 100,000 items in this folder.".into())
                 } else {
                     Ok(())
                 })
@@ -766,7 +763,10 @@ impl Explorer {
             }
             Err(_) => {
                 self.watch_stream_id = None;
-                Err("Explorer couldn't watch these folders for changes. Refresh Explorer to see the latest files.".into())
+                Err(
+                    "Couldn't watch for folder changes. Refresh Explorer to update the list."
+                        .into(),
+                )
             }
         }
     }
@@ -795,7 +795,10 @@ impl Explorer {
                 {
                     self.watch_stream_id = None;
                     self.watch_observation = None;
-                    return Err("Explorer couldn't watch these folders for changes. Refresh Explorer to see the latest files.".into());
+                    return Err(
+                        "Couldn't watch for folder changes. Refresh Explorer to update the list."
+                            .into(),
+                    );
                 }
                 _ => {}
             }
@@ -1764,7 +1767,13 @@ impl App {
                 } else {
                     self.notify_message(
                         format!(
-                            "explorer operation complete: {}",
+                            "{} {}.",
+                            match &operation {
+                                ExplorerMutation::Create { .. } => "Created",
+                                ExplorerMutation::Rename { .. } => "Renamed",
+                                ExplorerMutation::Copy { .. } => "Copied",
+                                ExplorerMutation::Delete { .. } => "Deleted",
+                            },
                             operation
                                 .target()
                                 .or_else(|| operation.source())

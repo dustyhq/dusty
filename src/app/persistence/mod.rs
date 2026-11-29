@@ -360,7 +360,10 @@ impl Persistence {
         self.failure = Some(message.clone());
         message
     }
-    pub(in crate::app) fn poll(&mut self) -> Option<Result<Box<PersistedState>, String>> {
+    pub(in crate::app) fn poll(
+        &mut self,
+        health: &mut crate::app::health::Health,
+    ) -> Option<Result<Box<PersistedState>, String>> {
         loop {
             let event = match self.worker.try_event() {
                 Ok(Some(event)) => event,
@@ -429,6 +432,23 @@ impl Persistence {
                     self.history
                         .prepend(std::mem::take(&mut self.saving_history));
                     return Some(Err(match event {
+                        PersistenceEvent::Failed { error, .. } if !saving => {
+                            health.record(
+                                crate::telemetry::LogLevel::Error,
+                                "session",
+                                "read-failed",
+                                std::collections::BTreeMap::from([(
+                                    "error".into(),
+                                    format!("{error:?}"),
+                                )]),
+                            );
+                            self.failed(match error {
+                                PersistenceError::Io(_) => "Couldn't read the saved session. Check that Dusty can access the state folder.",
+                                PersistenceError::Json(_) => "Couldn't read the saved session. The file is damaged.",
+                                PersistenceError::UnsupportedVersion(_) => "This version of Dusty can't open the saved session.",
+                                _ => "Couldn't open the saved session. Open your files to start a new one.",
+                            })
+                        }
                         PersistenceEvent::Failed { error, .. } => self.failed(error),
                         _ => self.failed("the session file gave an unexpected answer"),
                     }));
@@ -800,7 +820,7 @@ impl App {
 
 impl App {
     fn read_persistence_events(&mut self) {
-        while let Some(event) = self.persistence.poll() {
+        while let Some(event) = self.persistence.poll(&mut self.health) {
             match event {
                 Ok(mut state) => {
                     let session = state.session.clone();
@@ -870,10 +890,25 @@ impl App {
         // unavailable descriptors rather than inventing host-side provider authority.
         let unavailable = session.unavailable_virtual_descriptors();
         if !unavailable.is_empty() {
-            self.ui.config_diagnostic = Some(format!(
-                "Some saved views can't be reopened, so they were left out: {}",
-                unavailable.into_iter().collect::<Vec<_>>().join(", ")
-            ));
+            let only_health = unavailable.len() == 1
+                && unavailable.contains("builtin.health:builtin.health.virtual:health");
+            self.health.record(
+                crate::telemetry::LogLevel::Warn,
+                "session",
+                "views-not-reopened",
+                std::collections::BTreeMap::from([(
+                    "views".into(),
+                    unavailable.into_iter().collect::<Vec<_>>().join(", "),
+                )]),
+            );
+            self.ui.config_diagnostic = Some(
+                if only_health {
+                    "The Health view couldn't be reopened."
+                } else {
+                    "Some views from the saved session couldn't be reopened."
+                }
+                .into(),
+            );
         }
     }
 }

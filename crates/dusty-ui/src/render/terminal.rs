@@ -99,7 +99,7 @@ pub(super) fn terminal_tab_label(tabs: &[TerminalTabState], tab: &TerminalTabSta
         TerminalPhase::Preflight | TerminalPhase::Starting => Some(" [starting]"),
         TerminalPhase::Stopping => Some(" [stopping]"),
         TerminalPhase::Failed => Some(" [failed]"),
-        TerminalPhase::Unknown => Some(" [unknown]"),
+        TerminalPhase::Unknown => Some(" [status unknown]"),
         _ => None,
     } {
         title.push_str(status);
@@ -107,7 +107,7 @@ pub(super) fn terminal_tab_label(tabs: &[TerminalTabState], tab: &TerminalTabSta
     if tab.phase == TerminalPhase::Exited {
         title.push_str(
             &tab.exit_code
-                .map_or_else(|| " [signal]".into(), |code| format!(" [exit {code}]")),
+                .map_or_else(|| " [interrupted]".into(), |code| format!(" [exit {code}]")),
         );
     }
     title

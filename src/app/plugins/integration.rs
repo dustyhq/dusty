@@ -1032,10 +1032,7 @@ impl App {
             "worker-stopped",
             BTreeMap::from([("error".into(), error.to_string())]),
         );
-        self.show_error(self.message(
-            "plugin_worker_stopped",
-            &[("diagnostic", error.to_string())],
-        ));
+        self.show_error(self.message("plugin_worker_stopped", &[]));
     }
 }
 
@@ -1999,6 +1996,15 @@ impl App {
                 }
                 PluginEvent::CommandFailed { plugin, error, .. } => {
                     failure_diagnostic = Some(format!("Plugin {plugin}: {error}"));
+                    self.health.record(
+                        LogLevel::Error,
+                        "plugins",
+                        "command-failed",
+                        BTreeMap::from([
+                            ("plugin".into(), plugin),
+                            ("error".into(), format!("{error:?}")),
+                        ]),
+                    );
                 }
                 PluginEvent::Executed(_) => self.show_error("unowned plugin execution event"),
                 PluginEvent::Failed {
@@ -2033,7 +2039,7 @@ impl App {
                         "failed",
                         BTreeMap::from([
                             ("plugin".into(), plugin),
-                            ("error".into(), error.to_string()),
+                            ("error".into(), format!("{error:?}")),
                         ]),
                     );
                 }

@@ -18,8 +18,8 @@ Sigstore signature, as described in the [release guide](release-linux.md). This
 does not replace OS code signing.
 
 The binaries have no Apple Developer ID or Windows Authenticode signature. If
-macOS quarantines a verified download, remove quarantine from that executable
-with `xattr -d com.apple.quarantine ~/.local/bin/dusty`. Windows SmartScreen may
+macOS blocks the app, verify the download first. To allow the verified executable
+to run, use `xattr -d com.apple.quarantine ~/.local/bin/dusty`. Windows SmartScreen may
 ask before the first run; choose "More info", then "Run anyway". Do not disable
 system-wide security settings.
 
@@ -61,8 +61,7 @@ Programs in Dusty's terminal run in a Unix pseudo-terminal on macOS and in ConPT
 on Windows. ConPTY draws the program's screen itself, so on Windows a full-screen
 program such as LazyGit may not get mouse reporting or bracketed paste.
 
-macOS uses atomic exchange for checked saves and no-overwrite renames. Local IPC
-uses private Unix-domain sockets on both systems.
+Dusty checks for changes on disk when saving and won’t rename a file over an existing one.
 
 ## Dusty Git keys
 

@@ -129,7 +129,9 @@ impl FileReply {
                 .into_iter()
                 .any(|(id, other)| id != version.id && other == path.as_path())
         {
-            return Err(DocumentFailure::Error("document result target belongs to another open buffer; source metadata was not replaced".into()));
+            return Err(DocumentFailure::Error(
+                "That file is already open in another tab. This tab wasn't updated.".into(),
+            ));
         }
         Ok(())
     }
@@ -303,7 +305,7 @@ impl Documents {
         let view = view.ok_or(DocumentFailure::Policy("no_active_reload"))?;
         if view.virtual_read_only {
             return Err(DocumentFailure::Error(
-                "virtual document is read-only".into(),
+                "This view can't be reloaded from disk.".into(),
             ));
         }
         if !check_disk {
@@ -338,9 +340,7 @@ impl Documents {
         self.check_file_capacity(request.editor)?;
         let view = view.ok_or(DocumentFailure::Policy("no_active_save"))?;
         if view.virtual_read_only || view.read_only {
-            return Err(DocumentFailure::Error(
-                "virtual document is read-only".into(),
-            ));
+            return Err(DocumentFailure::Error("This file is read-only.".into()));
         }
         self.withdraw_disk_checks(view.id);
         self.check_buffer_mutation(view.id)?;
@@ -471,7 +471,7 @@ impl Documents {
         let scope = reply.intent.scope;
         let stale = || {
             DocumentFailure::Error(
-                "file result is stale or its document was closed/replaced".into(),
+                "The file or tab changed before the operation could finish. Try again.".into(),
             )
         };
         if !scope.editor.same_editor(editor.window())

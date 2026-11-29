@@ -254,10 +254,10 @@ impl Terminals {
         };
         let id = self
             .resolve(&source.key)
-            .ok_or("terminal close source is stale or was replaced")?;
+            .ok_or("This terminal changed. Select it again to close it.")?;
         let terminal = &self.tabs[&id];
         if terminal.pty != source.pty || terminal.phase() != source.phase {
-            return Err("terminal close source lifecycle changed".into());
+            return Err("This terminal changed. Select it again to close it.".into());
         }
         Ok(Some(id))
     }
@@ -301,13 +301,13 @@ impl Terminals {
                     format!(
                         "{}{}",
                         match tab.phase() {
-                            crate::ui::TerminalPhase::Preflight => "preflight",
-                            crate::ui::TerminalPhase::Starting => "starting",
+                            crate::ui::TerminalPhase::Preflight
+                            | crate::ui::TerminalPhase::Starting => "Starting…",
                             crate::ui::TerminalPhase::Running => "running",
                             crate::ui::TerminalPhase::Stopping => "stopping",
                             crate::ui::TerminalPhase::Exited => "exited",
                             crate::ui::TerminalPhase::Failed => "failed",
-                            crate::ui::TerminalPhase::Unknown => "unknown",
+                            crate::ui::TerminalPhase::Unknown => "Status unknown",
                         },
                         if Some(*id) == self.selected {
                             " · active"
@@ -368,7 +368,7 @@ impl Terminals {
             .roots()
             .iter()
             .find(|r| Some(r.id) == workspace.active_root())
-            .ok_or("terminal has no active workspace root")?;
+            .ok_or("No workspace folder is open for this terminal. Open a folder and try again.")?;
         let (config, arguments) = expand_placeholders(config, &root.identity.canonical_path, file)?;
         let token = self.open_program(name, config, workspace, navigation, capture, false)?;
         self.intent
@@ -388,12 +388,11 @@ impl Terminals {
         capture: Arc<()>,
         agent: bool,
     ) -> Result<TerminalIntent, String> {
-        if self.closed
-            || self.next.is_none()
-            || self.revision.is_none_or(|r| r == u64::MAX)
-            || self.tabs.len() >= TERMINAL_QUEUE_CAPACITY
-        {
-            return Err("terminal source is closed, full or exhausted".into());
+        if self.tabs.len() >= TERMINAL_QUEUE_CAPACITY {
+            return Err("Close another terminal before opening a new one.".into());
+        }
+        if self.closed || self.next.is_none() || self.revision.is_none_or(|r| r == u64::MAX) {
+            return Err("Couldn't start the terminal. Try again.".into());
         }
         self.service.check_open().map_err(|e| e.to_string())?;
         let config = &config;
@@ -409,13 +408,13 @@ impl Terminals {
                 n.saturating_add(k.len()).saturating_add(v.len())
             }) > 1024 * 1024
         {
-            return Err("terminal profile exceeds its size limits".into());
+            return Err("This terminal profile is too large. Check its size, arguments, and environment settings.".into());
         }
         let root = workspace
             .roots()
             .iter()
             .find(|r| Some(r.id) == workspace.active_root())
-            .ok_or("terminal has no active workspace root")?;
+            .ok_or("No workspace folder is open for this terminal. Open a folder and try again.")?;
         let cwd = config.cwd.as_ref().map_or_else(
             || root.identity.canonical_path.clone(),
             |p| {
@@ -478,9 +477,11 @@ impl Terminals {
             || source.scope != workspace.version()
             || !Arc::ptr_eq(&source.epoch, &self.epoch)
             || self.revision.is_none_or(|r| r == u64::MAX)
-            || self.tabs.len() >= TERMINAL_QUEUE_CAPACITY
         {
-            return Err("terminal intent is stale, foreign, full or exhausted".into());
+            return Err("Couldn't start the terminal. Try again.".into());
+        }
+        if self.tabs.len() >= TERMINAL_QUEUE_CAPACITY {
+            return Err("Close another terminal before opening a new one.".into());
         }
         self.service.check_open().map_err(|e| e.to_string())?;
         let source = self.intent.take().expect("checked original intent");
@@ -610,9 +611,11 @@ impl Terminals {
             .iter()
             .filter(|r| open.request.cwd.starts_with(&r.identity.canonical_path))
             .max_by_key(|r| r.identity.canonical_path.components().count())
-            .ok_or("terminal cwd has no lexical root")?;
+            .ok_or(
+                "The terminal's folder isn't inside this workspace. Check the terminal profile.",
+            )?;
         if root.identity.canonical_path != result.root {
-            return Err("terminal lexical and canonical roots differ".into());
+            return Err("The terminal's folder no longer matches this workspace. Check the terminal profile.".into());
         }
         let reservation = self.service.reserve().map_err(|e| e.to_string())?;
         let request = PtyRequest {
@@ -793,10 +796,10 @@ impl Terminals {
             return Ok(());
         };
         if tab.scope != workspace.version() || !Arc::ptr_eq(&tab.epoch, &self.epoch) {
-            return Err("terminal resize source is stale".into());
+            return Err("Couldn't resize this terminal. Select it and try again.".into());
         }
         if columns == 0 || rows == 0 || usize::from(columns) * usize::from(rows) > 1_000_000 {
-            return Err("terminal geometry is empty or exceeds its cell limit".into());
+            return Err("Couldn't resize this terminal to that size. Try a different size.".into());
         }
         let columns = columns.max(2);
         let same_size = tab.requested_size == (columns, rows);
@@ -811,7 +814,10 @@ impl Terminals {
         }
         if let Some(pty) = tab.pty {
             if tab.pending_resizes.len() >= 256 {
-                return Err("terminal resize acknowledgement queue is full".into());
+                return Err(
+                    "Too many terminal size changes are waiting. Try resizing again in a moment."
+                        .into(),
+                );
             }
             let sequence = tab
                 .next_resize
@@ -1999,10 +2005,14 @@ impl App {
                 TerminalUpdate::Exited(_, _) | TerminalUpdate::IoComplete(_) => {}
                 TerminalUpdate::StopUnknown(id, message) => {
                     if let Some(reply) = self.debugger_session.take_terminal(&id) {
-                        let _ =
-                            reply.respond(false, Some("terminal stop outcome is unknown".into()));
+                        let _ = reply.respond(
+                            false,
+                            Some("Couldn't tell whether the program stopped.".into()),
+                        );
                     }
-                    self.show_error(format!("terminal stop outcome is unknown: {message}"));
+                    self.show_error(format!(
+                        "Couldn't tell whether the program stopped. {message}"
+                    ));
                 }
                 TerminalUpdate::Failed(id, message) => {
                     if let Some(reply) = self.debugger_session.take_terminal(&id) {
@@ -2012,13 +2022,16 @@ impl App {
                 }
                 TerminalUpdate::Unknown(id, message) => {
                     if let Some(reply) = self.debugger_session.take_terminal(&id) {
-                        let _ = reply.respond(false, Some("terminal outcome is unknown".into()));
+                        let _ = reply.respond(
+                            false,
+                            Some("Couldn't tell whether the program is still running.".into()),
+                        );
                     }
-                    self.show_error(format!("terminal #{} outcome is unknown: {message}", id.0));
+                    self.show_error(format!("Couldn't tell whether the program in terminal #{} is still running. {message}", id.0));
                 }
                 TerminalUpdate::Closed(id) => {
                     if let Some(reply) = self.debugger_session.take_terminal(&id) {
-                        let _ = reply.respond(false, Some("terminal source closed".into()));
+                        let _ = reply.respond(false, Some("The terminal was closed.".into()));
                     }
                     if self.window_session.focused_terminal() == Some(id.0) {
                         self.set_terminal_focus(false);
@@ -2103,7 +2116,7 @@ impl App {
                 continue;
             };
             let Some(source) = self.window_session.terminal_geometry_source(id.0) else {
-                self.show_error("terminal geometry source is missing, stale or foreign");
+                self.show_error("Couldn't resize this terminal. Select it and try again.");
                 return;
             };
             let (columns, rows) = (geometry.width.max(1), geometry.body_height.max(1));

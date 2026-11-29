@@ -44,6 +44,7 @@ struct WriteOptions {
 struct Pending {
     request: Request,
     started: std::time::Instant,
+    action: &'static str,
     stdout: Vec<u8>,
     stderr: Vec<u8>,
     clipped: bool,
@@ -218,6 +219,37 @@ impl Jobs {
                     .map(Into::into),
             );
         }
+        let action = match request {
+            Request::History => "load the commit history",
+            Request::Numstat | Request::StagedNumstat => "count the changed lines",
+            Request::StagedPatch => "show the staged changes",
+            Request::Reflog => "load the reflog",
+            Request::Stashes => "load stashes",
+            Request::Tags => "load tags",
+            Request::Remotes => "load remotes",
+            Request::Files => "list files",
+            Request::Preview => "open the preview",
+            Request::CommitInfo => "show this commit",
+            Request::Write => match args.first().and_then(|arg| arg.to_str()) {
+                Some("add") => "stage changes",
+                Some("branch") => "update the branch",
+                Some("checkout" | "switch") => "switch branches",
+                Some("cherry-pick") => "cherry-pick the commit",
+                Some("commit") => "save the commit",
+                Some("fetch") => "fetch from the remote",
+                Some("merge") => "merge the changes",
+                Some("pull") => "pull from the remote",
+                Some("push") => "push to the remote",
+                Some("rebase") => "rebase the branch",
+                Some("reflog") => "update the reflog",
+                Some("reset" | "restore") => "restore the changes",
+                Some("revert") => "revert the commit",
+                Some("stash") => "update the stash",
+                Some("tag") => "update the tag",
+                Some("worktree") => "update the worktree",
+                _ => "finish the Git action",
+            },
+        };
         arguments.extend(args);
         let mut environment = crate::command::environment();
         if request != Request::Write {
@@ -258,6 +290,7 @@ impl Jobs {
             Pending {
                 request,
                 started: std::time::Instant::now(),
+                action,
                 stdout: Vec::new(),
                 stderr: Vec::new(),
                 clipped: false,
@@ -319,7 +352,10 @@ impl Jobs {
                                     .then(|| "Some Git output may be missing".into())
                             });
                         let result = if timed_out && !completed_write {
-                            Err("Git command timed out".into())
+                            Err(format!(
+                                "Couldn't {}. Git took too long. Try again.",
+                                pending.action
+                            ))
                         } else if !write && pending.abandoned.contains(JobStream::Stdout) {
                             Err(format!(
                                 "Some Git output may be missing ({})",
@@ -332,7 +368,13 @@ impl Jobs {
                                 Request::Files | Request::CommitInfo | Request::Reflog
                             )
                         {
-                            Err("Git response exceeds the preview limit".into())
+                            Err(match pending.request {
+                                Request::Files => "Too many files to show.",
+                                Request::CommitInfo => "This commit has too much detail to show.",
+                                Request::Reflog => "The reflog is too large to show.",
+                                _ => unreachable!("checked which request was clipped"),
+                            }
+                            .into())
                         } else if code == Some(0) {
                             let mut text = String::from_utf8_lossy(&pending.stdout).into_owned();
                             if !write && pending.stdout_clipped {
@@ -346,11 +388,7 @@ impl Jobs {
                             } else {
                                 stderr.trim().to_owned()
                             };
-                            Err(if message.is_empty() {
-                                "Git command failed".into()
-                            } else {
-                                message
-                            })
+                            Err(failure_message(pending.action, &message))
                         };
                         replies.push(Reply {
                             request: pending.request,
@@ -376,6 +414,25 @@ impl Jobs {
     }
 }
 
+fn failure_message(action: &str, output: &str) -> String {
+    let reference = output.lines().find_map(|line| {
+        let (_, rest) = line.split_once("cannot lock ref '")?;
+        let (reference, _) = rest.split_once('\'')?;
+        reference
+            .strip_prefix("refs/heads/")
+            .or_else(|| reference.strip_prefix("refs/tags/"))
+    });
+    if let Some(reference) = reference {
+        format!(
+            "Couldn't {action}: Git couldn't update {reference}. Check whether another Git command is running, then try again.\n\n{output}"
+        )
+    } else if output.is_empty() {
+        format!("Couldn't {action}. Try again.")
+    } else {
+        format!("Couldn't {action}. See Git output for details.\n\n{output}")
+    }
+}
+
 /// How much of a request's output is kept. History may be read whole (`End` on a 50,000-commit
 /// log is about 6 MiB); everything else is a preview-sized read.
 fn output_limit(request: Request) -> usize {
@@ -393,6 +450,17 @@ mod tests {
     use std::path::Path;
     use std::process::Command;
     use std::time::{Duration, Instant, UNIX_EPOCH};
+
+    #[test]
+    fn ref_lock_failure_leads_with_the_action_and_keeps_git_output() {
+        let output = "error: cannot lock ref 'refs/heads/topic': already locked\nhint: retry";
+        assert_eq!(
+            super::failure_message("update the branch", output),
+            format!(
+                "Couldn't update the branch: Git couldn't update topic. Check whether another Git command is running, then try again.\n\n{output}"
+            ),
+        );
+    }
 
     fn git(root: &Path, args: &[&str]) -> Vec<u8> {
         let output =

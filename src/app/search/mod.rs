@@ -732,7 +732,17 @@ impl App {
                 }
             }
             Err(error) => {
-                self.show_error(self.message("workspace_search_failed", &[("diagnostic", error)]))
+                self.health.record(
+                    crate::telemetry::LogLevel::Error,
+                    "search",
+                    "start-failed",
+                    std::collections::BTreeMap::from([("error".into(), error.clone())]),
+                );
+                if error == crate::files::WorkspaceSearchError::QueryTooLong.to_string() {
+                    self.show_error(error);
+                } else {
+                    self.show_error(self.message("workspace_search_failed", &[]));
+                }
             }
         }
     }
@@ -755,9 +765,13 @@ impl App {
                 }
                 SearchUpdate::Failed(error) => {
                     self.close_picker();
-                    self.show_error(
-                        self.message("workspace_search_failed", &[("diagnostic", error)]),
+                    self.health.record(
+                        crate::telemetry::LogLevel::Error,
+                        "search",
+                        "failed",
+                        std::collections::BTreeMap::from([("error".into(), error)]),
                     );
+                    self.show_error(self.message("workspace_search_failed", &[]));
                 }
                 SearchUpdate::Complete {
                     intent: Intent::Find,
@@ -769,20 +783,34 @@ impl App {
                         if truncated {
                             self.notify_message(
                                 format!(
-                                    "Workspace search was truncated; showing {} matches",
-                                    self.search.matches().len()
+                                    "Showing the first {} {}.",
+                                    self.search.matches().len(),
+                                    if self.search.matches().len() == 1 {
+                                        "match"
+                                    } else {
+                                        "matches"
+                                    }
                                 ),
                                 false,
                             );
                         } else if self.search.live() {
                             self.clear_notice();
                         } else {
+                            let count = self.search.matches().len();
                             self.notify_message(
                                 self.message(
                                     "workspace_search_complete",
                                     &[
-                                        ("count", self.search.matches().len().to_string()),
+                                        ("count", count.to_string()),
                                         ("files", files.to_string()),
+                                        (
+                                            "match_label",
+                                            if count == 1 { "match" } else { "matches" }.into(),
+                                        ),
+                                        (
+                                            "file_label",
+                                            if files == 1 { "file" } else { "files" }.into(),
+                                        ),
                                     ],
                                 ),
                                 false,
@@ -799,7 +827,7 @@ impl App {
                 } => {
                     if truncated {
                         self.show_error(
-                            "Workspace search was truncated; replacement was not offered",
+                            "There were too many matches to replace safely. Try a narrower search.",
                         );
                     } else if self.search.matches().is_empty() {
                         self.show_error(self.message("workspace_search_empty", &[]));
@@ -819,7 +847,7 @@ impl App {
             .workflow()
             .and_then(|broker| broker.ordered_items())
         else {
-            self.show_error("workspace search workflow projection is unavailable");
+            self.show_error(self.message("workspace_search_failed", &[]));
             return;
         };
         let matches = self

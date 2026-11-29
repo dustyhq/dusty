@@ -23,7 +23,7 @@ pub enum VfsError {
         #[source]
         source: io::Error,
     },
-    #[error("`{}` changed on disk. Use :reload! to open that version or :w! to overwrite it.", .0.display())]
+    #[error("{} changed on disk. Use :reload! to see that version, or :w! to overwrite it.", .0.display())]
     ExternalModification(PathBuf),
     #[error("Replaced {}, but it changed during the write. The newer draft was kept at {}.", path.display(), draft.display())]
     ReplacedWithDraft { path: PathBuf, draft: PathBuf },

@@ -21,12 +21,15 @@ impl Terminals {
         input: TerminalInput<'_>,
         workspace: &Workspace,
     ) -> Result<bool, String> {
-        let tab = self.tabs.get(&id).ok_or("terminal closed")?;
+        let tab = self
+            .tabs
+            .get(&id)
+            .ok_or("This terminal was closed. Select another terminal.")?;
         if tab.scope != workspace.version() || !Arc::ptr_eq(&tab.epoch, &self.epoch) {
-            return Err("terminal input source is stale".into());
+            return Err("This terminal changed. Select it again before sending input.".into());
         }
         if tab.stopping {
-            return Err("terminal stop is pending".into());
+            return Err("This terminal is stopping. Select another terminal.".into());
         }
         if tab.mode != TerminalPanelMode::Input
             && !matches!(input, TerminalInput::Text(_) | TerminalInput::Focus(_))
@@ -37,7 +40,7 @@ impl Terminals {
         let bytes = match input {
             TerminalInput::Text(text) => {
                 if text.len() > byte_limit {
-                    return Err("terminal input exceeds limit".into());
+                    return Err("The text is too long to send. Try sending a smaller part.".into());
                 }
                 Some(text.as_bytes().to_vec())
             }
@@ -74,7 +77,9 @@ impl Terminals {
         if tab.exited || tab.io_complete {
             return Err("The program in this terminal has exited".into());
         }
-        let pty = tab.pty.ok_or("terminal has not started")?;
+        let pty = tab
+            .pty
+            .ok_or("This terminal hasn't started yet. Try again in a moment.")?;
         let reservation = self.service.reserve_input(pty).map_err(|e| e.to_string())?;
         reservation.submit(bytes).map_err(|e| e.to_string())?;
         Ok(true)

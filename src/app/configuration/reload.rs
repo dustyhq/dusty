@@ -13,7 +13,10 @@ impl App {
             Ok(Some(result)) => result,
             Ok(None) => return,
             Err(_) => {
-                self.show_configuration_reload_error("reload_rejected");
+                self.show_configuration_reload_error(
+                    "reload_rejected",
+                    "Check your settings and try again.".into(),
+                );
                 return;
             }
         };
@@ -38,30 +41,33 @@ impl App {
                 } else {
                     "reload_rejected"
                 };
-                match diagnostic {
+                let summary = match diagnostic {
                     ConfigurationCandidateError::Keymaps(detail) => {
                         self.configuration.note_rejected_keymaps(Some(detail));
+                        "Check your key bindings and try again.".to_string()
                     }
                     ConfigurationCandidateError::Other(detail) => {
+                        self.configuration.note_rejected_keymaps(None);
+                        let summary = reload_failure_summary(&detail);
                         self.health.record(
                             crate::telemetry::LogLevel::Error,
-                            "configuration",
+                            "settings",
                             "reload-failed",
                             std::collections::BTreeMap::from([("error".into(), detail)]),
                         );
-                        self.configuration.note_rejected_keymaps(None);
+                        summary
                     }
-                }
-                self.show_configuration_reload_error(template);
+                };
+                self.show_configuration_reload_error(template, summary);
             }
         }
     }
 }
 
 impl App {
-    pub(super) fn show_configuration_reload_error(&mut self, template: &str) {
+    pub(super) fn show_configuration_reload_error(&mut self, template: &str, summary: String) {
         self.input.cancel_mapping();
-        let message = self.message(template, &[]);
+        let message = self.message(template, &[("diagnostic", summary)]);
         if self.ui.picker.is_none()
             && self.input.prompt().is_none()
             && self.ui.settings.as_ref().is_some_and(|page| page.saving)
@@ -222,14 +228,9 @@ impl App {
             self.ensure_cursor_visible();
             return Ok(());
         }
-        self.notify_message(
-            if automatic {
-                self.message("auto_reloaded", &[])
-            } else {
-                self.message("reloaded", &[])
-            },
-            false,
-        );
+        if !automatic {
+            self.notify_message(self.message("reloaded", &[]), false);
+        }
         self.ensure_cursor_visible();
         Ok(())
     }
@@ -258,5 +259,22 @@ impl App {
             message = message.replace(&format!("{{{name}}}"), value);
         }
         message
+    }
+}
+
+/// One plain sentence saying where to look when the settings can't be reloaded.
+fn reload_failure_summary(detail: &str) -> String {
+    if detail.starts_with("Restart Dusty to apply changes") {
+        "Restart Dusty to apply changes to your plugin settings.".into()
+    } else if let Some((file, location)) = detail
+        .strip_prefix("invalid ")
+        .and_then(|text| text.split_once(": TOML parse error at "))
+    {
+        format!(
+            "Check {file}, {}.",
+            location.lines().next().unwrap_or("").trim()
+        )
+    } else {
+        "Check your settings and try again.".into()
     }
 }

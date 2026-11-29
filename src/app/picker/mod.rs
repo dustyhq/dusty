@@ -972,7 +972,7 @@ impl App {
         if let PickerOrigin::PluginProvider(request) = origin
             && !self.extension.provider_presentable(request)
         {
-            self.show_error("plugin picker source is stale");
+            self.show_error("The plugin's results are out of date. Open the picker again.");
             return;
         }
         let replaced_preview = self
@@ -2037,7 +2037,18 @@ impl App {
                             self.documents.cancel_request(id);
                         }
                     }
-                    Err(error) => self.search.preview_failed(ticket, error),
+                    Err(error) => {
+                        self.health.record(
+                            crate::telemetry::LogLevel::Warn,
+                            "preview",
+                            "request-failed",
+                            std::collections::BTreeMap::from([(
+                                "error".into(),
+                                format!("{error:?}"),
+                            )]),
+                        );
+                        self.search.preview_failed(ticket, error);
+                    }
                 }
             }
             _ => self.clear_picker_preview(),
@@ -2304,7 +2315,7 @@ impl App {
                 lens,
             }) => {
                 if !self.language.edit_context_current(&context) {
-                    self.show_error("code-lens source is stale");
+                    self.show_error("This code action is out of date. Ask for the list again.");
                     return;
                 }
                 if let Some(command) = lens.command {
@@ -2416,7 +2427,7 @@ impl App {
                         origin,
                     )
                 } else {
-                    self.fail_navigation(origin, "Git hunk is stale")
+                    self.fail_navigation(origin, "This block of changes no longer matches the diff. Refresh and select it again.")
                 }
             }
             Some(PickerPayload::TaskOutput(name)) => self.show_output_picker(&name),

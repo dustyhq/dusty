@@ -17,7 +17,8 @@ impl Target {
         page: usize,
         number: u64,
     ) -> Result<Self, String> {
-        let url = reqwest::Url::parse(text).map_err(|_| "Search returned an invalid item URL")?;
+        let url = reqwest::Url::parse(text)
+            .map_err(|_| "Couldn't read this item's link. Press R to try again.")?;
         let same_host = HostKey::from_url(&url).is_some_and(|found| {
             Some(&found) == web_alias || HostKey::parse_authority(host).as_ref() == Some(&found)
         });
@@ -33,11 +34,13 @@ impl Target {
             || parts[3].parse::<u64>().ok() != Some(number)
             || number == 0
         {
-            return Err("Search returned an item outside the requested host/type".into());
+            return Err(
+                "Couldn't open this item from the search results. Press R to try again.".into(),
+            );
         }
         let repo = format!("{}/{}", parts[0], parts[1]).to_ascii_lowercase();
         if !crate::forge::pull_request::valid_repository(&repo) {
-            return Err("Search returned an invalid repository".into());
+            return Err("Couldn't find the repository for this item. Press R to try again.".into());
         }
         Ok(Self {
             host: host.into(),
@@ -60,7 +63,9 @@ impl Target {
             number(value, "number"),
         )?;
         if !string(&value["repository"], "nameWithOwner").eq_ignore_ascii_case(&target.repo) {
-            return Err("Search item URL and repository disagree".into());
+            return Err(
+                "Couldn't match this item's link to its repository. Press R to try again.".into(),
+            );
         }
         Ok(target)
     }
@@ -100,15 +105,15 @@ pub(super) fn validate_rows(
 ) -> Result<(), String> {
     let rows = value
         .as_array_mut()
-        .ok_or("Search did not return an item array")?;
+        .ok_or("Couldn't read these search results. Press R to try again.")?;
     if rows.len() > LIST_CEILING {
-        return Err("Search exceeded the bounded result limit".into());
+        return Err("Too many results. Try a narrower search.".into());
     }
     let mut identities = BTreeSet::new();
     for row in rows {
         let target = Target::from_row(row, host, web_alias, page)?;
         if !identities.insert(target.identity()) {
-            return Err("Search returned duplicate item identities; reload the section".into());
+            return Err("The same item appeared twice. Press R to try again.".into());
         }
         // Search exports closed for both closed-unmerged and merged PRs.
         // Only the explicit --merged section supplies the missing merge fact;
@@ -117,13 +122,13 @@ pub(super) fn validate_rows(
             let mut normalized = row_state.as_str().unwrap_or("").to_ascii_uppercase();
             if page == 2 && state == "merged" {
                 if !matches!(normalized.as_str(), "CLOSED" | "MERGED") {
-                    return Err("Merged search returned a non-closed pull request".into());
+                    return Err("Couldn't read these search results. Press R to try again.\n\nThe server returned an open pull request in the merged list.".into());
                 }
                 normalized = "MERGED".into();
             }
             *row_state = Value::String(normalized);
         } else if page == 2 && state == "merged" {
-            return Err("Merged search omitted pull request state".into());
+            return Err("Couldn't read these search results. Press R to try again.\n\nThe server did not include the pull request's status.".into());
         }
     }
     Ok(())
@@ -1215,7 +1220,10 @@ mod tests {
         invalid[0]["url"] = "https://elsewhere.test/alpha/one/pull/7".into();
         assert!(validate_rows(&mut invalid, "github.com", None, 2, "open").is_err());
         let mut duplicate = json!([row("alpha/one", 2), row("alpha/one", 2)]);
-        assert!(validate_rows(&mut duplicate, "github.com", None, 2, "open").is_err());
+        assert_eq!(
+            validate_rows(&mut duplicate, "github.com", None, 2, "open").unwrap_err(),
+            "The same item appeared twice. Press R to try again."
+        );
         let mut disagreement = json!([row("alpha/one", 2)]);
         disagreement[0]["repository"]["nameWithOwner"] = "beta/two".into();
         assert!(validate_rows(&mut disagreement, "github.com", None, 2, "open").is_err());

@@ -86,12 +86,12 @@ store path, then instantiates the component on its worker without WASI imports.
 handlers. The returned string is descriptive output, not the command's typed result.
 Use `set-command-result` for structured command results.
 
-Instances persist between calls. Host imports enqueue bounded work; they do not
-mutate live editor state or perform network I/O on the editor thread. A guest error
-discards that call's staged requests but leaves the instance loaded. Traps,
-exhausted fuel, and epoch interruption unload the instance. A foreground callback
-that misses its deadline loses its result; unload is not required merely because
-the foreground stopped waiting. Disable removes commands, wrappers, modes, layers,
+Instances stay loaded between calls. Host imports queue work up to the stated
+limits. They don't change live editor state or make network requests on the editor
+thread. A plugin error discards requests made by that call, but the plugin stays
+loaded. Dusty unloads a plugin if it traps or runs past Wasmtime's execution limits.
+Dusty ignores a foreground callback's late result. A late reply alone does not
+unload the plugin. Disable removes commands, wrappers, modes, layers,
 anchors, timers, subscriptions, and completion sources owned by that load. Late
 replies cannot affect a replacement instance.
 
@@ -122,11 +122,12 @@ nodes = [text("hello"), integer(3), object([{name:"text", value:0}, {name:"count
   one command. Normal calls always enter at the first wrapper.
 - Before native handling, `after` is false. `call-next(call.pending)` continues that
   exact invocation. A before-wrapper may call `set-command-result` with a record
-  before `call-next` to replace that invocation's named arguments (not its ID,
-  target, count, register or authority). The native command schema validates the
-  replacement. The wrapper runs again with `after = true` and the downstream
-  typed value in `previous`. Its native transaction/effects remain host-owned until
-  the chain completes. Returning without `call-next` replaces/suppresses the command.
+  before `call-next` to replace that invocation's named arguments. It cannot change
+  the ID, target, count, register, or permissions. Dusty checks the new arguments
+  against the command's schema. The wrapper runs again with `after = true` and the
+  command's typed result in `previous`. Dusty applies editor changes and other
+  effects only after the wrappers finish. Returning without `call-next` skips the
+  original command.
 - `call-next` cannot be called twice, from an after callback, or with another call's
   ID. A background callback from the same plugin is not a continuation.
 
@@ -137,22 +138,21 @@ it applies one checked UTF-8 replacement and positions the cursor atomically. In
 Insert mode it joins the native insert undo group. `edit.operator` also accepts
 `revision`, `start`, and `end` to consume a guest-resolved text-object range, keeping
 native register and operator behavior. These are ordinary commands, not new imports.
-Edits from a typed foreground callback are checked against the original document
-and applied through the native transaction owner; they do not require a review
-panel. Existing review-producing integration calls retain their review workflow.
+Dusty checks typed edits from a foreground callback against the original document.
+It applies them without opening a review panel. Calls that already open a review
+panel still do.
 
 Access labels are `edit`, `ui`, `files`, `process`, `network`, and native `host-only`.
-A command's labels are checked before entering its wrapper chain. Wrappers and
-plugin-to-plugin delegation intersect authority rather than widening it. Built-in
-editor transactions and approved LSP continuation effects are available to restricted
-calls. Other application effects remain host-only until their native owner supports
-final-effect authorization. Trust dialogs, grants, package management, and force quit
-cannot be replaced by a plugin.
+Dusty checks the command's access labels before running its wrappers. A wrapper or
+plugin calling another plugin gets only the permissions all callers share. Restricted
+calls can use built-in editor transactions and approved LSP continuation effects.
+Other effects remain host-only until Dusty can check permissions when applying them.
+Plugins cannot replace trust dialogs, grants, package management, or force quit.
 
 ## Input
 
 `enter-mode` selects a named mode with a label, cursor, key layer, and **either** a
-base editing policy **or** a capture command. Base policies are Normal, Insert,
+editor mode **or** a capture command. Editor modes are Normal, Insert,
 Replace, character/line/block Visual, and Multi. Capture receives unmapped keys in
 the named string argument `key`, including modifiers and non-text keys.
 
@@ -160,8 +160,8 @@ the named string argument `key`, including modifiers and non-text keys.
 bindings use the native key parser and namespaced commands belonging to their owner.
 A layer has at most 256 bindings; a sequence has at most eight keys. A plugin cannot
 remove another plugin's mode or layers. Unload removes its layers even when another
-plugin has a newer layer above them. Named modes use the native input and cursor
-projection; they do not introduce another key dispatcher.
+plugin has a newer layer above them. Plugin modes use Dusty's normal key handling
+and cursor display.
 
 ## Buffers, anchored marks, and events
 
@@ -241,11 +241,11 @@ Completion requests use their typed source/request/cursor fields instead.
 
 ## Panels, storage, and existing contributions
 
-Retained trees and bounded private-cell panels use `queue-ui-request` and
-`take-ui-events`. Opening/focusing/placing/closing windows goes through the native
-window graph, with checked graph/tree/surface revisions and owner-scoped handles.
-Declarative nodes are containers, text, lists, and buttons with semantic styles.
-Private-cell policies bound cells, patches, styles, hit regions, and bytes.
+Use `queue-ui-request` and `take-ui-events` to send a tree of UI elements or draw
+cells in a plugin's own panel. Dusty checks that window requests match the current
+layout and that the plugin owns the panel. Trees can contain containers, text,
+lists, and buttons with semantic styles. Private panels have limits on cells,
+patches, styles, hit regions, and bytes.
 
 Ordinary confirmation remains host-owned. `queue-confirmation` returns a token;
 `take-confirmation-results` runs later in a restricted callback that can update an
@@ -265,12 +265,12 @@ request, item, byte, and deadline limits. The full schemas live in
 
 ## Surface: interactions, documents, save steps and chrome
 
-These imports use the native owners, not plugin-specific copies of the editor UI.
-UI operations require the `ui` command grant (provided by `input`, `show_message`,
-or `private_cells`); documents and save steps require `edit` (`propose_edits`).
-Both the import and final effect check permission. Delegated callbacks and clicks
-retain the initiating authority; presenters cannot turn a UI grant into permission
-to execute a process or write files.
+These calls use the editor's own panels and documents. UI operations require the
+`ui` command grant (provided by `input`, `show_message`, or `private_cells`).
+Documents and save steps require `edit` (`propose_edits`). Dusty checks the original
+caller's permissions when the request is made and again when it is applied, even if
+another callback takes over. A UI grant does not let a presenter run a process or
+write files.
 
 - `ui-input(request, handler)` opens a text prompt, optionally masked with `secret`.
   Secret input is not stored in prompt history. `ui-select(request, handler)` opens
@@ -376,8 +376,8 @@ reloading the document invalidates them. Unloading clears the plugin's diagnosti
 Limits are 2,000 items per set, 256 namespaces across plugins, 16 KiB per message,
 and 256 bytes per source, within the shared diagnostic-store limits.
 
-Drawing and completion effects require the caller's **ui** command-access grant,
-checked again when queued work is applied through the existing effect authority.
+Drawing and completion require the original caller's **ui** grant. Dusty checks it
+again before applying the request.
 The current manifest's `show_message` grant supplies UI access (as do `input` and
 `private_cells`); diagnostics imports require `show_message`. Marks additionally
 require `decorations`, and completion imports require `completion`. Delegation
@@ -390,8 +390,8 @@ The retained guest's `drawing`, `drawing-clear`, `diagnostics`,
 System imports return a request ID. Their declared local handler runs with
 `event = "system"`; drain `take-system-events` for matching IDs and typed results
 or errors. An import error means nothing was queued. An asynchronous error is
-returned in that request's event, not silently ignored. Handler calls retain the
-initiating command's restricted authority, including across delegation.
+returned in that request's event. A handler keeps the original command's restricted
+permissions, even when another plugin takes over.
 
 ### Processes
 

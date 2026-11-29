@@ -290,7 +290,7 @@ fn command_completion_accepts_registry_items_and_preserves_invalid_input() {
     assert!(!app.ui.notification_error);
     assert!(
         app.ui.notification.as_deref().is_some_and(|message| {
-            message.starts_with("Dusty health —") && message.contains("terminal test")
+            message.starts_with("Dusty status ·") && message.contains("Terminal: test")
         }),
         "health command result: {:?}",
         app.ui.notification

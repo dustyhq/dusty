@@ -647,12 +647,12 @@ impl ForgeCommands<'_> {
         };
         if !contains(&reference, commit) && !contains(commit, &reference) {
             return Err(format!(
-                "{branch} and the pull request diverged; PR branch preserved, reconcile it before updating"
+                "{branch} and the pull request both have new commits. Dusty didn't change your branch. Merge or rebase the changes yourself before trying again."
             ));
         }
         self.run(root, "git", &["checkout", branch])?;
         self.run(root, "git", &["merge", "--ff-only", commit])
-            .map_err(|error| format!("{error}; PR branch preserved, reconcile it before updating"))
+            .map_err(|error| format!("Switched to {branch}, but couldn't update it from the pull request. Check the branch before trying again.\n\n{error}"))
     }
 
     fn run(&self, cwd: &Path, program: &str, arguments: &[&str]) -> Result<String, String> {

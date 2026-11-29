@@ -2496,7 +2496,7 @@ fn enabled_plugin_references_are_deferred_but_unknown_namespaces_still_reject() 
         .apply_configuration_candidate(changed, false)
         .expect_err("plugin topology reload must stage before mutation");
     assert!(
-        matches!(&error, crate::config::ConfigurationCandidateError::Other(detail) if detail.contains("plugin topology")),
+        matches!(&error, crate::config::ConfigurationCandidateError::Other(detail) if detail.contains("Restart Dusty to apply changes to your plugin settings.")),
         "{error}"
     );
     assert_eq!(running.configuration.settings().plugins, previous);
@@ -3219,7 +3219,7 @@ fn active_plugin_failure_does_not_abort_a_siblings_index() {
     assert!(app.extension.pending_indexes().contains_key("sibling"));
     assert_eq!(
         app.ui.notification.as_deref(),
-        Some("Plugin demo: plugin is not active")
+        Some("Plugin demo: This plugin isn't running.")
     );
     assert!(app.ui.notification_error);
 }
@@ -3956,10 +3956,10 @@ fn health_virtual_dogfood_opens_refreshes_and_remains_read_only() {
         assert!(encoded.get(forbidden).is_none(), "serialized {forbidden}");
     }
     app.report_unavailable_persisted_content(&persisted);
-    assert!(app.ui.config_diagnostic.as_deref().is_some_and(|message| {
-        message.contains("can't be reopened")
-            && message.contains("builtin.health:builtin.health.virtual:health")
-    }));
+    assert_eq!(
+        app.ui.config_diagnostic.as_deref(),
+        Some("The Health view couldn't be reopened.")
+    );
     let mut unavailable_restore = persisted.clone();
     unavailable_restore
         .window_rules

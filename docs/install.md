@@ -26,7 +26,7 @@ mkdir -p ~/.local/bin
 install -m 0755 dusty ~/.local/bin/
 ```
 
-For standalone Dusty Git, do the same with `dusty-git-aarch64-macos.tar.gz` or `dusty-git-x86_64-macos.tar.gz`. Put `~/.local/bin` on `PATH`. These binaries are not Developer ID signed or notarized. If macOS quarantines the checked executable, run:
+For standalone Dusty Git, do the same with `dusty-git-aarch64-macos.tar.gz` or `dusty-git-x86_64-macos.tar.gz`. Put `~/.local/bin` on `PATH`. These binaries are not Developer ID signed or notarized. If macOS blocks the app, verify your download first. To allow the verified executable to run, use:
 
 ```sh
 xattr -d com.apple.quarantine ~/.local/bin/dusty

@@ -32,7 +32,7 @@ struct Cli {
     #[arg(value_name = "PATH")]
     paths: Vec<PathBuf>,
 
-    /// Print the resolved startup surface/root without starting a UI.
+    /// Show what Dusty would open and which folder it would use, without starting the editor.
     #[arg(long)]
     print_startup: bool,
 

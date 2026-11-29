@@ -176,7 +176,7 @@ impl Windows {
             || source.active_tab() != Some(intent.tab)
             || source.state().tab_focused_window(intent.tab) != Some(intent.focused)
         {
-            return Err("dirty close source or focused target changed".into());
+            return Err("The window or selected tab changed. Try closing it again.".into());
         }
         if let EditorCloseTarget::Buffer { view, buffer } = intent.target
             && (source
@@ -185,7 +185,7 @@ impl Windows {
                 .is_none_or(|candidate| candidate.buffer != buffer)
                 || source.state().window_view(intent.pane) != Some(view))
         {
-            return Err("dirty close buffer/view target changed".into());
+            return Err("The tab changed. Try closing it again.".into());
         }
         if let EditorCloseTarget::Window { pane, window } = intent.target
             && (pane != intent.pane
@@ -198,7 +198,7 @@ impl Windows {
                     != Some(pane)
                 || source.state().window_view(pane).is_none())
         {
-            return Err("dirty close window target changed".into());
+            return Err("The window changed. Try closing it again.".into());
         }
         if intent.dirty.iter().enumerate().any(|(index, pending)| {
             (index >= intent.next || intent.discarded.contains(&pending.buffer))
@@ -207,7 +207,7 @@ impl Windows {
                     .get(pending.buffer)
                     .is_none_or(|buffer| buffer.text.source_version() != pending.text)
         }) {
-            return Err("dirty close text source changed".into());
+            return Err("The file changed. Try closing it again.".into());
         }
         Ok(())
     }
@@ -216,7 +216,7 @@ impl Windows {
         let intent = self.editor_close.as_ref().expect("editor close intent");
         if let Some(source) = intent.dirty.get(intent.next) {
             EditorCloseStep::Prompt {
-                title: "Close dirty document".into(),
+                title: "Save changes before closing?".into(),
                 message: format!("Save changes to {} before closing?", source.title),
             }
         } else {
@@ -422,15 +422,15 @@ impl Windows {
         let intent = self
             .editor_close
             .as_ref()
-            .ok_or("dirty close intent is closed")?;
+            .ok_or("This close request ended. Try closing the window again.")?;
         self.validate_editor_close(intent, source)?;
         if intent.waiting {
-            return Err("dirty close save is already pending".into());
+            return Err("This file is already being saved. Wait for it to finish.".into());
         }
         let pending = intent
             .dirty
             .get(intent.next)
-            .ok_or("dirty close has no pending document")?;
+            .ok_or("There are no more files to save for this window.")?;
         let buffer = pending.buffer;
         let text = pending.text.clone();
         if save {
@@ -459,18 +459,20 @@ impl Windows {
         let intent = self
             .editor_close
             .as_ref()
-            .ok_or("dirty close intent is closed")?;
+            .ok_or("This close request ended. Try closing the window again.")?;
         let pending = intent
             .dirty
             .get(intent.next)
-            .ok_or("dirty close save target is closed")?;
+            .ok_or("The tab was closed before the save could finish.")?;
         if !Arc::ptr_eq(&token.origin, &self.origin)
             || !Arc::ptr_eq(&token.nonce, &intent.nonce)
             || !intent.waiting
             || token.buffer != pending.buffer
             || token.text != pending.text
         {
-            return Err("dirty close save acknowledgement is duplicate, stale, or foreign".into());
+            return Err(
+                "Couldn't confirm the save. Check the file and try closing it again.".into(),
+            );
         }
         if source
             .buffers()
@@ -478,7 +480,7 @@ impl Windows {
             .is_none_or(|buffer| buffer.dirty || buffer.text.source_version() != *saved)
         {
             self.editor_close = None;
-            return Err("dirty close save acknowledgement no longer matches its text".into());
+            return Err("This window changed while you were saving. Close it again.".into());
         }
         let intent = self.editor_close.as_mut().unwrap();
         intent.source = source.version().clone();

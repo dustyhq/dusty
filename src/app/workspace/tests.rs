@@ -472,11 +472,9 @@ fn workspace_file_command_uses_bounded_picker_and_opens_selection() {
         picker.title == "Files"
             && picker.preview.as_ref().is_some_and(|preview| {
                 preview.title == "find-me.txt"
-                    && preview.as_text().is_some_and(|text| {
-                        text.lines().len() == 1
-                            && text.lines()[0].contains("preview unavailable:")
-                            && text.lines()[0].contains("exceeds")
-                    })
+                    && preview
+                        .as_text()
+                        .is_some_and(|text| text.lines() == ["This file is too large to preview."])
             })
     }));
     app.picker_insert("find-me");

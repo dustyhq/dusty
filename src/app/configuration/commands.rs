@@ -58,7 +58,7 @@ pub(in crate::app) fn register_commands(
     register(
         registry,
         "config.explain",
-        "Explain a resolved configuration value",
+        "Show a setting's current value and where it came from",
         ContextRequirement::Application,
         ArgumentSchema::default().field("key", ArgumentType::String, true),
         |invocation| {
@@ -70,7 +70,7 @@ pub(in crate::app) fn register_commands(
     register(
         registry,
         "keymap.inspect",
-        "Inspect a resolved keymap binding",
+        "Show which command a shortcut runs",
         ContextRequirement::Application,
         ArgumentSchema::default()
             .field("id", ArgumentType::String, false)
@@ -262,12 +262,14 @@ impl App {
         effect: AppEffect,
     ) -> Result<(), AppEffect> {
         match effect {
-            AppEffect::ReloadConfiguration => match self.configuration.request_reload() {
-                Ok(()) => {
-                    self.notify_message(self.message("config_reload_queued", &[]), false);
+            AppEffect::ReloadConfiguration => {
+                if self.configuration.request_reload().is_err() {
+                    self.show_configuration_reload_error(
+                        "reload_rejected",
+                        "Check your settings and try again.".into(),
+                    );
                 }
-                Err(_) => self.show_configuration_reload_error("reload_rejected"),
-            },
+            }
             AppEffect::Zen => {
                 let explorer_open = self.ui.explorer.is_some();
                 match self

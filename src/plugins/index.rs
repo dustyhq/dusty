@@ -1061,42 +1061,42 @@ pub(crate) fn execute_component(
 
 #[derive(Debug, Error)]
 pub enum PluginError {
-    #[error("invalid plugin manifest")]
+    #[error("Dusty couldn't read the plugin's manifest. Check its settings and try again.")]
     InvalidManifest,
-    #[error("invalid or oversized WebAssembly component")]
+    #[error("The plugin file is unreadable or too large.")]
     InvalidComponent,
-    #[error("component is outside immutable package store")]
+    #[error("The plugin file isn't in Dusty's package folder.")]
     OutsideStore,
-    #[error("component checksum does not match its manifest")]
+    #[error("The plugin file doesn't match the package that was installed. Try reinstalling it.")]
     ChecksumMismatch,
-    #[error("component validation failed: {0}")]
+    #[error("Dusty couldn't load this plugin file.")]
     Validation(String),
-    #[error("plugin activation failed: {0}")]
+    #[error("Dusty couldn't start this plugin.")]
     Activation(String),
-    #[error("plugin execution failed: {0}")]
+    #[error("The plugin stopped responding. Try loading it again.")]
     Execution(String),
-    #[error("plugin command failed: {0}")]
+    #[error("The plugin command failed. Try again.")]
     CommandFailed(String),
-    #[error("plugin command deadline elapsed; result discarded")]
+    #[error("The plugin command took too long. Dusty ignored the result.")]
     Deadline,
-    #[error("plugin command was not declared")]
+    #[error("This command isn't available in the plugin.")]
     UndeclaredCommand,
-    #[error("plugin contribution conflicts with an installed plugin default")]
+    #[error("This plugin tries to set a default another installed plugin already provides.")]
     ContributionConflict,
-    #[error("plugin contribution index was not accepted for activation")]
+    #[error("Dusty couldn't register this plugin's commands or settings.")]
     IndexNotAccepted,
-    #[error("plugin invocation exceeded a bound")]
+    #[error("The plugin sent more data than Dusty can handle.")]
     InvalidInvocation,
-    #[error("plugin already has a current load")]
+    #[error("This plugin is already loaded or waiting to load.")]
     AlreadyActive,
-    #[error("plugin active-load limit reached")]
+    #[error("Too many plugins are loaded. Disable an unused plugin and try again.")]
     LoadLimit,
-    #[error("plugin is not active")]
+    #[error("This plugin isn't running.")]
     NotActive,
-    #[error("plugin loader queue is full")]
+    #[error("Too many plugins are waiting to load. Try again in a moment.")]
     QueueFull,
-    #[error("plugin loader stopped")]
+    #[error("Dusty stopped loading plugins. Restart Dusty to try again.")]
     Stopped,
-    #[error("plugin I/O failed: {0}")]
+    #[error("Dusty couldn't access the plugin files. Check that you can read them and try again.")]
     Io(#[source] std::io::Error),
 }

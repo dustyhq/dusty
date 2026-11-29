@@ -7141,7 +7141,7 @@ fn code_lens_commands_keep_their_originating_session() {
     assert_eq!(second.executed_command(), None);
     assert_eq!(
         app.ui.notification.as_deref(),
-        Some("code-lens source is stale")
+        Some("This code action is out of date. Ask for the list again.")
     );
 }
 

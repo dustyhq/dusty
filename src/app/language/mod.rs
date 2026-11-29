@@ -3049,7 +3049,7 @@ impl App {
                 let Some(context) =
                     context.filter(|context| self.language.edit_context_current(context))
                 else {
-                    self.show_error("code-lens source is stale");
+                    self.show_error("This code action is out of date. Ask for the list again.");
                     return;
                 };
                 let rows = items

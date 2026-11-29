@@ -475,7 +475,7 @@ fn preview_rejects_foreign_stale_oversized_and_duplicate_replies() {
             .as_text()
             .expect("text preview")
             .lines(),
-        ["preview exceeds requested byte limit"]
+        ["This file is too large to preview."]
     );
     assert!(!owner.accept_preview(
         crate::files::RequestId(3),

@@ -968,7 +968,10 @@ impl GitScreen {
                 };
                 format!("Stopped on a conflict · resolve it, then C continues, {skip}X aborts")
             } else {
-                error.replace(['\r', '\n'], " ")
+                error
+                    .split_once("\n\n")
+                    .map_or(error.as_str(), |(summary, _)| summary)
+                    .into()
             }
         };
         Some(if running.fixup_written {

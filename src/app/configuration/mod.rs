@@ -298,7 +298,7 @@ impl Configuration {
         )?;
         if resolved.settings.plugins != self.accepted.settings.plugins {
             return Err(
-                "live plugin topology reload is not yet staged; previous configuration retained"
+                "Restart Dusty to apply changes to your plugin settings. Your previous settings are still in use."
                     .into(),
             );
         }
