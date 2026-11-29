@@ -1434,7 +1434,10 @@ impl App {
             }
             return Err(error);
         }
-        self.notify_message("checking explorer operation…".into(), false);
+        self.start_progress_notice(
+            crate::app::notifications::ProgressNotice::ExplorerMutation,
+            "Updating files…".into(),
+        );
         Ok(())
     }
 }
@@ -1493,7 +1496,7 @@ impl App {
         }
         self.open_prompt(PromptKind::ExplorerRename, request.initial);
         self.prompt_help(format!(
-            "Relative to `{}`. Checking source… Enter renames; Esc cancels.",
+            "Relative to `{}`. Enter renames; Esc cancels.",
             crate::ui::geometry::sanitize_file_name(&request.root.to_string_lossy())
         ));
     }
@@ -1511,8 +1514,6 @@ impl App {
             self.queue_explorer_mutation(operation, false, MutationSource::RenamePrompt)
         {
             self.prompt_error(error);
-        } else {
-            self.prompt_help("Checking rename target… Esc cancels before application.".into());
         }
     }
 }
@@ -1543,7 +1544,15 @@ impl App {
             self.configuration.binding_revision(),
             &self.state.window_version(),
         ) {
-            Ok(prepared) => self.apply_prepared_explorer(prepared),
+            Ok(prepared) => {
+                self.apply_prepared_explorer(prepared);
+                if self.explorer.mutation_running() {
+                    self.start_progress_notice(
+                        crate::app::notifications::ProgressNotice::ExplorerMutation,
+                        "Updating files…".into(),
+                    );
+                }
+            }
             Err(error) => self.show_error(error),
         }
     }

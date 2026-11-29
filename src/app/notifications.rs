@@ -13,6 +13,11 @@ pub(in crate::app) enum ProgressNotice {
     ReloadFile,
     Debugger,
     Registry,
+    WorkspaceFolder,
+    WorkspaceTrust,
+    WorkspaceEdit,
+    ExplorerMutation,
+    WorkspaceSearch,
 }
 
 /// Owns notification insertion, expiry, history and telemetry writers.
@@ -278,6 +283,31 @@ impl App {
             self.project_notice();
         }
         self.update_file_progress();
+        // These end when their work does, so a hint can't outlive what it announced.
+        for kind in [
+            ProgressNotice::WorkspaceFolder,
+            ProgressNotice::WorkspaceTrust,
+            ProgressNotice::WorkspaceEdit,
+            ProgressNotice::ExplorerMutation,
+            ProgressNotice::WorkspaceSearch,
+        ] {
+            let running = match kind {
+                ProgressNotice::WorkspaceFolder => self.workspace.root_operation_pending(),
+                ProgressNotice::WorkspaceTrust => self.workspace.trust_change_pending(),
+                ProgressNotice::WorkspaceEdit => self.workspace_edits.preparing(),
+                ProgressNotice::ExplorerMutation => self.explorer.mutation_running(),
+                _ => self.search.pending() && !self.search.live(),
+            };
+            let tracked = self.notices.visible_progress == Some(kind)
+                || self
+                    .notices
+                    .pending_progress
+                    .iter()
+                    .any(|(pending, _, _)| *pending == kind);
+            if tracked && !running {
+                self.finish_progress_notice(kind);
+            }
+        }
         if !self.notices.current().is_some_and(|(error, _)| error)
             && !self.notices.is_warning()
             && self.notices.visible_progress.is_none()

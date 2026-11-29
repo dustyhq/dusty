@@ -509,12 +509,11 @@ impl App {
             EditorCloseStep::Save(token) => {
                 let buffer = token.buffer();
                 let retained = token.clone();
-                match self.request_save_buffer(buffer, false, None, false, Some(token)) {
-                    Ok(_) => self.notify_message(self.message("saving", &[]), false),
-                    Err(error) => {
-                        self.window_session.fail_editor_close_save(&retained);
-                        self.show_document_failure(error);
-                    }
+                if let Err(error) =
+                    self.request_save_buffer(buffer, false, None, false, Some(token))
+                {
+                    self.window_session.fail_editor_close_save(&retained);
+                    self.show_document_failure(error);
                 }
             }
             EditorCloseStep::Ready { target, discarded } => {

@@ -1516,11 +1516,16 @@ pub(super) fn render_status_line(
         .lsp_server
         .as_ref()
         .filter(|_| shown("lsp"))
-        .map(|server| {
+        .and_then(|server| {
+            let mut fits_status =
+                |text: &str| fits(text_cells(text, config).saturating_add(separator_cells));
             lsp_progress_label(ui, config)
-                .unwrap_or_else(|| STATUS_LSP_FORMAT.replace("{server}", server))
-        })
-        .filter(|text| fits(text_cells(text, config).saturating_add(separator_cells)));
+                .filter(|task| fits_status(task))
+                .or_else(|| {
+                    let label = STATUS_LSP_FORMAT.replace("{server}", server);
+                    fits_status(&label).then_some(label)
+                })
+        });
 
     let left_limit = width.saturating_sub(right_cells);
     let mut x = grid.put_text_clipped(

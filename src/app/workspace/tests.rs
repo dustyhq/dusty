@@ -94,6 +94,37 @@ fn dashboard_trust_accepts_the_documented_yes_key_without_opening_a_document() {
 }
 
 #[test]
+fn trust_changes_only_show_progress_while_still_waiting() {
+    let (_dirs, mut app) = app();
+    prepare_trust_identity(&mut app);
+    let clock = std::sync::Arc::new(crate::clock::ManualClock::new(
+        std::time::SystemTime::now(),
+        Instant::now(),
+    ));
+    app.clock = clock.clone();
+    app.clear_notice();
+    let lock = crate::files::lock_file(&app.workspace.state_path().with_extension("lock")).unwrap();
+    app.revoke_workspace_trust();
+    clock.advance(Duration::from_millis(299));
+    app.update_notification_timer();
+    assert!(app.ui.notification.is_none());
+    clock.advance(Duration::from_millis(1));
+    app.update_notification_timer();
+    assert_eq!(
+        app.ui.notification.as_deref(),
+        Some("Updating folder trust…")
+    );
+
+    drop(lock);
+    wait_trust(&mut app);
+    app.update_notification_timer();
+    assert_ne!(
+        app.ui.notification.as_deref(),
+        Some("Updating folder trust…")
+    );
+}
+
+#[test]
 fn shutdown_waits_for_a_queued_workspace_revocation() {
     let (_app_dirs, mut app) = app();
     prepare_trust_identity(&mut app);

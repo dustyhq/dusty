@@ -3184,7 +3184,7 @@ impl App {
         if context != "documentation" && !scrolls_completion_documentation {
             self.close_documentation();
         }
-        self.ui.lsp_loading = None;
+        self.clear_lsp_loading();
         self.lsp_asked = None;
         self.lsp_asked_request_id = None;
         self.lsp_waiting = None;

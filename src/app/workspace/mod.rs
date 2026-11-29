@@ -200,6 +200,11 @@ impl Workspace {
     pub(in crate::app) fn cancel_root_switch(&mut self) {
         self.root_operation = None;
     }
+    pub(in crate::app) fn trust_change_pending(&self) -> bool {
+        self.persist
+            .as_ref()
+            .is_some_and(|pending| pending.target.is_some())
+    }
     pub(in crate::app) fn persist_pending(&self) -> bool {
         self.service.pending_writes()
     }
@@ -923,7 +928,10 @@ impl App {
             self.state.workspace_root.join(path)
         };
         match self.workspace.add_root_request(requested_path, None) {
-            Ok(()) => self.notify_message(self.message("workspace_root_loading", &[]), false),
+            Ok(()) => self.start_progress_notice(
+                crate::app::notifications::ProgressNotice::WorkspaceFolder,
+                self.message("workspace_root_loading", &[]),
+            ),
             Err(e) => self.show_workspace_failure(e),
         }
     }
@@ -1002,7 +1010,10 @@ impl App {
         match self.workspace.add_root_request(target, Some(id)) {
             Ok(()) => {
                 self.switch_approved_terminals = self.terminal_session.ids_in_root(&current_path);
-                self.notify_message("switching…".to_owned(), false);
+                self.start_progress_notice(
+                    crate::app::notifications::ProgressNotice::WorkspaceFolder,
+                    "Switching folders…".into(),
+                );
             }
             Err(e) => self.show_workspace_failure(e),
         }
@@ -1523,7 +1534,10 @@ impl App {
 impl App {
     pub(in crate::app) fn confirm_workspace_trust(&mut self) {
         match self.workspace.confirm() {
-            Ok(()) => self.notify_message(self.message("workspace_trust_saving", &[]), false),
+            Ok(()) => self.start_progress_notice(
+                crate::app::notifications::ProgressNotice::WorkspaceTrust,
+                self.message("workspace_trust_saving", &[]),
+            ),
             Err(e) => self.show_workspace_failure(e),
         }
     }
@@ -1534,7 +1548,10 @@ impl App {
         let result = self.workspace.revoke();
         self.cancel_stale_explorer_clipboard();
         match result {
-            Ok(()) => self.notify_message(self.message("workspace_trust_saving", &[]), false),
+            Ok(()) => self.start_progress_notice(
+                crate::app::notifications::ProgressNotice::WorkspaceTrust,
+                self.message("workspace_trust_saving", &[]),
+            ),
             Err(e) => self.show_workspace_failure(e),
         }
     }

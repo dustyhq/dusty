@@ -728,7 +728,10 @@ impl App {
                     self.clear_notice();
                 } else {
                     self.close_picker();
-                    self.notify_message(self.message("workspace_search_started", &[]), false);
+                    self.start_progress_notice(
+                        crate::app::notifications::ProgressNotice::WorkspaceSearch,
+                        self.message("workspace_search_started", &[]),
+                    );
                 }
             }
             Err(error) => {

@@ -188,22 +188,35 @@ impl App {
 impl App {
     pub(in crate::app) fn project_input_documentation(&mut self) {
         let popup = self.input.documentation().cloned();
-        self.ui.set(popup, |ui| &mut ui.documentation_popup);
-        if self.ui.documentation_popup.is_some() {
-            let (_, geometry) = crate::ui::render::render_with_documentation_geometry(
-                &self.state,
-                &self.ui,
-                self.configuration.settings(),
-                self.configuration.dashboard(),
-                self.window_session.width(),
-                self.window_session.height(),
-            );
-            if let Some((visible, total)) = geometry {
-                self.input.scroll_documentation(0, 0, visible, total);
-                let popup = self.input.documentation().cloned();
-                self.ui.set(popup, |ui| &mut ui.documentation_popup);
+        if self.ui.documentation_popup != popup {
+            self.documentation_geometry = None;
+            self.ui.set(popup, |ui| &mut ui.documentation_popup);
+        }
+    }
+
+    /// Stores the bounds from the frame that the user actually scrolls.
+    pub(in crate::app) fn render_editor_frame(&mut self) -> crate::ui::Frame {
+        let (frame, geometry) = crate::ui::render::render_with_documentation_geometry(
+            &self.state,
+            &self.ui,
+            self.input_render_config().as_ref(),
+            self.configuration.dashboard(),
+            self.window_session.width(),
+            self.window_session.height(),
+        );
+        self.documentation_geometry = geometry;
+        if let Some((visible, total)) = geometry {
+            self.input.scroll_documentation(0, 0, visible, total);
+            // This frame already drew the clamped row. Keep the projection in step without
+            // requesting another frame.
+            if let (Some(source), Some(popup)) = (
+                self.input.documentation(),
+                self.ui.value.documentation_popup.as_mut(),
+            ) {
+                popup.scroll = source.scroll;
             }
         }
+        frame
     }
 }
 
@@ -224,25 +237,16 @@ impl App {
     ) -> Result<(), AppEffect> {
         match effect {
             AppEffect::LspDocumentationScroll(direction) => {
-                self.reconcile_editor_windows();
-                // Use the same final layout as painting, including a narrowed completion box.
-                let (_, geometry) = crate::ui::render::render_with_documentation_geometry(
-                    &self.state,
-                    &self.ui,
-                    self.configuration.settings(),
-                    self.configuration.dashboard(),
-                    self.window_session.width(),
-                    self.window_session.height(),
-                );
-                if let Some((visible, total)) = geometry {
+                if let Some((visible, total)) = self.documentation_geometry {
                     self.input.scroll_documentation(
                         direction,
                         crate::ui::render::documentation::DOCUMENTATION_SCROLL_STEP,
                         visible,
                         total,
                     );
+                    let popup = self.input.documentation().cloned();
+                    self.ui.set(popup, |ui| &mut ui.documentation_popup);
                 }
-                self.project_input_documentation();
             }
             AppEffect::LspDocumentationClose => self.close_documentation(),
             effect => return Err(effect),

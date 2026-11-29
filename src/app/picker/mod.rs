@@ -1202,7 +1202,7 @@ impl App {
 }
 
 impl App {
-    pub(in crate::app) fn open_lsp_code_actions_picker(&mut self, server: &str) {
+    pub(in crate::app) fn open_lsp_code_actions_picker(&mut self, server: &str, request_id: u64) {
         let choices = match self.language.install_offered_actions(MAXIMUM_PICKER_ITEMS) {
             Ok(choices) => choices,
             Err(error) => {
@@ -1211,7 +1211,7 @@ impl App {
             }
         };
         if choices.is_empty() {
-            self.show_lsp_no_result(server);
+            self.show_lsp_no_result(server, request_id);
             return;
         }
         let items = choices

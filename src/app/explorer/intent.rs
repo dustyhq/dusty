@@ -140,6 +140,11 @@ impl Explorer {
     pub(in crate::app) fn mutation_pending(&self) -> bool {
         self.mutation.is_some()
     }
+    pub(in crate::app) fn mutation_running(&self) -> bool {
+        self.mutation
+            .as_ref()
+            .is_some_and(|intent| matches!(intent.phase, Phase::Preparing(_) | Phase::Applying(_)))
+    }
     fn selected_parent(&self) -> Result<PathBuf, String> {
         let node = self
             .tree()

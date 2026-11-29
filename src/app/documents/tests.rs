@@ -385,7 +385,9 @@ fn save_all_retries_documents_beyond_the_request_capacity() {
             .unwrap();
         saved.push((buffer, path, format!("new {index}")));
     }
+    app.clear_notice();
     app.process_effect(AppEffect::SaveAll { quit_after: true });
+    assert!(app.ui.notification.is_none());
     assert!(!app.pending_saves.is_empty());
     assert!(!app.should_quit);
     wait_vfs(&mut app);

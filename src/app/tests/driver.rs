@@ -334,14 +334,7 @@ impl TestSession {
     }
     pub(in crate::app) fn frame(&mut self) -> crate::ui::Frame {
         self.application.reconcile_editor_windows();
-        crate::ui::render(
-            &self.application.state,
-            &self.application.ui,
-            self.application.configuration.settings(),
-            self.application.configuration.dashboard(),
-            self.application.window_session.width(),
-            self.application.window_session.height(),
-        )
+        self.application.render_editor_frame()
     }
     pub(in crate::app) fn explorer_fixture(&mut self) {
         for index in 0..40 {

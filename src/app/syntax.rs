@@ -631,6 +631,43 @@ mod tests {
     }
 
     #[test]
+    fn the_first_frame_waits_for_colours_in_an_unfocused_split() {
+        let (_dirs, mut app) = crate::app::tests::app();
+        let root = app.state.workspace_root.clone();
+        let (rust, _) = app
+            .state
+            .open_text(
+                TextBuffer::from_text("fn main() {}"),
+                Some(root.join("main.rs")),
+            )
+            .unwrap();
+        app.state
+            .split_active(crate::windows::TileAxis::Horizontal, 500)
+            .unwrap();
+        let (plain, _) = app
+            .state
+            .open_text(TextBuffer::from_text("notes"), Some(root.join("notes.txt")))
+            .unwrap();
+        app.set_dashboard_visibility(false);
+        app.reconcile_editor_windows();
+        assert_eq!(app.state.active_buffer_id(), Some(plain));
+
+        let now = app.clock.monotonic();
+        app.syntax.opened.insert(rust, now);
+        assert!(!app.hold_first_frame(true));
+        app.syntax.opened.insert(rust, now);
+        assert!(
+            app.hold_first_frame(false),
+            "the background split is not ready"
+        );
+        assert!(
+            !app.hold_first_frame(true),
+            "input must not wait for colours"
+        );
+        assert!(!app.hold_first_frame(false));
+    }
+
+    #[test]
     fn stale_request_revision_language_and_closed_document_cannot_publish_failure() {
         let mut ids = SlotMap::<BufferId, ()>::with_key();
         let buffer = ids.insert(());
@@ -797,24 +834,24 @@ impl App {
         } else if self.persistence.hold_for_startup_restore(now) {
             return true;
         }
-        let Some(buffer) = self.state.active_buffer_id() else {
-            return false;
-        };
-        if input {
-            self.syntax.first_frame_shown(buffer);
-            return false;
+        let active = self.state.active_buffer_id();
+        let panes = crate::ui::render::editor_pane_viewports(&self.state, &self.ui);
+        let mut hold = false;
+        for pane in panes {
+            let buffer = self.state.views[pane.view].buffer;
+            let waiting = !input
+                && self.syntax.first_frame_pending(buffer, now)
+                && (self.syntax.colours_pending(buffer)
+                    || Some(buffer) == active
+                        && self.configuration.settings().lsp.inlay_hints
+                        && self.language.inlays_in_flight(buffer));
+            // Once drawn, later edits and hint refreshes never hold a frame back.
+            if !waiting {
+                self.syntax.first_frame_shown(buffer);
+            }
+            hold |= waiting;
         }
-        if !self.syntax.first_frame_pending(buffer, now) {
-            return false;
-        }
-        let waiting = self.syntax.colours_pending(buffer)
-            || self.configuration.settings().lsp.inlay_hints
-                && self.language.inlays_in_flight(buffer);
-        // Once drawn, later edits and hint refreshes never hold a frame back.
-        if !waiting {
-            self.syntax.first_frame_shown(buffer);
-        }
-        waiting
+        hold
     }
 }
 

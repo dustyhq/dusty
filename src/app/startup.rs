@@ -549,6 +549,8 @@ impl App {
             picker_open: None,
             lsp_asked: None,
             lsp_asked_request_id: None,
+            lsp_loading_at: None,
+            documentation_geometry: None,
             lsp_waiting: None,
             lsp_waiting_server: None,
             lsp_retry_at: None,

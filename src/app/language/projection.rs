@@ -1683,12 +1683,17 @@ impl LspSession {
         }
         let server = self.server_label(&server_key);
         let had_active = self.projection.progress.iter().any(|item| !item.done);
-        if let Some(item) = self
+        if let Some(index) = self
             .projection
             .progress
-            .iter_mut()
-            .find(|item| item.server_key == server_key && item.token == token)
+            .iter()
+            .position(|item| item.server_key == server_key && item.token == token)
         {
+            if kind == LspProgressKind::End && self.projection.progress[index].show_at.is_some() {
+                self.projection.progress.remove(index);
+                return;
+            }
+            let item = &mut self.projection.progress[index];
             if kind == LspProgressKind::End {
                 if !title.is_empty() {
                     item.title = title;
@@ -1717,6 +1722,7 @@ impl LspSession {
             if kind == LspProgressKind::Begin {
                 item.done = false;
                 item.completed_at = None;
+                item.show_at = Some(now + crate::app::notifications::PROGRESS_NOTICE_DELAY);
                 if !had_active {
                     self.projection.progress_epoch = Some(now);
                     self.projection.progress_frame = 0;
@@ -1742,6 +1748,7 @@ impl LspSession {
             percentage,
             done: false,
             completed_at: None,
+            show_at: Some(now + crate::app::notifications::PROGRESS_NOTICE_DELAY),
         });
         if was_empty {
             self.projection.progress_epoch = Some(now);
@@ -1784,7 +1791,17 @@ impl LspSession {
             self.projection.progress_frame = 0;
             return;
         }
-        if !self.projection.progress.iter().any(|item| !item.done) {
+        for item in &mut self.projection.progress {
+            if item.show_at.is_some_and(|due| now >= due) {
+                item.show_at = None;
+            }
+        }
+        if !self
+            .projection
+            .progress
+            .iter()
+            .any(|item| !item.done && item.show_at.is_none())
+        {
             return;
         }
         let elapsed = now.saturating_duration_since(self.projection.progress_epoch.unwrap_or(now));

@@ -928,7 +928,10 @@ impl App {
         }
         self.submit_workspace_preparation();
         if self.workspace_edits.preparing() {
-            self.notify_message(self.message("workspace_edit_loading", &[]), false);
+            self.start_progress_notice(
+                crate::app::notifications::ProgressNotice::WorkspaceEdit,
+                self.message("workspace_edit_loading", &[]),
+            );
         }
     }
 }
@@ -1033,6 +1036,7 @@ impl App {
 
 impl App {
     pub(in crate::app) fn finish_workspace_proposal(&mut self) {
+        self.finish_progress_notice(crate::app::notifications::ProgressNotice::WorkspaceEdit);
         let result = (|| {
             self.workspace_edits.current_preparation(
                 &self.workspace.version(),
@@ -1108,6 +1112,7 @@ impl App {
 
 impl App {
     pub(in crate::app) fn abort_workspace_edit(&mut self, reason: String) {
+        self.finish_progress_notice(crate::app::notifications::ProgressNotice::WorkspaceEdit);
         let invalidated = self.workspace_edits.reject();
         for id in invalidated.requests {
             self.documents.cancel_request(id);

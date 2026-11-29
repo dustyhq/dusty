@@ -2174,8 +2174,7 @@ impl App {
                 reason,
                 formatter_ran: pending.formatter_ran,
             });
-            let refused = formatter_refusal.is_some();
-            match self.request_save_buffer_with_refusal(
+            if let Err(error) = self.request_save_buffer_with_refusal(
                 pending.buffer,
                 pending.quit_after,
                 None,
@@ -2183,9 +2182,7 @@ impl App {
                 None,
                 formatter_refusal,
             ) {
-                Ok(_) if !refused => self.notify_message(self.message("saving", &[]), false),
-                Ok(_) => {}
-                Err(error) => self.show_document_failure(error),
+                self.show_document_failure(error);
             }
             self.effect_authority = previous;
         } else {
@@ -2368,9 +2365,10 @@ impl App {
                 return;
             }
         }
-        match self.request_save_buffer(buffer, quit_after, requested_path, force, None) {
-            Ok(_) => self.notify_message(self.message("saving", &[]), false),
-            Err(error) => self.show_document_failure(error),
+        if let Err(error) =
+            self.request_save_buffer(buffer, quit_after, requested_path, force, None)
+        {
+            self.show_document_failure(error);
         }
     }
 }
@@ -2398,7 +2396,6 @@ impl App {
             }
             return;
         };
-        self.notify_message(self.message("saving", &[]), false);
         for buffer in changed {
             let quit = quit_after && buffer == last;
             if let Some((_, pending_quit, authority)) = self

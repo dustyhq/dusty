@@ -1025,10 +1025,12 @@ fn documentation_resize_clamps_scroll_to_the_new_layout() {
         }],
     );
     app.handle_event(UiEvent::Resize(24, 24));
+    app.render_editor_frame();
     app.process_effect(AppEffect::LspDocumentationScroll(1));
     app.process_effect(AppEffect::LspDocumentationScroll(1));
     assert!(app.ui.documentation_popup.as_ref().unwrap().scroll > 0);
     app.handle_event(UiEvent::Resize(120, 40));
+    app.render_editor_frame();
     let popup = app.ui.documentation_popup.as_ref().unwrap();
     let total = crate::ui::render::documentation::documentation_display_rows(
         popup,
@@ -2353,7 +2355,7 @@ fn debugger_navigation_converts_character_columns_for_open_and_unopened_files() 
 }
 
 #[test]
-fn an_empty_answer_while_the_server_loads_says_it_is_loading() {
+fn an_unowned_empty_answer_while_the_server_loads_stays_quiet() {
     let (_app_dirs, mut app, _, _, uri) = app_waiting_to_save_formatted("loading.rs");
     app.format_on_save.clear();
     app.update_lsp_progress(
@@ -2372,12 +2374,7 @@ fn an_empty_answer_while_the_server_loads_says_it_is_loading() {
         LspFeatureResult::Empty,
     );
     assert!(!app.ui.notification_error);
-    assert!(
-        app.ui
-            .lsp_loading
-            .as_deref()
-            .is_some_and(|text| text.contains("Loading"))
-    );
+    assert!(app.ui.lsp_loading.is_none());
     assert!(app.lsp_waiting.is_none(), "nothing was asked for");
     app.update_lsp_progress(
         "server".into(),
@@ -4253,6 +4250,28 @@ fn lsp_progress_hides_transport_keys_preserves_begin_titles_and_animates() {
         "ring (lib)".into(),
         Some(72),
     );
+    assert!(app.ui.lsp_progress.is_empty());
+    app.update_lsp_progress(
+        server.clone(),
+        "fast".into(),
+        LspProgressKind::Begin,
+        "Fast".into(),
+        String::new(),
+        None,
+    );
+    app.update_lsp_progress(
+        server.clone(),
+        "fast".into(),
+        LspProgressKind::End,
+        String::new(),
+        String::new(),
+        None,
+    );
+    let now = app.clock.monotonic() + crate::app::notifications::PROGRESS_NOTICE_DELAY;
+    app.language
+        .fixture_progress_epoch(now - Duration::from_millis(SPINNER_INTERVAL_MS * 3 / 2));
+    app.update_lsp_progress_animation(now);
+    assert_eq!(app.ui.lsp_progress.len(), 1);
     let progress = app.ui.lsp_progress.first().expect("active progress");
     assert_eq!(progress.server, "rust-analyzer");
     assert_eq!(progress.title, "Building");
@@ -4260,10 +4279,6 @@ fn lsp_progress_hides_transport_keys_preserves_begin_titles_and_animates() {
     assert_eq!(progress.percentage, Some(72));
     assert!(!progress.server.contains("root:1"));
     assert!(SPINNER_FRAMES.contains(&"⠇"));
-    let now = Instant::now();
-    app.language
-        .fixture_progress_epoch(now - Duration::from_millis(SPINNER_INTERVAL_MS * 3 / 2));
-    app.update_lsp_progress_animation(now);
     assert_eq!(app.ui.lsp_progress_frame, 1);
 
     app.update_lsp_progress(
@@ -6088,7 +6103,7 @@ fn completion_keeps_its_start_when_the_request_takes_ownership_of_the_buffer() {
     app.mark_lsp_completion_start(false);
     app.request_lsp(crate::language::lsp::LspFeature::Completion);
     assert_eq!(app.language.completion_start(), Some(ByteOffset(7)));
-    assert!(app.ui.lsp_loading.is_some());
+    assert!(app.ui.lsp_loading.is_none());
 }
 
 #[test]
@@ -6888,9 +6903,9 @@ fn waiting_lsp_requests_resume_when_their_server_finishes_even_without_progress_
                 None,
             );
         }
-        app.show_lsp_no_result("first");
+        app.show_lsp_no_result("first", app.language.request_id());
         assert!(app.lsp_waiting.is_some());
-        assert!(app.ui.lsp_loading.is_some());
+        assert!(app.ui.lsp_loading.is_none());
         if !display_progress {
             assert!(app.ui.lsp_progress.is_empty());
         }
@@ -6940,9 +6955,11 @@ fn waiting_lsp_requests_stay_queued_while_their_server_is_starting() {
         },
         diagnostics: Vec::new(),
     });
-    app.ui.lsp_loading = Some("still starting".into());
-    app.update_lsp_progress_animation(app.clock.monotonic());
-    assert_eq!(app.ui.lsp_loading.as_deref(), Some("still starting"));
+    let due = app.lsp_loading_at.expect("waiting request has a deadline");
+    app.update_lsp_progress_animation(due - Duration::from_millis(1));
+    assert!(app.ui.lsp_loading.is_none());
+    app.update_lsp_progress_animation(due);
+    assert!(app.ui.lsp_loading.is_some());
     assert!(app.lsp_waiting.is_some());
     assert!(endpoint.requested_feature().is_none());
     app.language.running("starting", capabilities);
@@ -7673,18 +7690,13 @@ fn documentation_scrolling_uses_the_final_completion_box_and_reaches_its_tail() 
         80,
     );
     app.project_input_documentation();
+    app.render_editor_frame();
     for _ in 0..100 {
         app.process_effect(AppEffect::LspDocumentationScroll(1));
+        app.render_editor_frame();
     }
-    let (frame, geometry) = crate::ui::render::render_with_documentation_geometry(
-        &app.state,
-        &app.ui,
-        app.configuration.settings(),
-        app.configuration.dashboard(),
-        80,
-        24,
-    );
-    let (visible, total) = geometry.unwrap();
+    let frame = app.render_editor_frame();
+    let (visible, total) = app.documentation_geometry.unwrap();
     assert_eq!(app.input.documentation().unwrap().scroll, total - visible);
     assert!((0..24).any(|y| frame.grid.row_text(y).contains("THE-END")));
 }

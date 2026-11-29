@@ -169,6 +169,7 @@ pub use workspace::active_editor_pane_viewport;
 pub use workspace::active_pane_viewport;
 
 pub use workspace::editor_pane_viewport_at;
+pub use workspace::editor_pane_viewports;
 
 pub use workspace::pane_viewports;
 
@@ -1355,6 +1356,8 @@ pub struct UiLspProgress {
     pub percentage: Option<u8>,
     pub done: bool,
     pub completed_at: Option<Instant>,
+    /// When a pending task may first appear; only ready tasks are projected.
+    pub show_at: Option<Instant>,
 }
 
 /// What the operation bar shows. The actions are the ones VALID in the repository's real state,
@@ -2613,6 +2616,7 @@ pub fn render_with_documentation_geometry(
         });
     if let (Some(text), None) = (&ui.lsp_loading, completion_menu)
         && !modal_open
+        && ui.documentation_popup.is_none()
     {
         render_lsp_loading(&mut frame, text, config);
     }

@@ -1639,7 +1639,7 @@ impl App {
         self.language.update_progress(
             (server.clone(), token, kind, title, message, percentage),
             &self.configuration.settings().ui.lsp_progress,
-            Instant::now(),
+            self.clock.monotonic(),
         );
         if was_loading && !self.language.server_loading(&server) {
             self.schedule_lsp_inlay_refresh(true);
@@ -1658,8 +1658,9 @@ impl App {
 impl App {
     fn project_lsp_progress(&mut self) {
         let (rows, frame) = self.language.progress();
-        if self.ui.lsp_progress != rows {
-            self.ui.lsp_progress = rows.to_vec();
+        let visible = rows.iter().filter(|item| item.show_at.is_none());
+        if !visible.clone().eq(self.ui.lsp_progress.iter()) {
+            self.ui.lsp_progress = visible.cloned().collect();
         }
         if self.lsp_waiting_server.as_ref().is_some_and(|server| {
             self.language
@@ -1671,7 +1672,7 @@ impl App {
             self.lsp_waiting_server = None;
             self.lsp_retry_at = None;
             if let Some(feature) = self.lsp_waiting.take() {
-                self.request_lsp(feature);
+                self.retry_lsp_request(feature);
             }
         }
         self.ui.set(frame, |ui| &mut ui.lsp_progress_frame);
@@ -1683,11 +1684,11 @@ impl App {
         self.language
             .animate_progress(&self.configuration.settings().ui.lsp_progress, now);
         self.project_lsp_progress();
+        self.update_lsp_loading(now);
     }
 }
 
 impl App {
-    /// Whether the server is still working through its project.
     /// Sends the waiting request again once a "content modified" retry is due.
     pub(in crate::app) fn process_lsp_retry(&mut self) {
         if self.lsp_retry_at.is_none_or(|due| Instant::now() < due) {
@@ -1696,8 +1697,12 @@ impl App {
         self.lsp_retry_at = None;
         self.lsp_waiting_server = None;
         if let Some(feature) = self.lsp_waiting.take() {
-            self.request_lsp(feature);
+            self.retry_lsp_request(feature);
         }
+    }
+
+    fn retry_lsp_request(&mut self, feature: LspFeature) {
+        self.request_lsp_with_feedback(feature, self.lsp_loading_at);
     }
 }
 
@@ -1708,18 +1713,43 @@ impl App {
 }
 
 impl App {
-    fn show_lsp_loading(&mut self) {
-        self.ui.lsp_loading = Some(self.message("lsp_loading", &[]));
+    fn delay_lsp_loading(&mut self, show_at: Option<Instant>) {
+        self.lsp_loading_at = Some(show_at.unwrap_or_else(|| {
+            self.clock.monotonic() + crate::app::notifications::PROGRESS_NOTICE_DELAY
+        }));
+    }
+
+    pub(in crate::app) fn clear_lsp_loading(&mut self) {
+        self.lsp_loading_at = None;
+        self.ui.set(None, |ui| &mut ui.lsp_loading);
+    }
+
+    fn update_lsp_loading(&mut self, now: Instant) {
+        let Some(due) = self.lsp_loading_at else {
+            return;
+        };
+        if self.lsp_waiting.is_none()
+            && !self
+                .lsp_asked_request_id
+                .is_some_and(|id| self.language.request_pending(id))
+        {
+            self.clear_lsp_loading();
+        } else if now >= due && self.ui.lsp_loading.is_none() {
+            let text = self.message("lsp_loading", &[]);
+            self.ui.set(Some(text), |ui| &mut ui.lsp_loading);
+        }
     }
 }
 
 impl App {
     /// An empty answer from a server still loading its project says nothing about the code.
-    pub(in crate::app) fn show_lsp_no_result(&mut self, server: &str) {
+    pub(in crate::app) fn show_lsp_no_result(&mut self, server: &str, request_id: u64) {
         if self.lsp_server_loading(server) {
-            self.show_lsp_loading();
-            self.lsp_waiting = self.lsp_asked.clone();
-            self.lsp_waiting_server = Some(server.into());
+            if self.lsp_asked_request_id == Some(request_id) && self.lsp_asked.is_some() {
+                self.delay_lsp_loading(self.lsp_loading_at);
+                self.lsp_waiting = self.lsp_asked.clone();
+                self.lsp_waiting_server = Some(server.into());
+            }
         } else {
             self.show_error(self.message("lsp_no_result", &[]));
         }
@@ -1786,7 +1816,7 @@ impl App {
                 .as_ref()
                 .is_some_and(|feature| feature.method() == method);
         if current_asked && method != "textDocument/codeAction" {
-            self.ui.lsp_loading = None;
+            self.clear_lsp_loading();
         }
         // Colours are background work, and a second server failing a completion
         // must not hide the items the others returned.
@@ -1825,7 +1855,7 @@ impl App {
                 return;
             }
             if current_asked {
-                self.ui.lsp_loading = None;
+                self.clear_lsp_loading();
             }
             self.append_lsp_log(format!("{label}: {method} failed: {message}"));
             if main && !self.language.has_offered_actions() {
@@ -1839,7 +1869,7 @@ impl App {
                     ],
                 ));
             } else {
-                self.open_lsp_code_actions_picker(&server);
+                self.open_lsp_code_actions_picker(&server, request_id);
             }
             return;
         }
@@ -1853,9 +1883,9 @@ impl App {
         // so the request waits for the load to finish, as an empty answer does.
         // Right after opening a file the server can answer that way before it reports loading;
         // then the request is sent again shortly, a bounded number of times.
+        self.language.forget_request(&server, request_id);
         if message.contains("-32801") {
             if !current_asked {
-                self.language.forget_request(&server, request_id);
                 return;
             }
             let loading = self.lsp_server_loading(&server);
@@ -1864,7 +1894,7 @@ impl App {
                     self.lsp_retries += 1;
                     self.lsp_retry_at = Some(Instant::now() + LSP_CONTENT_MODIFIED_DELAY);
                 }
-                self.show_lsp_loading();
+                self.delay_lsp_loading(self.lsp_loading_at);
                 self.lsp_waiting = self.lsp_asked.clone();
                 self.lsp_waiting_server = loading.then_some(server);
                 return;
@@ -1948,7 +1978,6 @@ impl App {
                 server,
                 capabilities,
             } => {
-                self.ui.lsp_loading = None;
                 if self.language.running(&server, capabilities) {
                     self.schedule_lsp_inlay_startup_refresh();
                 }
@@ -1960,7 +1989,7 @@ impl App {
                 {
                     self.lsp_waiting_server = None;
                     if let Some(feature) = self.lsp_waiting.take() {
-                        self.request_lsp(feature);
+                        self.retry_lsp_request(feature);
                     }
                 }
                 self.request_lsp_colors();
@@ -2398,7 +2427,11 @@ impl App {
 }
 
 impl App {
-    pub(in crate::app) fn request_lsp(&mut self, mut feature: LspFeature) {
+    pub(in crate::app) fn request_lsp(&mut self, feature: LspFeature) {
+        self.request_lsp_with_feedback(feature, None);
+    }
+
+    fn request_lsp_with_feedback(&mut self, mut feature: LspFeature, show_at: Option<Instant>) {
         if matches!(feature, LspFeature::Formatting { .. })
             && !self
                 .state
@@ -2417,7 +2450,6 @@ impl App {
             self.open_workspace_symbols_prompt();
             return;
         }
-        self.close_documentation();
         let Some(view_id) = self.state.active_view() else {
             return;
         };
@@ -2442,6 +2474,24 @@ impl App {
                 LspFeature::SemanticTokensFull | LspFeature::SemanticTokensDelta { .. }
             )
             && !(matches!(feature, LspFeature::Completion) && self.language.completion_automatic());
+        if asked {
+            self.clear_lsp_loading();
+            self.lsp_waiting = None;
+            self.lsp_waiting_server = None;
+            self.lsp_retry_at = None;
+            self.lsp_asked = Some(feature.clone());
+            self.lsp_asked_request_id = None;
+            if !self.input.documentation().is_some_and(|popup| {
+                matches!(
+                    (&feature, popup.kind),
+                    (LspFeature::Hover, DocumentationPopupKind::Hover)
+                        | (LspFeature::SignatureHelp, DocumentationPopupKind::Signature)
+                        | (LspFeature::Completion, DocumentationPopupKind::Completion)
+                )
+            }) {
+                self.close_documentation();
+            }
+        }
         let Some(server) = server else {
             self.start_lsp(None);
             if asked
@@ -2451,7 +2501,7 @@ impl App {
                     .values()
                     .any(|session| session.capabilities.is_none())
             {
-                self.show_lsp_loading();
+                self.delay_lsp_loading(show_at);
                 self.lsp_waiting = Some(feature);
                 self.lsp_waiting_server = None;
             }
@@ -2484,20 +2534,21 @@ impl App {
             .is_none_or(|session| session.capabilities.is_none())
         {
             if asked {
-                self.show_lsp_loading();
+                self.delay_lsp_loading(show_at);
                 self.lsp_waiting = Some(feature);
                 self.lsp_waiting_server = Some(server.clone());
             }
             return;
         }
-        if asked && (matches!(feature, LspFeature::Completion) || self.lsp_server_loading(&server))
-        {
-            self.show_lsp_loading();
-        }
-        if asked {
-            self.lsp_asked = Some(feature.clone());
-            self.lsp_asked_request_id = None;
-        }
+        let show_feedback = show_at.is_some()
+            || self.lsp_server_loading(&server)
+            || matches!(
+                feature,
+                LspFeature::Completion
+                    | LspFeature::Hover
+                    | LspFeature::SignatureHelp
+                    | LspFeature::CodeAction { .. }
+            );
         if matches!(feature, LspFeature::CodeAction { .. }) {
             self.language.clear_offered_actions();
             let encoding = self
@@ -2600,6 +2651,9 @@ impl App {
             Ok(()) => {
                 if asked {
                     self.lsp_asked_request_id = Some(self.language.request_id());
+                    if show_feedback {
+                        self.delay_lsp_loading(show_at);
+                    }
                 }
                 if formats
                     && let Some(pending) = self
@@ -2706,10 +2760,10 @@ impl App {
             return;
         }
         if current_action && self.language.has_offered_actions() {
-            self.open_lsp_code_actions_picker(server);
+            self.open_lsp_code_actions_picker(server, request_id);
         }
-        if self.lsp_asked_request_id == Some(request_id) {
-            self.ui.lsp_loading = None;
+        if self.lsp_asked_request_id == Some(request_id) && self.lsp_waiting.is_none() {
+            self.clear_lsp_loading();
         }
     }
 
@@ -2722,7 +2776,20 @@ impl App {
         result: LspFeatureResult,
         context: Option<crate::language::lsp::EditContext>,
     ) {
-        self.ui.lsp_loading = None;
+        let asked = self.lsp_asked_request_id == Some(request_id)
+            && self
+                .lsp_asked
+                .as_ref()
+                .is_some_and(|feature| feature.method() == method);
+        let refreshing_hover = asked && self.lsp_loading_at.is_some();
+        if asked
+            && matches!(
+                &result,
+                LspFeatureResult::Hover(_) | LspFeatureResult::Signature(_)
+            )
+        {
+            self.clear_lsp_loading();
+        }
         let server_label = self.lsp_server_label(server);
         // A null result has the same meaning as an empty list for these features.
         let result = match (method, result) {
@@ -2749,7 +2816,7 @@ impl App {
         };
         match result {
             // Another server on this file already answered.
-            LspFeatureResult::Hover(_) if self.hover_is_showing() => {}
+            LspFeatureResult::Hover(_) if self.hover_is_showing() && !refreshing_hover => {}
             LspFeatureResult::Hover(hover) => {
                 let source_range = hover.range.and_then(|range| {
                     let buffer_id = self.state.active_buffer_id()?;
@@ -2789,7 +2856,7 @@ impl App {
                     && !self.language.request_pending(request_id)
                     && !self.language.completion_automatic()
                 {
-                    self.show_lsp_no_result(server);
+                    self.show_lsp_no_result(server, request_id);
                 }
             }
             LspFeatureResult::CompletionResolved(item) => {
@@ -2806,7 +2873,7 @@ impl App {
             }
             LspFeatureResult::Locations(locations) => {
                 if locations.is_empty() {
-                    self.show_lsp_no_result(server);
+                    self.show_lsp_no_result(server, request_id);
                 } else if method == "textDocument/references" || locations.len() > 1 {
                     self.open_lsp_locations_picker(
                         locations,
@@ -2890,7 +2957,7 @@ impl App {
             LspFeatureResult::CodeActions(actions) => {
                 self.language.offer_actions(server, uri, actions, context);
                 if !self.language.request_pending(request_id) {
-                    self.open_lsp_code_actions_picker(server);
+                    self.open_lsp_code_actions_picker(server, request_id);
                 }
             }
             LspFeatureResult::PullDiagnostics(result) => {
@@ -3093,7 +3160,7 @@ impl App {
                     })
                     .collect::<Vec<_>>();
                 if rows.is_empty() {
-                    self.show_lsp_no_result(server);
+                    self.show_lsp_no_result(server, request_id);
                 } else {
                     self.install_picker(self.message("picker_code_lens_title", &[]), rows);
                 }
@@ -3192,7 +3259,7 @@ impl App {
                         || self.language.completion_automatic()
                         || self.ui.language_completion.is_some()) => {}
             LspFeatureResult::Empty if method == "workspace/executeCommand" => {}
-            LspFeatureResult::Empty => self.show_lsp_no_result(server),
+            LspFeatureResult::Empty => self.show_lsp_no_result(server, request_id),
         }
     }
 }
@@ -3807,9 +3874,6 @@ impl App {
             selected,
             scroll,
         });
-        if self.ui.language_completion.is_some() {
-            self.ui.lsp_loading = None;
-        }
         self.refresh_lsp_completion_documentation();
     }
 }

@@ -869,6 +869,7 @@ fn lsp_progress_shows_one_task_in_the_status_line() {
             percentage,
             done,
             completed_at: done.then(std::time::Instant::now),
+            show_at: None,
         };
     let mut ui = UiState {
         editor_window_layout: Some(editor_layout(&state)),
@@ -908,6 +909,12 @@ fn lsp_progress_shows_one_task_in_the_status_line() {
             .iter()
             .any(|row| row.contains("⠼ rust-analyzer Indexing 40%"))
     );
+
+    // A task too long for the line must not push the server's name out.
+    ui.lsp_progress[1].title = "Indexing ".repeat(20);
+    let screen = rows(&ui);
+    let status = screen.iter().find(|row| row.contains("NORMAL")).unwrap();
+    assert!(status.contains("rust-analyzer ✓"), "{status:?}");
 
     // Without a percentage the newest task shows; once all are done the server's name is back.
     ui.lsp_progress[1].done = true;

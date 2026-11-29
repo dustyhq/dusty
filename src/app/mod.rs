@@ -99,7 +99,6 @@ use crate::ui::TerminalOptions;
 use crate::ui::TerminalSession;
 use crate::ui::UiEvent;
 use crate::ui::UiState;
-use crate::ui::render as render_frame;
 use thiserror::Error;
 
 use crate::app::startup::ApplicationError;
@@ -180,6 +179,8 @@ struct App {
     /// The last request someone asked for, until their next key.
     lsp_asked: Option<crate::language::lsp::LspFeature>,
     lsp_asked_request_id: Option<u64>,
+    lsp_loading_at: Option<Instant>,
+    documentation_geometry: Option<(usize, usize)>,
     /// Asked for before its server could answer, and sent again once it has started and
     /// finished loading.
     lsp_waiting: Option<crate::language::lsp::LspFeature>,
@@ -431,7 +432,7 @@ pub fn run_interactive(
         application.sync_lsp_status_ui();
         application.sync_status_summary_ui();
         application.sync_dashboard_ui();
-        application.update_lsp_progress_animation(Instant::now());
+        application.update_lsp_progress_animation(application.clock.monotonic());
         application.flush_keymap_timeout();
         application.update_key_hint_ui();
         application.update_notification_timer();
@@ -490,15 +491,7 @@ pub fn run_interactive(
             {
                 drawn = Some(inputs);
                 drawn_logo = Some(logo_frame);
-                let config = application.input_render_config();
-                let mut frame = render_frame(
-                    &application.state,
-                    &application.ui,
-                    config.as_ref(),
-                    application.configuration.dashboard(),
-                    application.window_session.width(),
-                    application.window_session.height(),
-                );
+                let mut frame = application.render_editor_frame();
                 application.project_mode_cursor(&mut frame);
                 if let Some((rect, git_frame)) = &git_frame {
                     crate::git::screen::GitScreen::compose(&mut frame, *rect, git_frame);
@@ -533,10 +526,7 @@ pub fn run_interactive(
             still_polls = 0;
             input_arrived = true;
             user_input = true;
-            if matches!(
-                event,
-                UiEvent::Resize(_, _) | UiEvent::FocusGained | UiEvent::FocusLost
-            ) {
+            if matches!(event, UiEvent::Resize(_, _)) {
                 terminal.invalidate();
             }
             application.handle_event(event);

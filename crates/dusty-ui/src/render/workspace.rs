@@ -52,7 +52,9 @@ pub(super) struct WorkspaceProjection {
     borders: Vec<crate::windows::ProjectedBorder>,
 }
 
-fn global_editor_pane_viewports(state: &EditorState, ui: &UiState) -> Vec<PaneViewport> {
+/// The editor panes in the current compositor projection, including unfocused panes.
+#[must_use]
+pub fn editor_pane_viewports(state: &EditorState, ui: &UiState) -> Vec<PaneViewport> {
     let Some(source_revision) = state.window_revision() else {
         return Vec::new();
     };
@@ -120,7 +122,7 @@ pub fn editor_pane_viewport_at(
         .bindings
         .iter()
         .find(|binding| binding.window == projected.window)?;
-    global_editor_pane_viewports(state, ui)
+    editor_pane_viewports(state, ui)
         .into_iter()
         .find(|viewport| viewport.pane == binding.window)
 }
@@ -132,7 +134,7 @@ pub fn view_pane_viewport(
     ui: &UiState,
     view: crate::editor::ViewId,
 ) -> Option<PaneViewport> {
-    global_editor_pane_viewports(state, ui)
+    editor_pane_viewports(state, ui)
         .into_iter()
         .find(|viewport| viewport.view == view)
 }
@@ -140,7 +142,7 @@ pub fn view_pane_viewport(
 #[must_use]
 pub fn active_editor_pane_viewport(state: &EditorState, ui: &UiState) -> Option<PaneViewport> {
     let focused = state.focused_window()?;
-    global_editor_pane_viewports(state, ui)
+    editor_pane_viewports(state, ui)
         .into_iter()
         .find(|viewport| viewport.pane == focused)
 }
