@@ -1,8 +1,17 @@
 //! Decoding for Dusty's media viewer: still images, animations (GIF, APNG, animated WebP),
 //! SVG, video through an installed `ffmpeg`, and audio with sound output.
 //!
-//! Everything here runs on worker threads. The editor thread only receives finished frames
-//! (`Picture`), playback positions and errors, so opening or playing media never stalls input.
+//! Decoder handles send finished frames (`Picture`) and errors from worker threads. The
+//! standalone video probe and still extraction helpers must also be called off the editor thread.
+
+pub mod clock;
+mod detect;
+mod image;
+mod pixels;
+pub mod video;
+
+pub use detect::detect;
+pub use image::{ImageEvent, ImageInfo, ImageJob};
 
 use std::sync::Arc;
 use std::time::Duration;
