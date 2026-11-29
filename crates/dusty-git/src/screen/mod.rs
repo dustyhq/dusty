@@ -2226,8 +2226,12 @@ impl GitScreen {
                     .map_err(|error| format!("{rebase_error}\n\n{name}: {error}"))?;
                 if bytes.is_empty() || bytes.len() > 4096 {
                     return Err(format!(
-                        "{rebase_error}\n\n{name}: expected 1 to 4,096 bytes, found {}",
-                        bytes.len()
+                        "{rebase_error}\n\n{name} is {}.",
+                        if bytes.is_empty() {
+                            "empty"
+                        } else {
+                            "too large"
+                        }
                     ));
                 }
                 Ok(bytes)

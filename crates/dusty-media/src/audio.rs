@@ -45,10 +45,10 @@ pub struct CoverArt {
 #[non_exhaustive]
 pub enum AudioError {
     /// The file was inaccessible.
-    #[error("Could not open this audio file")]
+    #[error("Couldn't open this audio file")]
     Open,
     /// No playable audio could be read.
-    #[error("Could not read this audio file")]
+    #[error("Couldn't read this audio file")]
     Decode,
 }
 
