@@ -3801,6 +3801,7 @@ fn truncate_styled(text: &mut Styled, at: usize) {
 /// The conversation, with the Markdown in questions and answers rendered and wrapped to
 /// `width`. The user's messages and tool calls go to `bands`, which draws them on their own
 /// backgrounds. Without `tools`, each run of tool calls is one line saying what they did.
+#[allow(clippy::too_many_arguments)]
 fn transcript(
     out: &mut Styled,
     bands: &mut Vec<(std::ops::Range<usize>, TranscriptBand)>,

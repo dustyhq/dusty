@@ -103,6 +103,7 @@ pub(in crate::app) fn picker_preview_lines_from(
 const PREVIEW_LOADING_DELAY: std::time::Duration = std::time::Duration::from_millis(300);
 
 impl Search {
+    #[cfg(test)]
     pub(in crate::app) fn preview(&self) -> &Option<PickerPreview> {
         &self.preview
     }

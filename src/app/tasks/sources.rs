@@ -112,10 +112,10 @@ impl TaskDiagnosticRun {
 }
 
 /// One filesystem lookup per open path, shared by all the reports checked together.
-pub(super) struct OpenSources(BTreeMap<PathBuf, BufferId>);
+pub(in crate::app) struct OpenSources(BTreeMap<PathBuf, BufferId>);
 
 impl OpenSources {
-    pub(super) fn capture(editor: &EditorState) -> Self {
+    pub(in crate::app) fn capture(editor: &EditorState) -> Self {
         let mut paths = BTreeMap::new();
         for (id, buffer) in editor.buffers.iter() {
             if let Some(path) = buffer.path.as_deref() {

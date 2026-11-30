@@ -167,14 +167,30 @@ fn diagnostic_navigation_filters_severity_wraps_and_expands_the_landed_line() {
     .unwrap();
     app.diagnostics.activate(run.producer().clone());
     assert!(run.current(&app.diagnostics, &app.workspace, configuration));
-    assert!(run.document(&path, &app.state).unwrap().is_some());
+    assert!(
+        run.document(
+            &path,
+            &app.state,
+            &crate::app::tasks::OpenSources::capture(&app.state),
+        )
+        .unwrap()
+        .is_some()
+    );
     app.state
         .open_text(
             TextBuffer::from_text("unrelated"),
             Some(root.path().join("other")),
         )
         .unwrap();
-    assert!(run.document(&path, &app.state).unwrap().is_some());
+    assert!(
+        run.document(
+            &path,
+            &app.state,
+            &crate::app::tasks::OpenSources::capture(&app.state),
+        )
+        .unwrap()
+        .is_some()
+    );
     assert!(!run.current(&app.diagnostics, &app.workspace, configuration + 1));
     let next = crate::app::tasks::TaskDiagnosticRun::capture(
         "lint",
@@ -188,7 +204,14 @@ fn diagnostic_navigation_filters_severity_wraps_and_expands_the_landed_line() {
     assert!(next.current(&app.diagnostics, &app.workspace, configuration));
     assert!(!run.current(&app.diagnostics, &app.workspace, configuration));
     app.state.buffers[buffer].text = TextBuffer::from_text("ok\nerror\nwarning\n");
-    assert!(next.document(&path, &app.state).is_err());
+    assert!(
+        next.document(
+            &path,
+            &app.state,
+            &crate::app::tasks::OpenSources::capture(&app.state),
+        )
+        .is_err()
+    );
 }
 
 #[test]

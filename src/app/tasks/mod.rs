@@ -4,6 +4,8 @@ use crate::app::workspace::WorkspaceVersion;
 mod linter;
 mod output;
 mod sources;
+#[cfg(test)]
+pub(in crate::app) use sources::OpenSources;
 
 /// Limits for every task and tool process Dusty runs.
 pub(in crate::app) const PROCESS_EVENT_CAPACITY: usize = 256;
