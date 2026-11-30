@@ -35,6 +35,8 @@ Packages for Debian, Fedora, Arch, AppImage and Flatpak, plus macOS and Windows,
 
 [![git](docs/media/git.gif)](docs/media/git.mp4)
 
+[![media](docs/media/media.gif)](docs/media/media.mp4)
+
 <details>
 <summary>More: search, language servers</summary>
 
