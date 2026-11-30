@@ -46,6 +46,8 @@ use crossterm::event::KeyEventKind;
 
 use crossterm::event::KeyModifiers;
 
+// Only Unix asks for the kitty keyboard protocol.
+#[cfg(unix)]
 use crossterm::event::KeyboardEnhancementFlags;
 
 use crossterm::event::MouseButton;
@@ -54,6 +56,8 @@ use crossterm::event::MouseEventKind;
 
 use crossterm::event::PopKeyboardEnhancementFlags;
 
+// Only Unix asks for the kitty keyboard protocol.
+#[cfg(unix)]
 use crossterm::event::PushKeyboardEnhancementFlags;
 
 use crossterm::execute;
