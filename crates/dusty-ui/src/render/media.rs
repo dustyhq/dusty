@@ -14,6 +14,9 @@ pub struct MediaPane {
     pub details: Vec<String>,
     pub waveform: Option<Arc<[u8]>>,
     pub progress: u8,
+    /// With a label (the volume), the status row gets a seek bar that fills the room
+    /// between `info` and the label, which goes at the right.
+    pub transport: Option<String>,
     pub hint: Option<&'static str>,
 }
 
@@ -26,6 +29,7 @@ impl PartialEq for MediaPane {
             && self.details == other.details
             && self.waveform == other.waveform
             && self.progress == other.progress
+            && self.transport == other.transport
             && self.hint == other.hint
     }
 }
@@ -135,9 +139,19 @@ pub(super) fn render(frame: &mut Frame, rect: Rect, pane: &MediaPane, config: &C
     for x in rect.x..right {
         frame.grid.set_cell(x, status, " ", Style::Status);
     }
-    frame
+    // A hint on the status row takes its right end; the seek bar stops before it.
+    let hint_x = pane.hint.filter(|_| pane.picture.is_some()).map(|hint| {
+        right
+            .saturating_sub(hint.chars().count() as u16)
+            .max(rect.x)
+    });
+    let end = hint_x.map_or(right, |x| x.saturating_sub(1).max(rect.x));
+    let info_end = frame
         .grid
-        .put_text_clipped(rect.x, status, &pane.info, Style::Status, right);
+        .put_text_clipped(rect.x, status, &pane.info, Style::Status, end);
+    if let Some(label) = &pane.transport {
+        seek_bar(frame, info_end, status, end, label, pane.progress);
+    }
     if let Some(hint) = pane.hint {
         let (row, style) = if pane.picture.is_some() {
             (status, Style::Status)
@@ -155,6 +169,35 @@ pub(super) fn render(frame: &mut Frame, rect: Rect, pane: &MediaPane, config: &C
     }
 }
 
+/// Draw `label` ending at `end` and a bar from `start` up to it, one cell of space on
+/// each side, filled to `progress` percent. Too narrow for a bar, only the label.
+fn seek_bar(frame: &mut Frame, start: u16, y: u16, end: u16, label: &str, progress: u8) {
+    let label_width = u16::try_from(frame.grid.display_width(label)).unwrap_or(u16::MAX);
+    let label_x = end.saturating_sub(label_width);
+    if label_x <= start {
+        return;
+    }
+    frame
+        .grid
+        .put_text_clipped(label_x, y, label, Style::Status, end);
+    let (from, to) = (start.saturating_add(1), label_x.saturating_sub(1));
+    if to < from.saturating_add(4) {
+        return;
+    }
+    // Box-drawing lines are two cells wide where ambiguous characters are wide.
+    let (done, rest) = if frame.grid.display_width("━") == 1 && frame.grid.display_width("─") == 1
+    {
+        ("━", "─")
+    } else {
+        ("=", "-")
+    };
+    let filled = usize::from(to - from) * usize::from(progress.min(100)) / 100;
+    for (i, x) in (from..to).enumerate() {
+        let glyph = if i < filled { done } else { rest };
+        frame.grid.set_cell(x, y, glyph, Style::Status);
+    }
+}
+
 /// Assign a fresh image id; 31 is reserved for the startup query.
 pub fn image_id() -> ImageId {
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -166,5 +209,47 @@ pub fn image_id() -> ImageId {
         {
             return id;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn status_row(width: u16, pane: &MediaPane) -> String {
+        let mut frame = Frame {
+            graphics: Vec::new(),
+            grid: crate::CellGrid::new(width, 3),
+            cursor: None,
+        };
+        let rect = Rect {
+            x: 0,
+            y: 0,
+            width,
+            height: 3,
+        };
+        render(&mut frame, rect, pane, &Config::default());
+        frame.grid.row_text(2)
+    }
+
+    #[test]
+    fn seek_bar_fills_the_status_row_between_the_times_and_the_volume() {
+        let pane = MediaPane {
+            info: "▶ 0:02 / 0:04".into(),
+            transport: Some("vol 100%".into()),
+            progress: 50,
+            ..MediaPane::default()
+        };
+        for width in [40, 120] {
+            let row = status_row(width, &pane);
+            assert_eq!(row.chars().count(), usize::from(width), "{row}");
+            assert!(row.starts_with("▶ 0:02 / 0:04 ━"), "{row}");
+            assert!(row.ends_with("─ vol 100%"), "{row}");
+            let bar = usize::from(width) - "▶ 0:02 / 0:04".chars().count() - " vol 100%".len() - 1;
+            assert_eq!(row.matches('━').count(), bar / 2, "{row}");
+            assert_eq!(row.matches('─').count(), bar - bar / 2, "{row}");
+        }
+        // Too narrow for a bar: the times and the volume, nothing drawn over them.
+        assert_eq!(status_row(24, &pane), "▶ 0:02 / 0:04   vol 100%");
     }
 }

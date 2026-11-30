@@ -593,19 +593,19 @@ impl MediaView {
         let sound_missing = self
             .audio()
             .is_some_and(|audio| audio.output() == AudioOutput::None);
+        // A playing tab's seek bar is drawn by the renderer, which knows the row's width.
+        self.pane.transport =
+            (self.is_av() && self.failed.is_none() && self.surface != Surface::Preview)
+                .then(|| format!("vol {}%", if self.muted { 0 } else { self.volume }));
         self.pane.info = if self.is_av() && self.failed.is_none() {
             if self.surface == Surface::Preview {
                 time(self.duration)
             } else {
-                let elapsed = usize::from(self.pane.progress) * 22 / 100;
                 format!(
-                    "{} {} / {} {}{} {} %",
+                    "{} {} / {}",
                     if self.playing { "▶" } else { "⏸" },
                     time(position),
                     time(self.duration),
-                    "━".repeat(elapsed),
-                    "─".repeat(22 - elapsed),
-                    if self.muted { 0 } else { self.volume }
                 )
             }
         } else if let Some((w, h)) = self.dimensions
