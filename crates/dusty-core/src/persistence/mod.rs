@@ -2102,7 +2102,7 @@ mod tests {
         save(&mut second, Some(course.clone()));
         let disk = read_state(&path, &policy).unwrap();
         assert_eq!(disk.session.as_ref(), Some(&course));
-        assert_eq!(disk.other_sessions, [project.clone()]);
+        assert_eq!(disk.other_sessions, std::slice::from_ref(&project));
 
         // Each folder reads back only its own layout.
         let loaded = load(&mut first);

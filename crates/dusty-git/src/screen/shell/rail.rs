@@ -173,7 +173,7 @@ pub(super) fn paint(app: &mut GitScreen, frame: &mut Frame, pane: usize, rect: R
             let remotes = app
                 .remotes
                 .as_ref()
-                .and_then(|_| app.refs.as_ref())
+                .and(app.refs.as_ref())
                 .map(|refs| refs.branches.iter().filter(|b| b.remote).count());
             let tags = app.tags.as_ref().map(Vec::len);
             let label = |name: &str, count: Option<usize>| {

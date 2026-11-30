@@ -86,7 +86,7 @@ pub(super) enum CheckoutOutcome {
     Finished(String),
     Collision(Box<OverwriteIgnored>),
     StashRecovery(String),
-    ConfirmBranch(Checkout),
+    ConfirmBranch(Box<Checkout>),
     ConfirmApply(StashEntry),
 }
 
@@ -860,7 +860,7 @@ impl GitScreen {
             if clean {
                 attempt_checkout(root, checkout)
             } else {
-                Ok(CheckoutOutcome::ConfirmBranch(checkout))
+                Ok(CheckoutOutcome::ConfirmBranch(Box::new(checkout)))
             }
         })
     }
@@ -935,7 +935,7 @@ impl GitScreen {
                 self.notice.clear();
                 self.form(
                     &format!("Switch to {}?", checkout.target.to_string_lossy()),
-                    FormAction::SwitchBranch(Box::new(checkout)),
+                    FormAction::SwitchBranch(checkout),
                     Vec::new(),
                 );
             }

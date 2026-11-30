@@ -478,19 +478,18 @@ impl Jobs {
             .as_ref()
             .is_some_and(|(_, _, worker)| worker.is_finished())
             && let Some((id, request, worker)) = self.preparing.take()
+            && self.finish_read(id, request)
         {
-            if self.finish_read(id, request) {
-                let projection = worker.join();
-                replies.push(Reply {
-                    request,
-                    result: projection
-                        .as_ref()
-                        .map(|_| String::new())
-                        .map_err(|_| "Couldn't prepare the Git view".into()),
-                    warning: None,
-                    projection: projection.ok(),
-                });
-            }
+            let projection = worker.join();
+            replies.push(Reply {
+                request,
+                result: projection
+                    .as_ref()
+                    .map(|_| String::new())
+                    .map_err(|_| "Couldn't prepare the Git view".into()),
+                warning: None,
+                projection: projection.ok(),
+            });
         }
         if self.preparing.is_none()
             && let Some((id, pending)) = self
@@ -566,9 +565,8 @@ fn output_limit(request: Request) -> usize {
 mod tests {
     use super::{Jobs, Request};
     use std::fs::{self, File};
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use std::process::Command;
-    use std::thread::JoinHandle;
     use std::time::{Duration, Instant, UNIX_EPOCH};
 
     #[test]
