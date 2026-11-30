@@ -384,7 +384,7 @@ pub(super) enum Op {
 pub(super) struct Running {
     rest: Vec<Run>,
     timeout: Duration,
-    done: String,
+    done: Option<String>,
     fixup_written: bool,
     capture_warning: Option<String>,
     /// The last progress line Git printed, while it runs.
@@ -851,7 +851,7 @@ impl GitScreen {
                 )
             }
         };
-        self.start_runs(runs, timeout, done)
+        self.start_runs(runs, timeout, Some(done))
     }
 
     pub(super) fn switch_local_branch(&mut self, checkout: Checkout) -> Result<(), String> {
@@ -976,11 +976,16 @@ impl GitScreen {
         true
     }
 
+    pub(super) fn start_branch_integration(&mut self, args: Vec<OsString>) -> Result<(), String> {
+        self.allow_write()?;
+        self.start_runs(vec![Run::new(args)], jobs::DEFAULT_TIMEOUT, None)
+    }
+
     fn start_runs(
         &mut self,
         runs: Vec<Run>,
         timeout: Duration,
-        done: String,
+        done: Option<String>,
     ) -> Result<(), String> {
         let mut runs = runs.into_iter();
         let first = runs.next().ok_or("Nothing to run")?;
@@ -1038,7 +1043,7 @@ impl GitScreen {
     pub(super) fn finish_op(&mut self, result: &Result<String, String>) -> Option<String> {
         let running = self.running.take()?;
         let error = match result {
-            Ok(_) => return Some(running.done),
+            Ok(_) => return running.done,
             Err(error) => error,
         };
         let notice = if error == history::CHECKOUT_CHANGED {

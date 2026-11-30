@@ -126,9 +126,10 @@ fn switching_file_or_index_layer_keeps_the_old_preview_labeled_until_the_new_rea
     let pending = view(&mut screen);
     assert!(pending.contains("b.rs · Unstaged"), "{pending}");
     assert!(pending.contains("fn beta_working"), "{pending}");
-    assert!(!pending.contains("fn beta_staged"), "{pending}");
+    // The working-tree diff can already show beta_staged on its removed line.
     wait(&mut screen, |screen| {
-        view(screen).contains("fn beta_staged") && !view(screen).contains("Loading…")
+        let rendered = view(screen);
+        rendered.contains("b.rs · Staged") && rendered.contains("fn beta_staged")
     });
     let staged = view(&mut screen);
     assert!(staged.contains("b.rs · Staged"), "{staged}");

@@ -294,6 +294,16 @@ impl GitScreen {
                 ]
             }
         };
-        self.write(args)
+        if matches!(
+            action,
+            Action::MergeBranch { .. } | Action::RebaseBranch { .. }
+        ) && repository.state() == git2::RepositoryState::Clean
+        {
+            // A new conflict is an interactive stop, not a diagnostic that
+            // should cover the controls for continuing or aborting.
+            self.start_branch_integration(args)
+        } else {
+            self.write(args)
+        }
     }
 }

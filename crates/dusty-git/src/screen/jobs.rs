@@ -10,6 +10,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+pub(super) const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Git jobs in flight across the process; the forge's cache-warming worker waits while this
 /// is non-zero so it never competes with the user's Git work.
 static RUNNING: AtomicUsize = AtomicUsize::new(0);
@@ -298,7 +300,7 @@ impl Jobs {
             // Even a content-clean diff can refresh stat data in the index.
             environment.insert("GIT_OPTIONAL_LOCKS".into(), "0".into());
         }
-        let mut timeout = Duration::from_secs(30);
+        let mut timeout = DEFAULT_TIMEOUT;
         let mut check = None;
         if let Some(write) = write {
             environment.extend(write.env);
