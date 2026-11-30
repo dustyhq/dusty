@@ -19,6 +19,8 @@ use crate::editor::FoldedLines;
 use crate::editor::text::ByteOffset;
 
 use crate::editor::text::ByteRange;
+use crate::editor::text::DisplayWidthPolicy;
+use crate::editor::text::display_column_at;
 
 use crate::geometry::cell_text_width;
 

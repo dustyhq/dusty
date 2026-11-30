@@ -740,7 +740,7 @@ fn read_frames(
     run: &Run,
     cancelled: &AtomicBool,
 ) -> io::Result<()> {
-    let (Some(clock), Some(fps)) = (&run.timeline, fps) else {
+    let (Some(clock), Some(fps)) = (run.timeline.as_deref(), fps) else {
         let picture = read_picture(&mut reader, size)?.ok_or(io::ErrorKind::UnexpectedEof)?;
         let frame = VideoFrame {
             position: run.position,

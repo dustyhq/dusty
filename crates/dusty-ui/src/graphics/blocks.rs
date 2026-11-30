@@ -47,7 +47,7 @@ pub(super) fn paint(grid: &mut CellGrid, rect: Rect, picture: &Picture, mode: Bl
                 (sextant(mask), fg, bg)
             }
         };
-        let rgb = |[r, g, b]| Some(PtyColor::Rgb(r, g, b));
+        let rgb = |[r, g, b]: [u8; 3]| Some(PtyColor::Rgb(r, g, b));
         let style = Style::Terminal(PtyStyle {
             foreground: rgb(top),
             background: rgb(bottom),

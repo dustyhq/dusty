@@ -1435,6 +1435,7 @@ mod tests {
 
     use tempfile::tempdir;
 
+    use crate::persistence::FOLDER_SESSION_LIMIT;
     use crate::persistence::HistoryWrite;
     use crate::persistence::MAXIMUM_DESCRIPTOR_ID_BYTES;
     use crate::persistence::SessionWrite;
