@@ -2241,9 +2241,7 @@ fn automatic_reload_keeps_insert_cursor_and_top_line_on_the_same_text() {
     fs::write(&path, text.to_string()).unwrap();
     let (buffer, view) = app.state.open_text(text, Some(path.clone())).unwrap();
     app.reconcile_editor_windows();
-    app.next_disk_check = None;
-    app.process_disk_changes();
-    wait_vfs(&mut app);
+    crate::app::tests::settle_disk_check(&mut app);
 
     app.state.views[view].mode = crate::editor::EditorMode::Insert;
     let line = app.state.buffers[buffer].text.line_to_byte(6).unwrap();
@@ -2254,9 +2252,7 @@ fn automatic_reload_keeps_insert_cursor_and_top_line_on_the_same_text() {
         "new line\none\ntwo\nthree\nfour\nfive\nsix\ncafé\nlast\n",
     )
     .unwrap();
-    app.next_disk_check = None;
-    app.process_disk_changes();
-    wait_vfs(&mut app);
+    crate::app::tests::settle_disk_check(&mut app);
 
     let view = &app.state.views[view];
     let text = &app.state.buffers[buffer].text;

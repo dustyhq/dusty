@@ -215,6 +215,23 @@ pub(in crate::app) fn wait_vfs(app: &mut App) {
     }
 }
 
+/// Run one disk check to the end: start the background observation, apply it,
+/// and finish any reload it queues.
+pub(in crate::app) fn settle_disk_check(app: &mut App) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    app.next_disk_check = None;
+    app.process_disk_changes();
+    loop {
+        wait_vfs(app);
+        if app.disk_observation.is_none() && !app.documents.has_work() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "disk check timed out");
+        thread::sleep(Duration::from_millis(2));
+        app.process_disk_changes();
+    }
+}
+
 pub(in crate::app) fn wait_workspace_approval(app: &mut App) {
     let deadline = Instant::now() + Duration::from_secs(20);
     while app.workspace_edits.proposal().is_some() {
