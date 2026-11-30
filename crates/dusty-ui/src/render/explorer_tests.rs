@@ -224,7 +224,15 @@ fn explorer_is_a_persistent_left_dock_that_reflows_the_editor() {
             .style,
         crate::Style::Muted
     );
-    assert!(frame.cursor.is_some_and(|(x, y, _)| x == 0 && y == 4));
+    // The cursor rests on the selected name's first character, as on the dashboard.
+    let name = frame
+        .grid
+        .row_text(4)
+        .find("main.rs")
+        .expect("selected name");
+    let name = u16::try_from(frame.grid.row_text(4)[..name].chars().count()).unwrap();
+    assert_eq!(frame.cursor.map(|(x, y, _)| (x, y)), Some((name, 4)));
+    assert_eq!(frame.grid.get(name, 4).expect("cursor cell").symbol, "m");
     assert!(frame.grid.row_text(19).contains("NORMAL"));
     let mut editor_ui = ui.clone();
     editor_ui.explorer_focused = false;

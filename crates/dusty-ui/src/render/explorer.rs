@@ -135,7 +135,7 @@ pub(super) fn render_explorer_window(
         width: body.width,
         height: body.height,
     };
-    let search_cursor = render_explorer_dock(
+    let cursors = render_explorer_dock(
         &mut local,
         explorer,
         config,
@@ -159,7 +159,7 @@ pub(super) fn render_explorer_window(
     }
     if focused && explorer.searching {
         // Typing goes to the search box.
-        frame.cursor = search_cursor.map(|x| {
+        frame.cursor = cursors.search.map(|x| {
             (
                 rect.x.saturating_add(x),
                 rect.y.saturating_add(1),
@@ -167,22 +167,23 @@ pub(super) fn render_explorer_window(
             )
         });
     } else if focused {
-        frame.cursor = explorer
-            .rows
-            .iter()
-            .position(|row| row.selected)
-            .and_then(|row| u16::try_from(row).ok())
-            .map(|row| {
-                (
-                    // The first column of the selected row: the margin left of the
-                    // tree, or the row's first cell when a narrow explorer drops it.
-                    rect.x,
-                    body.y.saturating_add(row),
-                    cursor_style(config.ui.cursor.normal),
-                )
-            })
-            .filter(|(_, y, _)| *y < body.y.saturating_add(body.height));
+        // On the first character of the selected row's name, as on the dashboard.
+        frame.cursor = cursors.selected.map(|(x, y)| {
+            (
+                rect.x.saturating_add(x),
+                rect.y.saturating_add(y),
+                cursor_style(config.ui.cursor.normal),
+            )
+        });
     }
+}
+
+/// Where the terminal cursor can rest in a drawn explorer dock.
+pub(super) struct ExplorerDockCursors {
+    /// The search box's column, when the box is drawn.
+    pub search: Option<u16>,
+    /// The first character of the selected row's name, when that row is drawn.
+    pub selected: Option<(u16, u16)>,
 }
 
 pub(super) fn render_explorer_dock(
@@ -192,9 +193,12 @@ pub(super) fn render_explorer_dock(
     panel_width: u16,
     height: u16,
     body: WindowRect,
-) -> Option<u16> {
+) -> ExplorerDockCursors {
     if panel_width == 0 || height == 0 {
-        return None;
+        return ExplorerDockCursors {
+            search: None,
+            selected: None,
+        };
     }
     let panel_height = height;
     let border = if config.ui.explorer.icon_mode == crate::config::ExplorerIconMode::Ascii
@@ -260,6 +264,7 @@ pub(super) fn render_explorer_dock(
             .unwrap_or(row.guides.len())
     });
     let mut footer_path = None;
+    let mut selected_cursor = None;
     for (screen_row, row) in rows.iter().enumerate() {
         let y = body_top.saturating_add(u16::try_from(screen_row).unwrap_or(0));
         if row.selected {
@@ -312,10 +317,19 @@ pub(super) fn render_explorer_dock(
             }
             let name_room = usize::from(name_right.saturating_sub(x));
             let text = truncate_explorer_name(&name_text, name_room, ambiguous);
+            if row.selected {
+                // Past the guides, icon and the name's padding, inside the panel when the
+                // name has no room.
+                let padding = text.len() - text.trim_start_matches(' ').len();
+                let first = x.saturating_add(u16::try_from(padding).unwrap_or(0));
+                selected_cursor = Some((first.min(panel_width.saturating_sub(1)), y));
+            }
             grid.put_text_clipped(x, y, &text, style(name.role), name_right);
             if row.selected && (shift != 0 || name_width > name_room) {
                 footer_path = row.relative_path.as_deref();
             }
+        } else if row.selected {
+            selected_cursor = Some((x.min(panel_width.saturating_sub(1)), y));
         }
         for segment in right_segments {
             right_x = grid.put_text_clipped(
@@ -361,7 +375,10 @@ pub(super) fn render_explorer_dock(
             ambiguous,
         );
     }
-    search_cursor
+    ExplorerDockCursors {
+        search: search_cursor,
+        selected: selected_cursor,
+    }
 }
 
 const NARROW_EXPLORER_WIDTH: u16 = 12;

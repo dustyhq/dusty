@@ -963,11 +963,11 @@ while True:
         )
         assert code == 0
         # The search box keeps its prompt when unfocused; the real terminal
-        # cursor moves from the explorer's left margin into the editor.
+        # cursor moves from the selected explorer name into the editor.
         focused_explorer = terminal_cursor(snapshots[1])
         focused_editor = terminal_cursor(snapshots[3])
         refocused_explorer = terminal_cursor(snapshots[5])
-        assert focused_explorer[0] == 0, focused_explorer
+        assert 0 < focused_explorer[0] < 40, focused_explorer
         assert 41 <= focused_editor[0] < 100, focused_editor
         assert refocused_explorer == focused_explorer, refocused_explorer
         assert_restored(output)
