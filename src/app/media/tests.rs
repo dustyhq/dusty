@@ -151,6 +151,30 @@ fn media_keys_zoom_fit_and_leave_the_command_line_available() {
     assert!(session.application().ui.prompt.is_some());
 }
 
+/// A media tab keeps the status line every file has, in a mode of its own and without a
+/// cursor position, and its own details sit on the row above.
+#[test]
+fn a_media_tab_keeps_the_status_line() {
+    let mut session = TestSession::new(crate::config::load_bundled_config());
+    let app = session.application_mut();
+    let path = app.state.workspace_root.join("photo.png");
+    png(&path);
+    let buffer = app.open_media(path, MediaKind::Image, 100, true).unwrap();
+    settle(app, |app| app.ui.media[&buffer].picture.is_some());
+    let frame = session.frame();
+    let last = frame.grid.height() - 1;
+    let status = frame.grid.row_text(last);
+    assert!(status.contains("MEDIA"), "{status}");
+    assert!(status.contains("photo.png"), "{status}");
+    assert!(!status.contains("1:1"), "{status}");
+    let details = frame.grid.row_text(last - 1);
+    assert!(details.contains("PNG"), "{details}");
+    session.key(":");
+    let frame = session.frame();
+    let status = frame.grid.row_text(frame.grid.height() - 1);
+    assert!(status.contains("COMMAND"), "{status}");
+}
+
 #[test]
 fn a_media_session_round_trips_and_a_legacy_session_still_opens() {
     let (_dirs, mut app) = app();

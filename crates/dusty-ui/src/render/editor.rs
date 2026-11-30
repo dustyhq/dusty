@@ -1297,11 +1297,16 @@ pub(super) fn render_status_line(
         },
         (None, Some(panel)) if panel.normal => "normal",
         (None, Some(_)) => "insert",
+        // A picture, video or sound has no text to edit; the command line still shows COMMAND.
+        (None, None) if buffer.media && view.mode == EditorMode::Normal => "media",
         (None, None) => mode_name(view.mode),
     };
     let mode_label = status
         .mode_labels
         .get(mode_key)
+        .map(String::as_str)
+        // Settings written before media tabs name every other mode but not this one.
+        .or_else(|| (mode_key == "media").then_some("MEDIA"))
         .expect("resolved configuration validates mode labels");
     let (mode_style, mode_edge) = status_mode_styles(mode_key);
     use crate::workspace::DiagnosticSeverity::{Error, Warning};
@@ -1441,7 +1446,8 @@ pub(super) fn render_status_line(
         .saturating_add(text_cells(&file, config))
         .saturating_add(4);
     // The position always shows; the rest of the right side goes first when the left needs room.
-    let position = (!agent && shown("position")).then(|| {
+    // A media tab has no text cursor, so neither its position nor its progress through the file.
+    let position = (!agent && !buffer.media && shown("position")).then(|| {
         let text = format!(
             "{}:{}",
             cursor_line + 1,
@@ -1476,7 +1482,7 @@ pub(super) fn render_status_line(
     let root = shown("root")
         .then(|| STATUS_ROOT_FORMAT.replace("{root}", &workspace_title(state)))
         .filter(|text| fits(text_cells(text, config).saturating_add(separator_cells)));
-    let progress = (!agent && shown("progress"))
+    let progress = (!agent && !buffer.media && shown("progress"))
         .then(|| {
             format!(
                 " {} ",

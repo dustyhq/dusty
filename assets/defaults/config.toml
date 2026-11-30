@@ -150,6 +150,7 @@ operator_pending = "OPERATOR"
 command_line = "COMMAND"
 prompt = "PROMPT"
 terminal = "TERMINAL"
+media = "MEDIA"
 
 [ui.buffer_line]
 enabled = true

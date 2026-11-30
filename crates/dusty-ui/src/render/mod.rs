@@ -1878,14 +1878,12 @@ pub fn prompt_surface_dimensions(
 }
 
 /// Rows at the foot of the screen, under every dock: the status line, and above it the bar of a
-/// paused operation. The dashboard has neither.
+/// paused operation. The dashboard has neither; a media tab keeps both, like any other file.
 #[must_use]
 pub fn screen_foot_rows(state: &EditorState, ui: &UiState, config: &Config, height: u16) -> u16 {
     if !config.ui.status_line.enabled
         || ui.dashboard
-        || state
-            .active_buffer_id()
-            .is_none_or(|id| state.buffers[id].media)
+        || state.active_buffer_id().is_none()
         || height < 2
     {
         return 0;
@@ -2466,9 +2464,7 @@ pub fn render_with_documentation_geometry(
     });
     let foot_rows = screen_foot_rows(state, ui, config, height);
     if !fullscreen && foot_rows > 0 {
-        if let Some(view) = state.active_view()
-            && !state.buffers[state.views[view].buffer].media
-        {
+        if let Some(view) = state.active_view() {
             editor::render_status_line(&mut frame.grid, state, view, ui, config, width, height - 1);
         }
         if ui.operation_bar.is_some() && height > 2 {
