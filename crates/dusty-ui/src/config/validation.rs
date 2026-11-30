@@ -402,7 +402,6 @@ impl Config {
             "scratch_no_name",
             "saving",
             "reload_rejected",
-            "auto_reloaded",
             "auto_reload_rejected",
             "reloaded_restart",
             "reloaded",
