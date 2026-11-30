@@ -1851,11 +1851,10 @@ fn debugger_owner_keeps_original_actor_stop_context_and_private_selection() {
         new_adapter.control(),
         Some(DapControl::Source { reference: 7 })
     ));
-    assert!(
-        owner.take_selection(&frames[0].key).is_err(),
-        "accepted choice was not consumed"
-    );
+    // The picker keeps its choices during navigation, until it closes or the stop changes.
+    assert!(owner.take_selection(&frames[0].key).is_ok());
     new_adapter.advance(1);
+    assert!(owner.take_selection(&frames[0].key).is_err());
     assert!(owner.take_source().is_none());
     let closed = owner.controls(vec![("closed".into(), String::new(), DapControl::Threads)]);
     owner.dismiss_choices();
@@ -1960,10 +1959,13 @@ temporary.rename(path)"#
         let mut driver = TestSession::new(loaded);
         driver.new_buffer();
         driver.trust_owned_terminal_fixture();
+        driver.reconcile_windows();
         driver.terminal_open("shell");
 
         let app = driver.application_mut();
-        let shell = app.keyboard_terminal().expect("shell has keyboard focus");
+        let shell = app
+            .keyboard_terminal()
+            .unwrap_or_else(|| panic!("shell has no keyboard focus: {:?}", app.ui.notification));
         let root = app.workspace.roots()[0].identity.canonical_path.clone();
         app.debugger_session
             .refresh(&app.configuration.settings().debug, app.workspace.version());
@@ -2025,7 +2027,7 @@ temporary.rename(path)"#
         driver.key("a");
         driver.key("up");
         driver.key("ctrl-c");
-        // Escape is also a mapping prefix, so the next key is replayed.
+        // A lone Escape goes straight to the PTY.
         driver.key("escape");
         driver.key("b");
         driver.paste("pasted");

@@ -112,7 +112,7 @@ fn trust_changes_only_show_progress_while_still_waiting() {
     app.update_notification_timer();
     assert_eq!(
         app.ui.notification.as_deref(),
-        Some("Updating folder trust…")
+        Some("Saving your trust choice…")
     );
 
     drop(lock);
@@ -120,7 +120,7 @@ fn trust_changes_only_show_progress_while_still_waiting() {
     app.update_notification_timer();
     assert_ne!(
         app.ui.notification.as_deref(),
-        Some("Updating folder trust…")
+        Some("Saving your trust choice…")
     );
 }
 
@@ -755,10 +755,9 @@ fn truncated_workspace_search_does_not_offer_partial_replacement() {
     }
     assert!(app.workspace_edits.proposal().is_none());
     assert!(app.ui.notification_error);
-    assert!(
-        app.ui.notification.as_ref().unwrap().contains("truncated"),
-        "{:?}",
-        app.ui.notification
+    assert_eq!(
+        app.ui.notification.as_deref(),
+        Some("There were too many matches to replace safely. Try a narrower search.")
     );
 }
 
@@ -887,8 +886,17 @@ fn workspace_search_presentation_limit_keeps_matches_and_blocks_replacement() {
         assert!(snapshot.complete);
         assert_eq!(snapshot.items.len(), app.search.matches().len());
         assert!(app.workspace_edits.proposal().is_none());
-        assert!(app.ui.notification.as_ref().unwrap().contains("truncated"));
-        if !replacing {
+        if replacing {
+            assert!(app.ui.notification_error);
+            assert_eq!(
+                app.ui.notification.as_deref(),
+                Some("There were too many matches to replace safely. Try a narrower search.")
+            );
+        } else {
+            assert_eq!(
+                app.ui.notification.as_deref(),
+                Some(format!("Showing the first {} matches.", app.search.matches().len()).as_str())
+            );
             assert!(app.ui.picker.is_some());
             app.accept_picker();
             wait_vfs(&mut app);

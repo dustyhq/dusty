@@ -314,11 +314,16 @@ impl App {
         success: Option<String>,
         write: impl FnOnce(&std::path::Path) -> Result<(), String> + Send + 'static,
     ) -> Result<(), String> {
-        self.queue_settings_save(Some(key), success, false, move || {
-            let path = crate::config::user_keymaps_path();
-            create_user_file(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-            write(&path)
-        })
+        self.queue_settings_save(
+            Some(key),
+            success,
+            super::SaveSurface::Settings,
+            move || {
+                let path = crate::config::user_keymaps_path();
+                create_user_file(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+                write(&path)
+            },
+        )
     }
 }
 

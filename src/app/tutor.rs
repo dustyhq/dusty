@@ -1811,7 +1811,7 @@ impl App {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use crate::app::tutor::*;
 
     pub(in crate::app) fn app() -> App {
@@ -2760,6 +2760,7 @@ mod tests {
     fn pump(app: &mut App) {
         app.queue_startup_reads();
         app.process_vfs_results();
+        app.process_save_work();
         app.start_git_status_refresh_silent();
         app.process_git_status_events();
         app.process_git_hunk_events();
@@ -2783,6 +2784,7 @@ mod tests {
         app.process_syntax();
         app.process_persistence_events();
         app.tutor_tick();
+        app.reconcile_editor_windows();
     }
 
     /// An app whose practice project starts no language server, so the steps that need one
@@ -2878,28 +2880,23 @@ mod tests {
                 && step.clean.is_none();
             press(&mut app, &keys, &leader);
             if read_only {
-                // A step with nothing to check is read and left with :TutorNext, and leaving
-                // the last one moves back out of the practice project in the background
-                // (slow on a Windows runner), or asks first while its terminals run.
+                // Leaving the last card can ask for confirmation if its terminals are open.
                 let deadline = Instant::now() + Duration::from_secs(60);
-                let asked = |app: &App| {
-                    app.notices
-                        .history()
-                        .any(|(_, text)| text.contains(":TutorQuit"))
-                };
                 while app.tutor.practice.is_some()
                     && app.tutor.current == Some(index)
-                    && !(index + 1 == count && asked(&app))
+                    && !(index + 1 == count && app.switch_ends_terminals.is_some())
                     && Instant::now() < deadline
                 {
                     std::thread::sleep(Duration::from_millis(5));
                     pump(&mut app);
                 }
-                // Terminals still running in the practice project make leaving ask first,
-                // and `:TutorQuit` goes ahead, as the refusal says.
                 if index + 1 == count && app.tutor.practice.is_some() {
-                    let notice = format!("{:?}", app.notices.history().collect::<Vec<_>>());
-                    assert!(notice.contains(":TutorQuit"), "{what}: {notice}");
+                    assert!(
+                        app.switch_ends_terminals.is_some(),
+                        "{what}, input context {}: {:?}",
+                        app.active_input_context(),
+                        app.notices.history().collect::<Vec<_>>()
+                    );
                     for key in key_script(":TutorQuit<enter>", &leader)
                         .into_iter()
                         .flatten()

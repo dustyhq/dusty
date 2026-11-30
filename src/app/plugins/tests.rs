@@ -3191,7 +3191,7 @@ fn deferred_activation_queue_failure_aborts_unsubmitted_siblings() {
             .notification
             .as_deref()
             .unwrap()
-            .contains("queue is full"),
+            .contains("Too many plugins are waiting to load"),
         "{:?}",
         app.ui.notification
     );

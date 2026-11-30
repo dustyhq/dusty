@@ -880,10 +880,9 @@ fn malformed_content_descriptor_restore_is_atomic_before_io_or_publication() {
     assert_eq!(app.window_session.graph(), &graph_before);
     assert_eq!(app.persistence.pending(), pending_before);
     assert!(
-        app.ui
-            .config_diagnostic
-            .as_deref()
-            .is_some_and(|message| message.contains("forbidden content type"))
+        app.ui.config_diagnostic.as_deref().is_some_and(
+            |message| message.contains("a saved view has a type that can't be reopened")
+        )
     );
 }
 

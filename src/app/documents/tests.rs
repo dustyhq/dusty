@@ -3456,7 +3456,7 @@ fn dirty_buffer_close_save_discard_cancel_and_stale_ack_are_source_bound() {
         app.ui
             .notification
             .as_deref()
-            .is_some_and(|message| message.contains("close was cancelled"))
+            .is_some_and(|message| message.contains("it stayed open"))
     );
 
     app.close_active_buffer(false);
@@ -4223,6 +4223,7 @@ fn ctrl_arrows_in_a_lone_editor_resize_the_agent_docked_beside_it() {
     let mut driver = TestSession::new(loaded);
     driver.new_buffer();
     driver.trust_owned_terminal_fixture();
+    driver.reconcile_windows();
     let deadline = Instant::now() + Duration::from_secs(30);
     driver
         .application_mut()
@@ -4233,7 +4234,11 @@ fn ctrl_arrows_in_a_lone_editor_resize_the_agent_docked_beside_it() {
         .any(|line| line.contains("READY"))
     {
         driver.pump_terminal();
-        assert!(Instant::now() < deadline);
+        assert!(
+            Instant::now() < deadline,
+            "agent terminal did not become ready: {:?}",
+            driver.notification()
+        );
         thread::sleep(Duration::from_millis(2));
     }
     let agent = driver

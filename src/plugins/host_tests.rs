@@ -1851,8 +1851,10 @@ fn component_activation_checks_counts_and_strings_before_copying() {
         let error = retained_runtime_with_activation(&limits, Some(&body))
             .err()
             .expect("oversized activation must fail");
-        assert!(matches!(error, PluginError::Activation(_)), "{error}");
-        assert!(error.to_string().contains(expected), "{error}");
+        assert!(
+            matches!(&error, PluginError::Activation(cause) if cause.contains(expected)),
+            "{error:?}"
+        );
     }
 }
 
@@ -1865,8 +1867,10 @@ fn component_execution_errors_include_the_trap_cause() {
     let mut request = empty_execution_request();
     request.command = "spin".into();
     let error = crate::plugins::index::execute_component(request, &mut runtime).unwrap_err();
-    assert!(matches!(error, PluginError::Execution(_)));
-    assert!(error.to_string().contains("fuel"), "{error}");
+    assert!(
+        matches!(&error, PluginError::Execution(cause) if cause.contains("fuel")),
+        "{error:?}"
+    );
 }
 
 #[test]
@@ -1957,7 +1961,10 @@ fn component_activation_and_each_command_have_their_own_deadline() {
     let error = retained_runtime(&limits, true)
         .err()
         .expect("activation must time out");
-    assert!(error.to_string().contains("interrupt"), "{error}");
+    assert!(
+        matches!(&error, PluginError::Activation(cause) if cause.contains("interrupt")),
+        "{error:?}"
+    );
     // Activation gets room for a stalled runner; each command's 1 s budget is the subject.
     let limits = PluginLimits {
         fuel: u64::MAX,

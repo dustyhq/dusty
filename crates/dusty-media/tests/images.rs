@@ -44,6 +44,15 @@ fn encoded(format: ImageFormat, color: [u8; 3]) -> Vec<u8> {
                 image::ExtendedColorType::Rgb8,
             )
             .expect("encode PPM");
+    } else if format == ImageFormat::Ico {
+        // PNG frames embedded in ICO files must have an alpha channel.
+        DynamicImage::ImageRgba8(RgbaImage::from_pixel(
+            4,
+            2,
+            Rgba([color[0], color[1], color[2], 255]),
+        ))
+        .write_to(&mut out, format)
+        .expect("encode tiny icon");
     } else {
         DynamicImage::ImageRgb8(source)
             .write_to(&mut out, format)

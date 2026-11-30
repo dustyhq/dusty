@@ -131,7 +131,14 @@ fn saved_configuration_picker_uses_literal_names() {
         "name with spaces and ="
     );
     app.accept_picker();
-    assert!(app.ui.notification.as_deref().unwrap().contains("trust"));
+    assert!(app.ui.notification_error);
+    assert!(
+        app.ui
+            .notification
+            .as_deref()
+            .unwrap()
+            .contains("Project tools are blocked")
+    );
 }
 
 #[test]
@@ -141,7 +148,14 @@ fn untrusted_launch_does_not_install_or_build() {
     adapter(&mut app, "debugpy", ToolStatus::Available);
     let launch = app.detected_debug_presets().remove(0);
     app.start_debug_preset(launch);
-    assert!(app.ui.notification.as_deref().unwrap().contains("trust"));
+    assert!(app.ui.notification_error);
+    assert!(
+        app.ui
+            .notification
+            .as_deref()
+            .unwrap()
+            .contains("Project tools are blocked")
+    );
     assert!(app.debugger_session.install_launch.is_none());
     assert!(app.debugger_session.cargo_build.is_none());
 }

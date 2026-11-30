@@ -442,6 +442,8 @@ fn file_picker_can_filter_an_entry_after_the_display_limit() {
     app.search.set_picker_surface(PickerSurfaceKind::Files);
     app.sync_picker_ui();
     app.picker_move(-1);
+    app.search.picker_scroll(1).unwrap();
+    app.sync_picker_ui();
     let picker = app.ui.picker.as_ref().unwrap();
     assert_eq!(picker.visible_entries, Some(10_001));
     assert_eq!(picker.selected, Some(10_000));

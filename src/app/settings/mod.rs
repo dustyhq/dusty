@@ -22,12 +22,19 @@ use crate::ui::settings_lines_height;
 
 const MODIFIED_FILTER: &str = "@modified";
 
+#[derive(Clone, Copy)]
+enum SaveSurface {
+    Settings,
+    FinishSetup,
+    SkipSetup,
+}
+
 pub(in crate::app) struct PendingSave {
     capture: std::sync::Arc<()>,
     started: std::time::Instant,
     key: Option<String>,
     success: Option<String>,
-    setup: bool,
+    surface: SaveSurface,
     draft: Option<SettingsEdit>,
 }
 
@@ -414,7 +421,7 @@ impl App {
         let path = self.configuration.user_settings_path();
         let edit_key = key.to_owned();
         let status = restart.then(|| "Saved. Restart Dusty to apply it".into());
-        self.queue_settings_save(Some(key.into()), status, false, move || {
+        self.queue_settings_save(Some(key.into()), status, SaveSurface::Settings, move || {
             let path =
                 path.ok_or("Dusty started without a user configuration, so nothing can be saved")?;
             write_user_setting(&path, &edit_key, value)
@@ -425,7 +432,7 @@ impl App {
         &mut self,
         key: Option<String>,
         success: Option<String>,
-        setup: bool,
+        surface: SaveSurface,
         write: impl FnOnce() -> Result<(), String> + Send + 'static,
     ) -> Result<(), String> {
         if self.configuration.settings_save.is_some()
@@ -449,7 +456,7 @@ impl App {
             started: std::time::Instant::now(),
             key,
             success,
-            setup,
+            surface,
             draft: None,
         });
         if let Some(page) = self.ui.settings.as_mut() {
@@ -498,7 +505,15 @@ impl App {
         save: PendingSave,
         error: Option<String>,
     ) {
-        if let Some(error) = error {
+        if matches!(save.surface, SaveSurface::SkipSetup) {
+            self.ui.settings = None;
+            self.input.capture_changed();
+            if error.is_some() {
+                self.show_error(
+                    "Couldn't remember that setup was skipped. Run :setup to try again.",
+                );
+            }
+        } else if let Some(error) = error {
             if let Some(page) = &mut self.ui.settings
                 && page.edit.is_none()
                 && page
@@ -514,7 +529,7 @@ impl App {
                 return;
             }
             self.settings_status(error, true);
-        } else if save.setup {
+        } else if matches!(save.surface, SaveSurface::FinishSetup) {
             // The editor or dashboard under Setup stays as it was.
             self.ui.settings = None;
         } else if let Some(status) = save.success {

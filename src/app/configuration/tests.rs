@@ -312,7 +312,11 @@ fn accepting_themes_saves_editor_state_without_editing_user_config() {
         let by_name = matches!(&effect, AppEffect::SetTheme(_));
         app.process_effect(effect);
         let deadline = Instant::now() + Duration::from_secs(20);
-        while app.ui.picker.as_ref().is_some_and(|picker| picker.loading) {
+        while if by_name {
+            app.configuration.theme().name != name
+        } else {
+            app.ui.picker.as_ref().is_some_and(|picker| picker.loading)
+        } {
             app.process_theme_results();
             assert!(Instant::now() < deadline, "theme discovery did not finish");
             thread::yield_now();
@@ -515,18 +519,18 @@ fn resetting_settings_theme_without_a_choice_removes_the_config_override() {
 
     let reload_id = app.configuration.reload_id();
     app.handle_configured_key(KeyEvent::character('r'));
-    let source = fs::read_to_string(&config_path).unwrap();
-    let config: toml::Value = toml::from_str(&source).unwrap();
-    assert!(config["ui"].get("theme").is_none());
-    assert_eq!(config["ui"]["color_mode"].as_str(), Some("true_color"));
-    assert!(source.starts_with("# Keep this comment\n"));
-
     let deadline = Instant::now() + Duration::from_secs(20);
     while app.configuration.reload_id() == reload_id {
         app.process_configuration_result();
         assert!(Instant::now() < deadline, "theme reset was not reloaded");
         thread::yield_now();
     }
+    let source = fs::read_to_string(&config_path).unwrap();
+    let config: toml::Value = toml::from_str(&source).unwrap();
+    assert!(config["ui"].get("theme").is_none());
+    assert_eq!(config["ui"]["color_mode"].as_str(), Some("true_color"));
+    assert!(source.starts_with("# Keep this comment\n"));
+
     assert_eq!(app.configuration.theme().name, "dusty");
     let row = app.ui.settings.as_ref().unwrap().selected_row().unwrap();
     assert_eq!(row.value, SettingsValue::Theme("Dusty".into()));
@@ -1868,7 +1872,7 @@ pub(in crate::app) fn documented_git_and_debugger_keys_match_the_keymap() {
         "/docs/user-guide-linux.md"
     ))
     .expect("the user guide is part of the checkout");
-    // Check the explicit binding status, not other tables describing the same shortcuts.
+    // Check the prefix lists, which explicitly mark unassigned keys.
     let table = document
         .split("#### The Git and debugger prefixes")
         .nth(1)
@@ -1877,25 +1881,22 @@ pub(in crate::app) fn documented_git_and_debugger_keys_match_the_keymap() {
 
     let mut checked = 0usize;
     for line in table.lines() {
-        let Some(first_cell) = line.strip_prefix("| `") else {
+        let Some(first_cell) = line.strip_prefix("- `") else {
             continue;
         };
-        let Some((named, _)) = first_cell.split_once("` |") else {
+        let Some((named, status)) = first_cell.split_once("`: ") else {
             continue;
         };
         if !named.starts_with("Space g ") && !named.starts_with("Space d ") {
             continue;
         }
         let keys = named.replacen("Space ", "<leader> ", 1);
-        let status = line.rsplit('|').nth(1).unwrap_or_default().trim();
         checked += 1;
         let reached = documented_key_reaches(&keymaps, &keys);
-        // The document's own status cell is the claim, and both directions are checked: a row
-        // that says `bound` must resolve, and a row that says anything else must not.
-        if status.contains("bound") {
+        if !status.starts_with("Unassigned") {
             assert!(
                 reached.is_some(),
-                "{keys} is marked `bound` by the document but reaches nothing; \
+                "{keys} is listed as a shortcut but reaches nothing; \
                  the keymap must bind it or the document must record why it cannot be"
             );
         } else {
@@ -2333,7 +2334,8 @@ pub(in crate::app) fn the_settings_page_saves_and_reloads_user_configuration() {
     app.process_effect(AppEffect::Settings(SettingsAction::Activate));
     let page = app.ui.settings.as_ref().unwrap();
     assert!(page.edit.is_none());
-    assert_eq!(page.status, Some(("Saved".into(), false)));
+    assert!(page.saving);
+    assert!(page.status.is_none());
     let deadline = Instant::now() + Duration::from_secs(20);
     while app.configuration.reload_id() == reload_id {
         app.process_configuration_result();
@@ -2351,6 +2353,7 @@ pub(in crate::app) fn the_settings_page_saves_and_reloads_user_configuration() {
     assert_eq!(row.key, "editor.tab_width");
     assert_eq!(row.value, SettingsValue::Number("2".into()));
     assert!(row.modified);
+    assert!(!app.ui.settings.as_ref().unwrap().saving);
 
     app.open_live_workspace_search();
     app.picker_insert("keep my query");

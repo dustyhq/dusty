@@ -243,7 +243,7 @@ fn adapter_startup_failures_include_bounded_stderr() {
         let root = tempfile::tempdir().unwrap();
         let script = root.path().join("failure.py");
         let rejection = if rejected {
-            "m=read()\nsend({'type':'response','request_seq':m['seq'],'command':'initialize','success':False})\ntime.sleep(30)\n"
+            "m=read()\nsend({'type':'response','request_seq':m['seq'],'command':'initialize','success':False,'message':'fixture refused initialization'})\ntime.sleep(30)\n"
         } else {
             ""
         };
@@ -260,7 +260,12 @@ fn adapter_startup_failures_include_bounded_stderr() {
                 );
                 assert!(message.len() < 9000);
                 if rejected {
-                    assert!(message.contains("initialize rejected"), "{message}");
+                    assert!(
+                        message.starts_with(
+                            "Couldn't start the debug session: fixture refused initialization"
+                        ),
+                        "{message}"
+                    );
                 }
                 true
             }

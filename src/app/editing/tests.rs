@@ -46,7 +46,7 @@ fn startup_holds_the_first_frame_until_the_named_file_opens() {
         std::sync::Arc::new(crate::clock::SystemClock),
     )
     .unwrap();
-    app.window_session.observe_size((80, 24));
+    app.handle_event(crate::ui::UiEvent::Resize(80, 24));
     assert!(app.documents.has_startup_work());
     assert!(!app.ui.dashboard);
     app.queue_startup_reads();
@@ -58,6 +58,7 @@ fn startup_holds_the_first_frame_until_the_named_file_opens() {
     assert_eq!(app.documents.startup_pending(), 1);
     let slow = Duration::from_secs(1);
     app.sync_startup_file(slow);
+    app.reconcile_editor_windows();
     assert_eq!(
         app.ui.startup_file,
         Some(crate::ui::render::StartupFile::Slow)
@@ -70,12 +71,11 @@ fn startup_holds_the_first_frame_until_the_named_file_opens() {
         80,
         24,
     );
-    assert_eq!(
-        frame.grid.row_text(0).trim(),
-        app.message("opening_file", &[])
-    );
+    let hint = app.message("opening_file", &[]);
+    assert!((0..frame.grid.height()).any(|row| frame.grid.row_text(row).trim() == hint));
     wait_vfs(&mut app);
     app.sync_startup_file(Duration::ZERO);
+    app.reconcile_editor_windows();
     assert!(app.ui.startup_file.is_none());
     let frame = render(
         &app.state,
@@ -1711,13 +1711,7 @@ fn tutor_moves_on_when_each_step_is_done() {
             .to_owned()
     }
     fn wait_root(app: &mut App) {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while app.workspace.root_operation_pending() {
-            app.process_trust_events();
-            assert!(Instant::now() < deadline, "root switch timed out");
-            thread::yield_now();
-        }
-        app.tutor_tick();
+        crate::app::tutor::tests::enter(app);
         wait_vfs(app);
         app.tutor_tick();
     }
@@ -3604,8 +3598,9 @@ fn reload_normalizes_every_view_of_the_buffer_without_changing_focus() {
     wait_vfs(&mut app);
     assert_eq!(app.state.active_view(), Some(other));
     assert_eq!(app.state.buffers[buffer].text.to_string(), "x\n");
-    assert_eq!(app.state.views[first].cursor, ByteOffset(0));
-    assert_eq!(app.state.views[second].cursor, ByteOffset(0));
+    // Both views retain the nearest column on the shortened line.
+    assert_eq!(app.state.views[first].cursor, ByteOffset(1));
+    assert_eq!(app.state.views[second].cursor, ByteOffset(1));
 }
 
 #[test]

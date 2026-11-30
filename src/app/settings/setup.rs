@@ -4,7 +4,7 @@
 
 use crate::app::App;
 use crate::app::commands::SetupAction;
-use crate::app::settings::lookup;
+use crate::app::settings::{SaveSurface, lookup};
 use crate::config::SetupChoiceInfo;
 use crate::config::setup_catalog;
 use crate::config::write_user_settings;
@@ -137,7 +137,7 @@ impl App {
             SetupAction::Back => setup.page = setup.page.saturating_sub(1),
             SetupAction::Skip => {
                 let path = self.configuration.user_settings_path();
-                let _ = self.queue_settings_save(None, None, true, move || {
+                let _ = self.queue_settings_save(None, None, SaveSurface::SkipSetup, move || {
                     let path = path.ok_or(
                         "Dusty started without a user configuration, so nothing can be saved",
                     )?;
@@ -177,7 +177,7 @@ impl App {
             .map(|(key, value)| (key, Some(value)))
             .collect();
         let path = self.configuration.user_settings_path();
-        let _ = self.queue_settings_save(None, None, true, move || {
+        let _ = self.queue_settings_save(None, None, SaveSurface::FinishSetup, move || {
             let path =
                 path.ok_or("Dusty started without a user configuration, so nothing can be saved")?;
             write_user_settings(&path, changes, SETTINGS_STARTER)
@@ -352,6 +352,15 @@ mod tests {
 
     #[test]
     fn skip_discards_answers_remembers_first_run_and_offers_the_tutor() {
+        fn wait_save(session: &mut TestSession) {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            let app = session.application_mut();
+            while app.configuration.settings_save.is_some() {
+                app.process_configuration_result();
+                assert!(std::time::Instant::now() < deadline, "setup save timed out");
+                std::thread::yield_now();
+            }
+        }
         // Isolate user paths from other tests and from the developer's configuration.
         if std::env::var_os("DUSTY_TEST_SETUP_SKIP").is_none() {
             let root = tempfile::tempdir().unwrap();
@@ -387,6 +396,7 @@ mod tests {
                 session.key("j");
                 assert!(!path.exists(), "draft answers must not create config.toml");
                 session.key(key);
+                wait_save(&mut session);
                 assert!(session.application().ui.settings.is_none());
                 assert_eq!(session.application().state.active_buffer_id(), Some(buffer));
                 assert_eq!(
@@ -429,6 +439,7 @@ mod tests {
                 assert_eq!(setup.page, 0);
                 assert_eq!(setup.picked[0], 0, "skip discarded the layout answer");
                 session.key("s");
+                wait_save(&mut session);
                 assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
                 drop(session);
                 std::fs::remove_file(&path).unwrap();
@@ -443,6 +454,7 @@ mod tests {
         for _ in 0..setup_catalog().pages.len() {
             session.key("enter");
         }
+        wait_save(&mut session);
         assert_eq!(
             session.application_mut().active_input_context(),
             "editor.normal"
@@ -454,10 +466,12 @@ mod tests {
         // Exercise the public :setup alias as well as the owner action.
         for key in [":", "s", "e", "t", "u", "p", "enter"] {
             session.key(key);
+            wait_save(&mut session);
         }
         assert_eq!(session.application_mut().active_input_context(), "setup");
         session.key("j");
         session.key("escape");
+        wait_save(&mut session);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
         assert_eq!(
             session.application_mut().active_input_context(),
@@ -470,6 +484,7 @@ mod tests {
         std::fs::write(&path, "").unwrap();
         session.application_mut().setup_action(SetupAction::Open);
         session.key("s");
+        wait_save(&mut session);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
 
         // An unwritable config location must not prevent editing or claim it was remembered.
@@ -478,16 +493,13 @@ mod tests {
         std::fs::write(path.parent().unwrap(), "not a directory").unwrap();
         session.application_mut().setup_action(SetupAction::Open);
         session.key("s");
-        assert_eq!(
-            session.application_mut().active_input_context(),
-            "dashboard"
-        );
+        wait_save(&mut session);
         assert!(session.application().ui.settings.is_none());
         assert!(
             session
                 .notification()
                 .unwrap()
-                .contains("could not remember it")
+                .contains("Couldn't remember that setup was skipped")
         );
         assert!(session.application().ui.notification_error);
     }

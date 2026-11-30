@@ -78,8 +78,8 @@ fn command(app: &mut App, command: &str) {
 fn keys(app: &mut App, keys: &str) {
     for key in keys.split_whitespace() {
         app.handle_configured_key(key.parse().unwrap());
+        settle(app);
     }
-    settle(app);
 }
 fn contents(app: &App) -> String {
     app.state.buffers[app.state.active_buffer_id().unwrap()]

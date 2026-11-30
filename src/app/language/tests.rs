@@ -809,6 +809,7 @@ fn each_buffer_keeps_its_inlay_hints_and_they_follow_typing() {
         });
     }
     app.refresh_lsp_projection_owner();
+    app.project_language_marks();
     assert_eq!(app.state.buffers[second].text.to_string(), "xlet b = g();");
     let moved = app
         .ui
@@ -1207,6 +1208,7 @@ fn completion_documentation_is_typed_and_exact_request_owned() {
         }),
     );
     app.refresh_lsp_completion_documentation();
+    app.render_editor_frame();
     assert_eq!(app.active_input_context(), "completion");
     app.handle_configured_key("ctrl-d".parse::<KeyEvent>().expect("Ctrl-d"));
     assert_eq!(
@@ -2237,7 +2239,7 @@ fn obsolete_code_action_reply_does_not_hide_the_other_servers_actions() {
             (valid_event, obsolete_event)
         };
         app.handle_lsp_event(first);
-        assert!(app.ui.picker.is_none());
+        assert_eq!(app.ui.picker.is_some(), !obsolete_first);
         assert!(app.language.request_pending(request_id));
         app.handle_lsp_event(last);
         assert!(
@@ -3958,12 +3960,14 @@ fn untrusted_workspace_blocks_project_local_language_server_launch() {
     });
     app.start_lsp(Some("project-local".into()));
     assert!(app.language.active().is_none());
+    assert!(!app.language.project_pending());
     assert!(app.ui.notification_error);
     assert!(
         app.ui
             .notification
             .as_deref()
-            .is_some_and(|message| message.contains("trust"))
+            .unwrap()
+            .contains("Project tools are blocked")
     );
     prepare_trust_identity(&mut app);
     for root in app.workspace.roots().to_vec() {
@@ -4031,7 +4035,7 @@ fn generic_picker_filters_and_invokes_registry_commands() {
         app.ui
             .notification
             .as_deref()
-            .is_some_and(|message| message.contains("Dusty health"))
+            .is_some_and(|message| message.contains("Dusty status"))
     );
 }
 
@@ -6667,7 +6671,14 @@ fn insert_completion_toggle_cancels_only_the_automatic_request() {
             if automatic {
                 assert_eq!(notice, "Completion while typing: off");
             } else {
-                assert!(notice.contains("fixture completion failure"));
+                assert!(notice.contains("Couldn't use completions"));
+                assert!(
+                    app.language
+                        .logs()
+                        .back()
+                        .unwrap()
+                        .contains("fixture completion failure")
+                );
             }
             continue;
         }
@@ -7448,6 +7459,7 @@ fn deferred_code_action_commands_belong_to_their_own_resource_proposals() {
         app.accept_picker();
         wait_vfs(&mut app);
         app.accept_workspace_proposal();
+        crate::app::tests::wait_workspace_approval(&mut app);
         assert!(app.ui.picker.is_none());
         assert_eq!(transport.executed_command(), None);
         fixtures.push((transport, path, target));

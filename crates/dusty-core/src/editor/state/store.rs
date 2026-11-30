@@ -628,7 +628,8 @@ impl EditorState {
             }
             mapped
         };
-        for (_, view) in self
+        let source = old.source_version();
+        for (id, view) in self
             .views
             .iter_mut()
             .filter(|(_, view)| view.buffer == buffer)
@@ -650,6 +651,11 @@ impl EditorState {
                 Vec::new()
             };
             let whole_word = view.multi_whole_word;
+            // The pending multi-insert belongs to the old text instance.
+            if view.is_multi_insert(id, &source) || !view.block_insert.is_empty() {
+                view.mode = EditorMode::Normal;
+                view.selection = None;
+            }
             view.clear_editing_state();
             if view.mode == EditorMode::Multi {
                 view.multi_marks = marks

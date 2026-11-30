@@ -2828,7 +2828,9 @@ mod tests {
         });
         assert_eq!(
             app.ui.notification.as_deref(),
-            Some("Couldn't reload settings. Previous settings are still in use.")
+            Some(
+                "Couldn't reload your settings. Your previous settings are still in use. Check your key bindings and try again."
+            )
         );
         let detail = app.configuration.rejected_keymaps().unwrap();
         assert!(

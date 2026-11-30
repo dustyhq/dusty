@@ -1959,7 +1959,7 @@ mod regression_tests {
             match session.poll_mutation() {
                 Err(error) => {
                     assert!(
-                        error.contains("outside the canonical workspace scope"),
+                        error.contains("This path is outside the workspace folders."),
                         "{error}"
                     );
                     break;
