@@ -600,10 +600,10 @@ keys = "ascratch.txt<enter><wait>"
 [[step]]
 chapter = "Explorer"
 text = "`r` renames, `d` deletes (it asks first), `c` copies, `m` moves, `p` pastes and `y` copies the path."
-press = "Press `r` to rename the file under the cursor, then `esc` to keep its name."
+press = "Press `j` to move to an entry, then `r` to rename it. Press `esc` to keep its name."
 done = ["explorer.rename.prompt"]
 explorer = true
-keys = "r<escape>"
+keys = "jr<escape>"
 
 [[step]]
 chapter = "Explorer"
