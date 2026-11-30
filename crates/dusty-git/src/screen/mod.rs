@@ -579,6 +579,7 @@ pub struct GitScreen {
     file_selection: selection::FileSelection,
     preview: Preview,
     preview_args: Option<Vec<OsString>>,
+    preview_layer_staged: bool,
     preview_reset: bool,
     preview_wait_shown: bool,
     preview_started: Option<std::time::Instant>,
@@ -752,6 +753,7 @@ impl GitScreen {
             file_selection: selection::FileSelection::default(),
             preview: Preview::default(),
             preview_args: None,
+            preview_layer_staged: false,
             preview_reset: false,
             preview_wait_shown: false,
             preview_started: None,
@@ -1584,11 +1586,21 @@ impl GitScreen {
                         }
                         Ok(text) => text.trim().into(),
                         Err(error) => {
-                            if let Some((summary, details)) = error.split_once("\n\n") {
-                                self.show_action_message(summary, details.to_owned());
-                                summary.into()
-                            } else {
-                                error
+                            match error.split_once("\n\n") {
+                                // The form still owns the target and input for a retry.
+                                Some(_) if self.form.is_some() => error,
+                                // A handled stop already has a notice and interactive
+                                // conflict controls; a diagnostic sheet would block them.
+                                Some((summary, details))
+                                    if finished
+                                        .as_deref()
+                                        .is_none_or(|notice| notice == summary) =>
+                                {
+                                    self.show_action_message(summary, details.to_owned());
+                                    summary.into()
+                                }
+                                Some((summary, _)) => summary.into(),
+                                None => error,
                             }
                         }
                     };
@@ -1860,6 +1872,7 @@ impl GitScreen {
     }
 
     fn publish_git_preview(&mut self, preview: Preview) {
+        self.preview_layer_staged = self.preview_staged();
         if std::mem::take(&mut self.preview_reset) {
             self.preview_cursor = None;
             self.preview_offset = 0;
@@ -2024,6 +2037,7 @@ impl GitScreen {
                 let untracked = entry.is_some_and(|e| e.status == GitFileStatus::Untracked);
                 let conflicted = entry.is_some_and(|e| e.status == GitFileStatus::Conflicted);
                 if self.all_files || (untracked || conflicted) && !self.preview_staged() {
+                    self.preview_layer_staged = false;
                     self.commit = None;
                     self.preview_args = None;
                     if !std::fs::symlink_metadata(self.root.join(&row.value))
@@ -4003,7 +4017,7 @@ impl GitScreen {
         use SpatialDirection::{Down, Left, Right, Up};
 
         // Narrow mode shows a full Stashes pane, even when there are no stashes yet.
-        let stashes_collapsed = self.stashes.as_ref().is_some_and(Vec::is_empty)
+        let stashes_collapsed = self.rail_sizing.is_some_and(|(_, empty)| empty)
             && matches!(
                 self.layout_mode,
                 shell::layout::Mode::Wide | shell::layout::Mode::Medium
@@ -4602,6 +4616,11 @@ mod context_tests {
         screen.history_loading = false;
         press_status_key(&mut screen, "ctrl-j");
         assert_eq!(screen.focus, 3);
+
+        // The wider rail collapses Stashes only if the empty result was
+        // already known when its layout was first shown.
+        assert!(screen.rail_sizing.is_none());
+        screen.stashes = Some(Vec::new());
         screen.frame(100, 30);
         press_status_key(&mut screen, "4");
         assert_eq!(

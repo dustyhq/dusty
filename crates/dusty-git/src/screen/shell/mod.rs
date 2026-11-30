@@ -610,7 +610,8 @@ fn footer(app: &GitScreen, frame: &mut Frame, rect: Rect) {
         } else if app.notice.is_empty() {
             write_notice
         } else {
-            Some((app.notice.as_str(), FooterSeverity::Error))
+            let summary = app.notice.lines().next().unwrap_or_default();
+            Some((summary, FooterSeverity::Error))
         };
         chrome::footer_with_notice(grid, rect, &hints, "", message);
         return;

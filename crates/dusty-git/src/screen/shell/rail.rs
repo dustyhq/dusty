@@ -1178,6 +1178,12 @@ mod history_tests {
         press(&mut app, KeyCode::Down);
 
         let target_id = target.to_string();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while app.jobs.preview_loading() {
+            assert!(std::time::Instant::now() < deadline, "Preview did not load");
+            app.poll();
+            std::thread::yield_now();
+        }
         assert_eq!(app.commit.as_ref().unwrap().id, target_id);
         let rect = Rect::new(0, 0, 42, 10);
         let mut frame = Frame {

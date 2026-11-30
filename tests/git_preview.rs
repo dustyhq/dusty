@@ -60,6 +60,14 @@ fn view(screen: &mut GitScreen) -> String {
         .collect::<Vec<_>>()
         .join("\n")
 }
+fn reader_title(rendered: &str) -> &str {
+    rendered
+        .lines()
+        .nth(1)
+        .and_then(|row| row.rsplit_once('╭'))
+        .expect("reader border")
+        .1
+}
 fn cursor(screen: &mut GitScreen) -> String {
     let frame = screen.frame(120, 40);
     let (x, y, _) = frame.cursor.expect("real terminal cursor");
@@ -88,7 +96,7 @@ fn wait(screen: &mut GitScreen, ready: impl Fn(&mut GitScreen) -> bool) {
 }
 
 #[test]
-fn switching_file_or_index_layer_hides_old_code_before_the_new_read_finishes() {
+fn switching_file_or_index_layer_keeps_the_old_preview_labeled_until_the_new_read_finishes() {
     let owner = repository();
     let root = owner.path();
     std::fs::write(root.join("a.rs"), "fn alpha_working() {}\n").unwrap();
@@ -103,11 +111,9 @@ fn switching_file_or_index_layer_hides_old_code_before_the_new_read_finishes() {
     key(&mut screen, KeyCode::Down);
     // No poll: the child can finish, but its response has not been accepted yet.
     let pending = view(&mut screen);
-    assert!(pending.contains("Loading…"), "{pending}");
-    assert!(
-        !pending.contains("fn alpha_working"),
-        "old source is mislabeled as b.rs: {pending}"
-    );
+    assert!(reader_title(&pending).contains("a.rs"), "{pending}");
+    assert!(pending.contains("fn alpha_working"), "{pending}");
+    assert!(!pending.contains("fn beta_working"), "{pending}");
     control(&mut screen, KeyCode::Char('l'));
     key(&mut screen, KeyCode::Char('-'));
     assert!(view(&mut screen).contains("diff is refreshing"));
@@ -118,15 +124,15 @@ fn switching_file_or_index_layer_hides_old_code_before_the_new_read_finishes() {
     assert!(!view(&mut screen).contains("diff is refreshing"));
     key(&mut screen, KeyCode::Char('i'));
     let pending = view(&mut screen);
-    assert!(pending.contains("Loading…"));
-    assert!(
-        !pending.contains("fn beta_working"),
-        "old working diff must not appear under Index"
-    );
+    assert!(pending.contains("b.rs · Unstaged"), "{pending}");
+    assert!(pending.contains("fn beta_working"), "{pending}");
+    assert!(!pending.contains("fn beta_staged"), "{pending}");
     wait(&mut screen, |screen| {
         view(screen).contains("fn beta_staged") && !view(screen).contains("Loading…")
     });
-    assert!(!view(&mut screen).contains("fn beta_working"));
+    let staged = view(&mut screen);
+    assert!(staged.contains("b.rs · Staged"), "{staged}");
+    assert!(!staged.contains("fn beta_working"));
     assert_eq!(git(root, &["diff", "--cached"]), original_index);
     assert_eq!(
         std::fs::read_to_string(root.join("b.rs")).unwrap(),
@@ -182,10 +188,15 @@ fn historical_file_refresh_preserves_filter_selection_source_and_cursor() {
     key(&mut screen, KeyCode::Char('/'));
     screen.event(UiEvent::Paste("b.rs".into()));
     key(&mut screen, KeyCode::Enter);
-    assert!(!view(&mut screen).contains("fn alpha_committed"));
+    let pending = view(&mut screen);
+    assert!(reader_title(&pending).contains("a.rs"), "{pending}");
+    assert!(pending.contains("fn alpha_committed") && !pending.contains("fn beta_committed"));
     wait(&mut screen, |screen| {
         view(screen).contains("fn beta_committed")
     });
+    let updated = view(&mut screen);
+    assert!(reader_title(&updated).contains("b.rs"), "{updated}");
+    assert!(!updated.contains("fn alpha_committed"));
     control(&mut screen, KeyCode::Char('l'));
     key(&mut screen, KeyCode::End);
     let before = cursor(&mut screen);

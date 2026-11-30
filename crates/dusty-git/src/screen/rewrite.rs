@@ -250,7 +250,7 @@ mod tests {
             });
         };
 
-        screen.history_target = Some((screen.root.clone(), branch.clone().into()));
+        screen.history_requested = Some((screen.root.clone(), branch.clone().into()));
         screen.reload_history().unwrap();
         wait_for_history(&mut screen);
         reword(&mut screen);
@@ -261,7 +261,7 @@ mod tests {
             format!("Check out {name} to change its history.")
         );
 
-        screen.history_target = None;
+        screen.history_requested = None;
         screen.reload_history().unwrap();
         wait_for_history(&mut screen);
         reword(&mut screen);

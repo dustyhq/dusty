@@ -4,6 +4,7 @@ use crate::mutation::{
     IndexLock, IndexWrite, MARKED_DIRECTORY_SCOPE, index_entries_fingerprint, index_fingerprint,
     indexed_file_ancestors, run_index_command,
 };
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -435,8 +436,8 @@ impl BulkStageRequest {
 
 fn prepare_bulk_stage(
     root: &Path,
-    mut entries: Vec<(GitStatusEntry, bool)>,
-    modules: BTreeSet<PathBuf>,
+    mut entries: Vec<GitStatusEntry>,
+    modules: BTreeMap<PathBuf, Option<git2::Oid>>,
     scope: StageScope,
     intent: Option<bool>,
     cancel: &AtomicBool,
@@ -459,7 +460,7 @@ fn prepare_bulk_stage(
                 .next()
                 .is_some_and(|conflict| conflict.starts_with(path))
     };
-    entries.retain(|(entry, _)| {
+    entries.retain(|entry| {
         entry.status != GitFileStatus::Conflicted
             && !conflicts_with(&entry.relative_path)
             && entry
@@ -478,10 +479,18 @@ fn prepare_bulk_stage(
     if entries.is_empty() {
         return Ok(BulkStageResult::Unchanged(skip_notice));
     }
-    // Dirty submodules can look unstaged in a selection even when their pointer matches.
-    let fully_staged = |(entry, pointer_matches): &(GitStatusEntry, bool)| {
+    // Dirty submodules can look unstaged even when their pointer matches.
+    // A status-only refresh leaves the sidebar inventory's index ID unchanged,
+    // so compare its child tip with the index this worker actually checked.
+    let fully_staged = |entry: &GitStatusEntry| {
         entry.sources.staged
-            && (!entry.sources.unstaged || (!matches!(scope, StageScope::All) && *pointer_matches))
+            && (!entry.sources.unstaged
+                || (!matches!(scope, StageScope::All)
+                    && modules
+                        .get(&entry.relative_path)
+                        .and_then(|tip| *tip)
+                        .zip(index.get_path(&entry.relative_path, 0))
+                        .is_some_and(|(tip, link)| link.mode == 0o160000 && tip == link.id)))
     };
     // Conflicts aren't part of the write and must not determine which way it goes.
     let all_staged = entries.iter().all(fully_staged);
@@ -493,7 +502,7 @@ fn prepare_bulk_stage(
             return Err("Already staged · u unstages them".into());
         }
         Some(true) => false,
-        Some(false) if !entries.iter().any(|(entry, _)| entry.sources.staged) => {
+        Some(false) if !entries.iter().any(|entry| entry.sources.staged) => {
             if skipped != 0 {
                 return Ok(BulkStageResult::Unchanged(skip_notice));
             }
@@ -504,12 +513,11 @@ fn prepare_bulk_stage(
     };
     let mut paths = BTreeSet::new();
     let mut count = 0;
-    for item in entries {
-        let entry = &item.0;
+    for entry in entries {
         let needs_change = if unstage {
             entry.sources.staged
         } else {
-            !fully_staged(&item)
+            !fully_staged(&entry)
         };
         if !needs_change {
             continue;
@@ -555,7 +563,7 @@ fn prepare_bulk_stage(
 
 fn check_stage_paths(
     root: &Path,
-    modules: &BTreeSet<PathBuf>,
+    modules: &BTreeMap<PathBuf, Option<git2::Oid>>,
     repo: &git2::Repository,
     index: &git2::Index,
     paths: &BTreeSet<PathBuf>,
@@ -575,7 +583,7 @@ fn check_stage_paths(
         let gitlink = index
             .get_path(path, 0)
             .is_some_and(|entry| entry.mode == 0o160000)
-            || modules.contains(path);
+            || modules.contains_key(path);
         if !gitlink {
             directories.push(path);
         }
@@ -681,7 +689,7 @@ impl GitScreen {
         let snapshot = self.snapshot.as_ref().ok_or("Status is loading")?;
         let entries = selection
             .iter()
-            .filter_map(|path| memo::entry(&snapshot.entries, path))
+            .filter_map(|path| memo::entry(&snapshot.entries, path).cloned())
             .collect::<Vec<_>>();
         if entries.is_empty() || entries.len() != selection.len() {
             return Err("The marked files changed; refresh and select them again".into());
@@ -690,23 +698,13 @@ impl GitScreen {
             .refs
             .as_ref()
             .and_then(|refs| refs.submodules.as_ref().ok());
-        let entries = entries
-            .into_iter()
-            .map(|entry| {
-                let pointer_matches = modules.is_some_and(|modules| {
-                    modules.iter().any(|module| {
-                        module.path == entry.relative_path
-                            && module.initialized
-                            && module.head == module.index
-                    })
-                });
-                (entry.clone(), pointer_matches)
-            })
-            .collect();
         let modules = modules
             .into_iter()
             .flatten()
-            .map(|module| module.path.clone())
+            .map(|module| {
+                let tip = module.head.as_deref().and_then(|id| id.parse().ok());
+                (module.path.clone(), tip)
+            })
             .collect();
         let intent = if toggle_all { None } else { self.stage_intent };
         self.start_bulk_stage(move |root, cancel| {

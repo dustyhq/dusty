@@ -1138,6 +1138,12 @@ fn status_line(app: &GitScreen, form: &Form) -> Option<(String, bool)> {
             true,
         ));
     }
+    // The footer carries the plain summary; keep the reason beside the retry.
+    if let Some((summary, details)) = app.notice.split_once("\n\n")
+        && let Some(line) = details.lines().find(|line| !line.trim().is_empty())
+    {
+        return Some((line.trim().to_owned(), super::looks_like_error(summary)));
+    }
     let line = app.notice.lines().next().unwrap_or_default();
     (!line.is_empty()).then(|| (line.to_owned(), super::looks_like_error(line)))
 }

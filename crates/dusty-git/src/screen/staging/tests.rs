@@ -272,12 +272,12 @@ fn stage_all_replaces_a_tracked_file_only_with_in_scope_descendants() {
     screen.file_selection.marked =
         [PathBuf::from("config"), PathBuf::from("config/app.toml")].into();
     press(&mut screen, KeyCode::Char('s'));
-    assert!(!screen.busy);
+    wait(&mut screen);
     assert_eq!(screen.notice, MARKED_DIRECTORY_SCOPE);
 
     filter(&mut screen, "app.toml");
     press(&mut screen, KeyCode::Char('a'));
-    assert!(!screen.busy);
+    wait(&mut screen);
     assert_eq!(screen.notice, DIRECTORY_SCOPE);
     assert!(index_id(root, "config/app.toml", 0).is_none());
     assert!(index_id(root, "config/other.toml", 0).is_none());

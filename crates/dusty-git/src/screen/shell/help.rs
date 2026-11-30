@@ -888,7 +888,7 @@ mod tests {
         let mut app = GitScreen::open(root).unwrap();
         app.focus = 2;
         app.last_list = 2;
-        app.history_target = Some((app.root.clone(), "refs/heads/topic".into()));
+        app.history_requested = Some((app.root.clone(), "refs/heads/topic".into()));
         app.reload_history().unwrap();
         let deadline = Instant::now() + Duration::from_secs(20);
         while app.history_loading {

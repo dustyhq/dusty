@@ -333,10 +333,10 @@ fn discard_current_hunk_keeps_mixed_index_second_hunk_and_unrelated_bytes() {
         completed.contains("Staged changes were kept."),
         "{completed}"
     );
-    assert!(!completed.contains("Index updated") && !completed.contains("let first_work"));
+    assert!(!completed.contains("Index updated"), "{completed}");
     assert!(
-        completed.contains("Loading…"),
-        "obsolete code must be hidden: {completed}"
+        !completed.contains("let first_work"),
+        "the discarded code must not be retained: {completed}"
     );
     assert!(
         screen.busy(),
@@ -523,7 +523,10 @@ fn discard_dialog_rejects_a_path_replaced_by_a_directory() {
     );
     confirm(&mut screen);
     let shown = view(&mut screen);
-    assert!(shown.contains("path type is unsupported"), "{shown}");
+    assert!(
+        shown.contains("This Git action doesn't work for this kind of file."),
+        "{shown}"
+    );
     assert!(root.join("change.rs").is_dir());
     assert_eq!(
         std::fs::read_to_string(root.join("change.rs/inside.txt")).unwrap(),
@@ -673,7 +676,7 @@ fn context_only_and_cross_hunk_ranges_refuse_without_applying_a_subset() {
 }
 
 #[test]
-fn pending_file_layer_and_status_refreshes_refuse_discard_and_hide_wrong_source() {
+fn pending_file_layer_and_status_refreshes_refuse_discard_of_retained_source() {
     let (owner, _, working) = mixed();
     let root = owner.path();
     let mut screen = open_code(root, "let first_work");
@@ -682,7 +685,8 @@ fn pending_file_layer_and_status_refreshes_refuse_discard_and_hide_wrong_source(
     control(&mut screen, KeyCode::Char('h'));
     choose_file(&mut screen, "other.rs");
     let pending = view(&mut screen); // no poll: child results have not been accepted
-    assert!(pending.contains("Loading…") && !pending.contains("let first_work"));
+    assert!(pending.contains("change.rs · Unstaged"), "{pending}");
+    assert!(pending.contains("let first_work") && !pending.contains("fn other_work"));
     control(&mut screen, KeyCode::Char('l'));
     for code in ['d', 'D'] {
         assert!(refused(&mut screen, code).contains("diff is refreshing"));
@@ -696,7 +700,8 @@ fn pending_file_layer_and_status_refreshes_refuse_discard_and_hide_wrong_source(
     ready_hunks(&mut screen);
     key(&mut screen, KeyCode::Char('i'));
     let pending = view(&mut screen);
-    assert!(pending.contains("Loading…") && !pending.contains("let first_work"));
+    assert!(pending.contains("change.rs · Unstaged"), "{pending}");
+    assert!(pending.contains("let first_work") && !pending.contains("let staged_040"));
     for code in ['d', 'D'] {
         assert!(refused(&mut screen, code).contains("diff is refreshing"));
     }

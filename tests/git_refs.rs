@@ -350,6 +350,7 @@ fn tag_write_refusal_keeps_confirmation_and_can_retry_after_a_real_ref_lock_is_r
     assert!(displayed.contains("Delete local tag?"));
     assert!(displayed.contains("refs/tags/topic/selected"));
     assert!(displayed.contains("cannot lock ref"), "{displayed}");
+    assert!(displayed.contains("Couldn't update the tag"), "{displayed}");
     assert_eq!(refs(&fixture.root), expected);
     assert_eq!(state(&fixture.root), before);
     assert_eq!(

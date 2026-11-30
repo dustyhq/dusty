@@ -103,8 +103,8 @@ fn open(root: &Path) -> GitScreen {
                 .take(RAIL)
                 .collect::<String>()
         };
-        // The Changes count replaces `…` once status has loaded.
-        let status_ready = rail(1).contains("Changes") && !rail(1).contains('…');
+        // An unknown Changes list can be blank. Wait for its first selectable row.
+        let status_ready = frame.cursor.is_some_and(|(x, _, _)| x < RAIL as u16);
         // The checked-out branch row carries the HEAD dot once refs have loaded.
         let refs_ready = !has_head || (2..47).any(|y| rail(y).contains("● ⎇ "));
         status_ready && refs_ready
@@ -496,6 +496,17 @@ fn escape_filter_all_files_sidebar_history_and_repository_contexts_clear_marks()
     assert_eq!(cached(root), "");
     mark(&mut screen, "a.txt");
     key(&mut screen, KeyCode::Char('F')); // all-file binding
+    wait(&mut screen, |screen| {
+        screen
+            .frame(190, 48)
+            .grid
+            .row_text(1)
+            .chars()
+            .take(RAIL)
+            .collect::<String>()
+            .contains("Files")
+    });
+    count(&mut screen, 0);
     key(&mut screen, KeyCode::Char('x'));
     key(&mut screen, KeyCode::Char('V'));
     key(&mut screen, KeyCode::Char('F'));
@@ -692,7 +703,7 @@ fn marked_dirty_gitlink_and_disjoint_file_reverse_parent_pointers_without_stagin
     assert!(git(root, &["ls-files", "--stage", "--", relative]).contains(&new));
     assert_eq!(git(root, &["show", ":docs/parent.txt"]), "parent edit");
     count(&mut screen, 2);
-    space(&mut screen); // refreshed refs know dirty child files do not change the staged pointer
+    space(&mut screen); // dirty child files must not count as a new pointer
     assert!(git(root, &["ls-files", "--stage", "--", relative]).contains(&old));
     assert_eq!(cached(root), "z-other.txt");
     assert_eq!(
@@ -720,7 +731,7 @@ fn a_marked_file_replaced_by_a_directory_refuses_to_sweep_in_hidden_descendants(
     mark(&mut screen, "a.txt");
     let index = std::fs::read(root.join(".git/index")).unwrap();
     key(&mut screen, KeyCode::Char('-'));
-    assert!(!screen.busy());
+    wait(&mut screen, |screen| !screen.busy());
     assert!(
         view(&mut screen)
             .contains("Mark the replaced file and all its changed contents before staging.")

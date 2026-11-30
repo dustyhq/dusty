@@ -574,6 +574,7 @@ fn a_pull_that_merges_stops_with_named_sides_and_a_menu_continues_it() {
     );
     let top = banner(&mut screen);
     assert!(top.contains("Pull · origin/main into main"), "{top}");
+    assert!(!view(&mut screen).contains("Enter / Esc close"));
     key(&mut screen, KeyCode::Char('2'));
     shows(&mut screen, ">>>>>>> theirs · origin/main");
     assert!(view(&mut screen).contains("<<<<<<< ours · main"));

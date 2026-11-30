@@ -165,7 +165,7 @@ pub(super) fn paint(app: &mut GitScreen, frame: &mut Frame, rect: Rect) {
         y += 1;
     }
     if changes && selected.is_some() {
-        let staged = app.preview_staged();
+        let staged = shown_layer_is_staged(app);
         chrome::sub_tabs(
             &mut frame.grid,
             inner.x,
@@ -430,6 +430,14 @@ pub(super) fn paint(app: &mut GitScreen, frame: &mut Frame, rect: Rect) {
 }
 
 /// The file band: glyph, bold path, muted layer context, `+n −m` on the right.
+fn shown_layer_is_staged(app: &GitScreen) -> bool {
+    if app.jobs.preview_loading() {
+        app.preview_layer_staged
+    } else {
+        app.preview_staged()
+    }
+}
+
 fn file_band(
     app: &GitScreen,
     grid: &mut CellGrid,
@@ -461,15 +469,17 @@ fn file_band(
     // is both together, so the band names its layer (`unstaged +3 −1`).
     let mut layer = "";
     if changes {
-        let staged = app.preview_staged();
+        let staged = shown_layer_is_staged(app);
         context.push_str(if staged { " · Staged" } else { " · Unstaged" });
         context.push_str(&format!(
             " · {hunks} hunk{}",
             if hunks == 1 { "" } else { "s" }
         ));
-        if let Some(entry) = app.selected_row().and_then(|row| {
-            super::super::memo::entry(&app.snapshot.as_ref()?.entries, &row.value).cloned()
-        }) && entry.sources.staged
+        if let Some(entry) = row
+            .path
+            .as_ref()
+            .and_then(|path| super::super::memo::entry(&app.snapshot.as_ref()?.entries, path))
+            && entry.sources.staged
             && entry.sources.unstaged
         {
             context.push_str(if staged {
