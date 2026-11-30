@@ -3297,6 +3297,8 @@ fn github_detail_find_actions_logs_and_attempt_identity_are_native_and_read_only
     key(&mut screen, KeyCode::Down);
     key(&mut screen, KeyCode::Char('f'));
     wait(&mut screen, "needle one needle two");
+    // Reads already under way (the run's jobs, the other attempt) finish before counting.
+    idle(&mut screen);
     screen.write_refusal = Some("Read-only logs".into());
     let reads = calls().len();
     let typed = |screen: &mut GitScreen, query: &str| {

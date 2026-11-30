@@ -2173,7 +2173,8 @@ fn check_command_apply_edit(commands: usize, finished: usize) {
         commands,
         finished,
     );
-    app.process_lsp_events();
+    // A finished command's reply comes first; a slow machine can spend the event budget on it.
+    while app.process_lsp_events() {}
     wait_vfs(&mut app);
     assert!(
         app.workspace_edits.proposal().is_some(),
