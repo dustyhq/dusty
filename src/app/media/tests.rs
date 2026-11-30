@@ -169,6 +169,10 @@ fn a_media_tab_keeps_the_status_line() {
     assert!(!status.contains("1:1"), "{status}");
     let details = frame.grid.row_text(last - 1);
     assert!(details.contains("PNG"), "{details}");
+    // The cursor stays on screen, on the first cell of the details: the picture's name.
+    let (x, y, _) = frame.cursor.expect("a focused media tab keeps the cursor");
+    assert_eq!(y, last - 1);
+    assert_eq!(frame.grid.get(x, y).unwrap().symbol, "p");
     session.key(":");
     let frame = session.frame();
     let status = frame.grid.row_text(frame.grid.height() - 1);

@@ -43,11 +43,18 @@ pub fn picture_area(mut rect: Rect, details: usize, waveform: bool) -> Rect {
     rect
 }
 
-pub(super) fn render(frame: &mut Frame, rect: Rect, pane: &MediaPane, config: &Config) {
+/// Draw the pane and return where a focused pane's cursor rests: on the first cell of its
+/// info row, the play or pause button of a video or sound and the name of a picture.
+pub(super) fn render(
+    frame: &mut Frame,
+    rect: Rect,
+    pane: &MediaPane,
+    config: &Config,
+) -> Option<(u16, u16)> {
     let right = rect.x.saturating_add(rect.width).min(frame.grid.width());
     let bottom = rect.y.saturating_add(rect.height).min(frame.grid.height());
     if right <= rect.x || bottom <= rect.y {
-        return;
+        return None;
     }
     for y in rect.y..bottom {
         for x in rect.x..right {
@@ -167,6 +174,7 @@ pub(super) fn render(frame: &mut Frame, rect: Rect, pane: &MediaPane, config: &C
         };
         frame.grid.put_text_clipped(x, row, hint, style, right);
     }
+    Some((rect.x, status))
 }
 
 /// Draw `label` ending at `end` and a bar from `start` up to it, one cell of space on
@@ -228,7 +236,9 @@ mod tests {
             width,
             height: 3,
         };
-        render(&mut frame, rect, pane, &Config::default());
+        let cursor = render(&mut frame, rect, pane, &Config::default());
+        // The cursor rests on the row's first cell: the play or pause button.
+        assert_eq!(cursor, Some((0, 2)));
         frame.grid.row_text(2)
     }
 

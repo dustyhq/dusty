@@ -603,7 +603,8 @@ impl MediaView {
             } else {
                 format!(
                     "{} {} / {}",
-                    if self.playing { "▶" } else { "⏸" },
+                    // The button shows what pressing it does: pause while playing.
+                    if self.playing { "⏸" } else { "▶" },
                     time(position),
                     time(self.duration),
                 )

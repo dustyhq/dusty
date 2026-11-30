@@ -277,9 +277,10 @@ pub(super) fn render_non_tiled_editor_window(
         return false;
     };
     if let Some(media) = ui.media.get(&state.views[binding.view].buffer) {
-        super::media::render(frame, projected.rect, media, config);
+        let cursor = super::media::render(frame, projected.rect, media, config);
         if projected.focused {
-            frame.cursor = None;
+            frame.cursor =
+                cursor.map(|(x, y)| (x, y, super::editor::cursor_style(config.ui.cursor.normal)));
         }
         return true;
     }
@@ -491,7 +492,7 @@ pub(super) fn render_workspace(
     let mut cursor = None;
     for rect in projection.panes {
         if let Some(media) = ui.media.get(&state.views[rect.view].buffer) {
-            super::media::render(
+            let media_cursor = super::media::render(
                 &mut composed,
                 crate::windows::WindowRect {
                     x: rect.x,
@@ -502,6 +503,10 @@ pub(super) fn render_workspace(
                 media,
                 config,
             );
+            if rect.pane == focused && rect.focused {
+                cursor = media_cursor
+                    .map(|(x, y)| (x, y, super::editor::cursor_style(config.ui.cursor.normal)));
+            }
             continue;
         }
         let grid = &mut composed.grid;

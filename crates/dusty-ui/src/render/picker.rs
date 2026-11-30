@@ -1042,17 +1042,20 @@ pub(super) fn render_picker(
                     }
                 }
             }
-            PickerPreviewBody::Media(media) => super::media::render(
-                frame,
-                WindowRect {
-                    x: preview_left,
-                    y: preview_top,
-                    width: preview_right.saturating_sub(preview_left),
-                    height: preview_bottom.saturating_sub(preview_top),
-                },
-                media,
-                config,
-            ),
+            PickerPreviewBody::Media(media) => {
+                // The picker's cursor stays in its query; a preview has no button to rest on.
+                let _ = super::media::render(
+                    frame,
+                    WindowRect {
+                        x: preview_left,
+                        y: preview_top,
+                        width: preview_right.saturating_sub(preview_left),
+                        height: preview_bottom.saturating_sub(preview_top),
+                    },
+                    media,
+                    config,
+                );
+            }
             PickerPreviewBody::Diff(diff) => {
                 render_diff_preview(
                     frame,
