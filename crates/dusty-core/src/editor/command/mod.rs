@@ -56,6 +56,7 @@ const BUILTIN_NAMESPACES: &[&str] = &[
     "picker",
     "explorer",
     "terminal",
+    "media",
     "job",
     "task",
     "syntax",
