@@ -645,6 +645,25 @@ fn contextual_reference_footer_and_help_fit_all_supported_geometries_without_mov
     let fixture = Fixture::new();
     for tag in [false, true] {
         let mut screen = open(&fixture, tag, "topic/selected");
+        // Compare settled frames: a delayed loading label can appear without a poll.
+        wait(&mut screen, |screen| {
+            let frame = screen.frame(190, 48);
+            let rail: String = (0..48)
+                .map(|row| {
+                    frame
+                        .grid
+                        .row_text(row)
+                        .chars()
+                        .take(52)
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            rail.contains("Working tree clean")
+                && rail.contains("No stashes")
+                && rail.contains("Baseline")
+                && ref_preview_header(screen, 190, 48).contains("HEAD→main")
+        });
         for (width, height) in [(64, 20), (100, 30), (190, 48)] {
             let before = screen.frame(width, height);
             // The footer is the last row and holds at most five actions; rename
