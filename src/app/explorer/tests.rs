@@ -89,8 +89,8 @@ fn creating_or_renaming_a_file_selects_it() {
     }
     app.prompt_insert("renamed.txt");
     app.submit_prompt();
-    assert!(app.input.prompt().is_none(), "{:?}", app.input.prompt());
     settle(&mut app, &root.join("renamed.txt"));
+    assert!(app.input.prompt().is_none(), "{:?}", app.input.prompt());
     assert!(root.join("seed.txt").is_file());
     assert!(!app.ui.notification_warning);
 }

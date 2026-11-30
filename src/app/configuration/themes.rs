@@ -130,6 +130,9 @@ impl Configuration {
         Ok(())
     }
 
+    /// A restore asked for while the settings worker is still busy with earlier work.
+    pub(in crate::app) const THEME_RESTORE_BUSY: &str = "Dusty was still loading your settings, so your saved theme wasn't restored. Load the session again in a moment.";
+
     pub(in crate::app) fn restore_theme(&mut self, snapshot: Option<&str>) -> Result<(), String> {
         let Some(source) = self.take_theme_restore_source() else {
             return Ok(());
@@ -151,7 +154,12 @@ impl Configuration {
                 cancelled: cancelled.clone(),
                 reply,
             })
-            .map_err(|_| "Couldn't restore your saved theme. Dusty is using the theme from your settings.")?;
+            .map_err(|error| match error {
+                crate::config::ConfigurationWorkerError::Busy => Self::THEME_RESTORE_BUSY,
+                crate::config::ConfigurationWorkerError::Stopped => {
+                    "Couldn't restore your saved theme. Dusty is using the theme from your settings."
+                }
+            })?;
         self.themes.restore = Some(ThemeRestore {
             source,
             receiver,

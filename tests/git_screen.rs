@@ -1686,7 +1686,10 @@ fn branch_tabs_all_count_and_an_empty_pane_speaks_inside_its_frame() {
     );
     wait(&mut screen, |s| {
         let shown = view(s);
-        shown.contains("side") && shown.contains("Tags 0") && shown.contains("No stashes")
+        shown.contains("side")
+            && shown.contains("Remotes 0")
+            && shown.contains("Tags 0")
+            && shown.contains("No stashes")
     });
     for (width, height) in [(100, 30), (120, 36), (190, 48)] {
         let frame = screen.frame(width, height);

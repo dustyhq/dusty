@@ -96,7 +96,7 @@ pub(in crate::app) fn saved_theme_restore_rejects_invalid_data_and_cannot_overwr
         app.configuration.begin_theme_restore();
         match app.configuration.restore_theme(Some(&snapshot)) {
             Ok(()) => break,
-            Err(error) if error == "configuration reload is already pending" => {
+            Err(error) if error == Configuration::THEME_RESTORE_BUSY => {
                 assert!(Instant::now() < deadline);
                 thread::sleep(Duration::from_millis(1));
             }
