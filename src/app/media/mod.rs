@@ -444,7 +444,7 @@ pub(super) fn register_commands(
         register(
             registry,
             &format!("media.jump_{digit}"),
-            &format!("Jump to {} %", digit * 10),
+            &format!("Jump to {}%", digit * 10),
             ContextRequirement::Application,
             ArgumentSchema::default(),
             move |_| AppEffect::Media(Action::Jump(digit * 10)),

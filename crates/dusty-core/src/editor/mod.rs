@@ -92,5 +92,4 @@ pub use transaction::WorkspaceSnapshot;
 
 pub use command::visual_ranges;
 
-#[cfg(any(test, feature = "test-support"))]
 pub use transaction::load_undo_history;
