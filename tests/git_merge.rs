@@ -323,10 +323,15 @@ fn stopped_merge_refreshes_conflicts_then_native_side_stage_and_continue_finish_
     assert_eq!(git(&fixture.root, &["rev-parse", "HEAD"]), fixture.before);
     assert!(fixture.root.join(".git/MERGE_HEAD").exists());
     assert!(!git(&fixture.root, &["ls-files", "--unmerged"]).is_empty());
-    wait(&mut screen, |screen| view(screen).contains("abort"));
     let stopped = view(&mut screen);
-    assert!(stopped.contains("CONFLICT"), "{stopped}");
-    assert!(stopped.contains("abort"), "{stopped}");
+    assert!(stopped.contains("Stopped on a conflict"), "{stopped}");
+    let banner = operation_summary_at(&mut screen, 190, 48);
+    assert!(
+        banner.contains("Merge · topic/merge into main")
+            && banner.contains("X abort merge")
+            && !banner.contains("C continue"),
+        "{banner}"
+    );
     key(&mut screen, KeyCode::Char('C'));
     assert!(view(&mut screen).contains("Resolve and stage"));
     assert!(!view(&mut screen).contains("Continue resolved merge?"));
