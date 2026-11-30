@@ -101,6 +101,9 @@ pub(in crate::app) struct Explorer {
     /// The row under the last pointer press, read before focus moved the tree.
     clicked: Option<ExplorerNodeId>,
     follow: Option<(ExplorerViewId, PathBuf)>,
+    /// The follow selects a path the person just created or renamed; when a filter or
+    /// the hidden-file setting keeps it out of the tree, the selection just stays.
+    follow_quiet: bool,
     next_loads: VecDeque<DirectoryLoad>,
     watch: ExplorerWatchWorker,
     watch_stream_id: Option<ExplorerWatchId>,
@@ -138,6 +141,7 @@ impl Explorer {
             searching: false,
             clicked: None,
             follow: None,
+            follow_quiet: false,
             next_loads: VecDeque::new(),
             watch,
             watch_stream_id: None,
@@ -688,7 +692,13 @@ impl Explorer {
     }
     pub(in crate::app) fn follow(&mut self, path: PathBuf) {
         self.follow = Some((self.active_view, path));
+        self.follow_quiet = false;
         self.mark_view_changed();
+    }
+    /// Select `path` once the listings that hold it reload, as after creating it.
+    pub(in crate::app) fn follow_mutated(&mut self, path: PathBuf) {
+        self.follow(path);
+        self.follow_quiet = true;
     }
     pub(in crate::app) fn continue_follow(&mut self) -> Result<Option<DirectoryLoad>, String> {
         if self.pending() || !self.next_loads.is_empty() {
@@ -1821,6 +1831,14 @@ impl App {
                     );
                 }
                 self.explorer.refresh_mutated_directories(&operation);
+                // A new or renamed path is where the person works next (renaming the file
+                // just made, say); a paste leaves the selection where it was.
+                if let ExplorerMutation::Create { .. } | ExplorerMutation::Rename { .. } =
+                    &operation
+                    && let Some(target) = operation.target()
+                {
+                    self.explorer.follow_mutated(target.to_path_buf());
+                }
                 self.start_next_explorer_watch_reload();
                 self.start_git_status_refresh_silent();
             }
@@ -2101,6 +2119,7 @@ impl App {
         match self.explorer.continue_follow() {
             Ok(Some(request)) => self.load_explorer_request(request),
             Ok(None) => {}
+            Err(_) if self.explorer.follow_quiet => {}
             Err(error) => self.show_error(error),
         }
         self.sync_explorer_ui();

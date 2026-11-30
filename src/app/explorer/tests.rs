@@ -39,6 +39,59 @@ fn explorer_command_prompt_creates_a_file_from_the_selected_directory() {
     assert!(app.state.workspace_root.join("new.txt").is_file());
 }
 
+/// The file just made is selected, so `r` renames it rather than the file that was
+/// selected before; renaming keeps the selection on the renamed file.
+#[test]
+fn creating_or_renaming_a_file_selects_it() {
+    let (_app_dirs, mut app) = app();
+    let root = app.state.workspace_root.clone();
+    fs::write(root.join("seed.txt"), "seed").unwrap();
+    app.open_explorer();
+    let settle = |app: &mut App, path: &std::path::Path| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while app
+            .explorer
+            .tree()
+            .selected_node()
+            .is_none_or(|node| node.path != path)
+        {
+            app.process_vfs_results();
+            app.process_explorer_result();
+            assert!(
+                Instant::now() < deadline,
+                "{path:?} not selected: {:?}",
+                app.explorer.tree().selected_node().map(|node| &node.path)
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    let seed = root.join("seed.txt");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while app.explorer.tree().id_for_path(&seed).is_none() {
+        app.process_explorer_result();
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    app.explorer
+        .select(app.explorer.tree().id_for_path(&seed).unwrap());
+    app.open_prompt(crate::ui::PromptKind::Command, "exploreradd ".into());
+    app.prompt_insert("new.txt");
+    app.submit_prompt();
+    settle(&mut app, &root.join("new.txt"));
+
+    app.handle_configured_key(KeyEvent::character('r'));
+    let prompt = app.input.prompt().expect("r opens the rename prompt");
+    assert_eq!(prompt.input, "new.txt");
+    for _ in 0.."new.txt".len() {
+        app.prompt_backspace();
+    }
+    app.prompt_insert("renamed.txt");
+    app.submit_prompt();
+    settle(&mut app, &root.join("renamed.txt"));
+    assert!(root.join("seed.txt").is_file());
+    assert!(!app.ui.notification_warning);
+}
+
 #[test]
 fn explorer_prefilled_rename_keeps_original_target_and_dirty_split_views() {
     let (_app_dirs, mut app) = app();
