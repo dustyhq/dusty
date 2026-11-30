@@ -423,6 +423,14 @@ fn issue_reading_focus_round_trips_scope_native_cursor_scroll_and_drafts() {
     );
     assert!(!narrow_text.contains("query:") && !narrow_text.contains("Custom · Issues"));
     assert!(narrow_text.contains("Esc list") && !narrow_text.contains("S save"));
+    // The conversation finishes loading first, or its arrival moves the viewport
+    // between the two frames compared below.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !screen.forge_quiet() {
+        screen.poll();
+        assert!(Instant::now() < deadline, "{}", view(&mut screen));
+        std::thread::sleep(Duration::from_millis(10));
+    }
     // Move to a wrapped continuation, not just a paragraph boundary; returning
     // through Enter must not reset the native detail cursor to its title.
     for _ in 0..24 {

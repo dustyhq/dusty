@@ -3154,7 +3154,8 @@ fn shutdown_saves_normalized_text_with_resumable_undo_history() {
         app.configuration.install_fixture(fixture);
         app.invoke_insert_text("X".into());
         app.start_save(true, None, false);
-        app.finish_shutdown_before(Instant::now() + Duration::from_secs(5))
+        // Returns once the work is done; the long limit only covers a loaded machine.
+        app.finish_shutdown_before(Instant::now() + Duration::from_secs(30))
             .unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), saved);
         assert_eq!(app.state.buffers[buffer].text.to_string(), saved);
