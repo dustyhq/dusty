@@ -484,40 +484,24 @@ fn every_git_lesson_advances_on_real_input_and_quit_restores_the_workspace() {
     ready(s, "Add the app");
     select(s, '4', "Add the app");
     key(s, KeyCode::Enter);
-    ready(s, "◇ docs/guide.md");
-    until(
-        s,
-        |s| char(s, 'J'),
-        |s| view(s).contains("◇ src/app/main.rs"),
-    );
-    until(
-        s,
-        |s| key(s, KeyCode::Tab),
-        |s| cursor(s).is_some_and(|(x, _)| x > RAIL),
-    );
-    idle(s);
+    ready(s, "+ # Guide");
+    char(s, 'J');
+    ready(s, "+ fn main() {}");
+    key(s, KeyCode::Tab);
+    seek(s, "+ fn main() {}");
     key(s, KeyCode::Escape);
     at(s, "History · Open a commit's line");
     ready(s, "Add the app");
     select(s, '4', "Add the app");
     key(s, KeyCode::Enter);
-    ready(s, "◇ docs/guide.md");
-    until(
-        s,
-        |s| key(s, KeyCode::Tab),
-        |s| cursor(s).is_some_and(|(x, _)| x > RAIL),
-    );
-    until(
-        s,
-        |s| {
-            char(s, 'j');
-            char(s, 'e')
-        },
-        |s| banner(s).contains("History · Full message"),
-    );
+    ready(s, "+ # Guide");
+    key(s, KeyCode::Tab);
+    seek(s, "+ # Guide");
+    char(s, 'e');
     at(s, "History · Full message");
     ready(s, "Explain the design");
     select(s, '4', "Explain the");
+    ready(s, "+ # Design");
     // One `m`: a second one closes the message (it toggles), which completes the lesson
     // before its text arrived and starts Copy on Changes.
     char(s, 'm');
@@ -572,7 +556,10 @@ fn every_git_lesson_advances_on_real_input_and_quit_restores_the_workspace() {
     key(s, KeyCode::Down);
     ready(s, "stash@{1}");
     char(s, 'a');
-    key(s, KeyCode::Enter);
+    idle(s);
+    if view(s).contains("apply stash@{1}") {
+        key(s, KeyCode::Enter);
+    }
     at(s, "Stash · Drop");
     char(s, '5');
     char(s, 'd');

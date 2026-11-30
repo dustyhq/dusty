@@ -559,9 +559,10 @@ fn wide_diff_aligns_old_and_new_code_with_tinted_syntax() {
     });
     key(&mut screen, KeyCode::Char('|'));
     screen.frame(180, 40);
-    // Switching layouts keeps the current code row. Start the unified walk at the top.
+    // Navigation scrolls the current code row to the top. Stop on the
+    // last removed line so the first added line is visible below it.
     key(&mut screen, KeyCode::Home);
-    for _ in 0..80 {
+    for _ in 1..80 {
         key(&mut screen, KeyCode::Down);
     }
     let frame = screen.frame(180, 40);

@@ -467,7 +467,7 @@ static GIT: &[Chapter] = &[
             ).teaching(&["Stashes · Pop"]),
             fresh(
                 "Apply",
-                "5, {Stash:a}, then Enter applies the selected stash and keeps it.",
+                "5, {Stash:a} applies the selected stash and keeps it. If asked, confirm with Enter.",
                 two_stashes,
                 |p| p.stashes() == 2 && !p.unstaged().is_empty(),
             ).teaching(&["Stashes · Apply"]),

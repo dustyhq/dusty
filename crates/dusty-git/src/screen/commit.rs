@@ -329,10 +329,18 @@ pub(super) fn commit_file_args(commit: &Commit) -> Option<Vec<std::ffi::OsString
 
 impl GitScreen {
     pub(super) fn load_commit(&mut self, id: String) {
-        if self.commit_requested.as_ref() == Some(&id) && self.jobs.preview_loading()
-            || !self.jobs.preview_loading()
-                && self.commit.as_ref().is_some_and(|commit| commit.id == id)
+        if self.commit_requested.as_ref() == Some(&id) && self.jobs.preview_loading() {
+            return;
+        }
+        if self.commit_requested.is_none()
+            && self.commit.as_ref().is_some_and(|commit| {
+                commit.id == id
+                    && (!self.jobs.preview_loading()
+                        || commit_file_args(commit).as_ref() == self.preview_args.as_ref())
+            })
         {
+            // A History refresh for the same commit must not restart its file
+            // preview and reset the selected file while that read is in flight.
             return;
         }
         self.preview_started = Some(std::time::Instant::now());

@@ -416,21 +416,18 @@ fn unchanged_refresh_keeps_matches_but_file_layer_and_changed_content_do_not_reu
     let before = state(root);
     key(&mut screen, KeyCode::Char('r'));
     assert_eq!(cursor(&screen.frame(100, 30)), original);
-    wait(&mut screen, |screen| {
-        let displayed = view(screen);
-        displayed.contains("z.rs") && !displayed.contains("updating…")
-    });
+    wait(&mut screen, |screen| view(screen).contains("z.rs"));
     assert_eq!(cursor(&screen.frame(100, 30)), original);
     assert!(status(&mut screen).contains("/working_only/ · 1/1"));
     key(&mut screen, KeyCode::Char('i'));
     let loading = view(&mut screen);
     assert!(loading.contains("let working_only") && !loading.contains("Loading…"));
-    assert!(!loading.contains("let staged_only"));
+    assert!(loading.contains("− let staged_only") && !loading.contains("+ let staged_only"));
     // The retained preview is still source, but loading feedback is not.
     find(&mut screen, "Loading");
     assert!(status(&mut screen).contains("no matches"));
     wait(&mut screen, |screen| {
-        view(screen).contains("let staged_only")
+        view(screen).contains("+ let staged_only")
     });
     assert!(!status(&mut screen).contains("/Loading/"));
     find(&mut screen, "staged_only");
