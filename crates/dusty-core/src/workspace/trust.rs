@@ -696,7 +696,7 @@ mod persistence_tests {
             service
                 .shutdown_result()
                 .unwrap_err()
-                .contains("trust state")
+                .contains("saved trust file")
         );
     }
 

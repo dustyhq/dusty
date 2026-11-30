@@ -8288,145 +8288,145 @@ command = "settings.page.cancel"
 # Media tabs. Local playback keys take precedence over shared window controls.
 
 [[keymap]]
-id = "builtin.media.toggle.0"
+id = "builtin.media.toggle.space"
 context = "media"
 keys = "space"
 command = "media.toggle"
 
 [[keymap]]
-id = "builtin.media.zoom_in.1"
+id = "builtin.media.zoom-in.plus"
 context = "media"
 keys = "+"
 command = "media.zoom_in"
 
 [[keymap]]
-id = "builtin.media.zoom_in.2"
+id = "builtin.media.zoom-in.equals"
 context = "media"
 keys = "="
 command = "media.zoom_in"
 
 [[keymap]]
-id = "builtin.media.zoom_out.3"
+id = "builtin.media.zoom-out.minus"
 context = "media"
 keys = "-"
 command = "media.zoom_out"
 
 [[keymap]]
-id = "builtin.media.fit.4"
+id = "builtin.media.fit.key-0"
 context = "media"
 keys = "0"
 command = "media.fit"
 
 [[keymap]]
-id = "builtin.media.left.5"
+id = "builtin.media.left.h"
 context = "media"
 keys = "h"
 command = "media.left"
 
 [[keymap]]
-id = "builtin.media.down.6"
+id = "builtin.media.pan-down.j"
 context = "media"
 keys = "j"
 command = "media.pan_down"
 
 [[keymap]]
-id = "builtin.media.up.7"
+id = "builtin.media.pan-up.k"
 context = "media"
 keys = "k"
 command = "media.pan_up"
 
 [[keymap]]
-id = "builtin.media.right.8"
+id = "builtin.media.right.l"
 context = "media"
 keys = "l"
 command = "media.right"
 
 [[keymap]]
-id = "builtin.media.left.9"
+id = "builtin.media.left.left"
 context = "media"
 keys = "left"
 command = "media.left"
 
 [[keymap]]
-id = "builtin.media.down.10"
+id = "builtin.media.down.down"
 context = "media"
 keys = "down"
 command = "media.down"
 
 [[keymap]]
-id = "builtin.media.up.11"
+id = "builtin.media.up.up"
 context = "media"
 keys = "up"
 command = "media.up"
 
 [[keymap]]
-id = "builtin.media.right.12"
+id = "builtin.media.right.right"
 context = "media"
 keys = "right"
 command = "media.right"
 
 [[keymap]]
-id = "builtin.media.mute.13"
+id = "builtin.media.mute.m"
 context = "media"
 keys = "m"
 command = "media.mute"
 
 [[keymap]]
-id = "builtin.media.loop.14"
+id = "builtin.media.loop.r"
 context = "media"
 keys = "r"
 command = "media.loop"
 
 [[keymap]]
-id = "builtin.media.jump_1.15"
+id = "builtin.media.jump-1.key-1"
 context = "media"
 keys = "1"
 command = "media.jump_1"
 
 [[keymap]]
-id = "builtin.media.jump_2.16"
+id = "builtin.media.jump-2.key-2"
 context = "media"
 keys = "2"
 command = "media.jump_2"
 
 [[keymap]]
-id = "builtin.media.jump_3.17"
+id = "builtin.media.jump-3.key-3"
 context = "media"
 keys = "3"
 command = "media.jump_3"
 
 [[keymap]]
-id = "builtin.media.jump_4.18"
+id = "builtin.media.jump-4.key-4"
 context = "media"
 keys = "4"
 command = "media.jump_4"
 
 [[keymap]]
-id = "builtin.media.jump_5.19"
+id = "builtin.media.jump-5.key-5"
 context = "media"
 keys = "5"
 command = "media.jump_5"
 
 [[keymap]]
-id = "builtin.media.jump_6.20"
+id = "builtin.media.jump-6.key-6"
 context = "media"
 keys = "6"
 command = "media.jump_6"
 
 [[keymap]]
-id = "builtin.media.jump_7.21"
+id = "builtin.media.jump-7.key-7"
 context = "media"
 keys = "7"
 command = "media.jump_7"
 
 [[keymap]]
-id = "builtin.media.jump_8.22"
+id = "builtin.media.jump-8.key-8"
 context = "media"
 keys = "8"
 command = "media.jump_8"
 
 [[keymap]]
-id = "builtin.media.jump_9.23"
+id = "builtin.media.jump-9.key-9"
 context = "media"
 keys = "9"
 command = "media.jump_9"

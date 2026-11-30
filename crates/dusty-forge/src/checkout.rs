@@ -923,7 +923,7 @@ mod tests {
             .checkout_head(&world.clone, &site, &head, None)
             .unwrap_err()
             .to_string();
-        assert!(error.contains("preserved"), "{error}");
+        assert!(error.contains("Dusty didn't change your branch"), "{error}");
         assert_eq!(git(&world.clone, &["rev-parse", "maya/main"]), local);
         assert_eq!(git(&world.clone, &["branch", "--show-current"]), "main");
     }

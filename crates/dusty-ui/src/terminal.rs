@@ -1538,9 +1538,9 @@ mod tests {
             String::from_utf8(bytes).unwrap()
         };
         let open = draw(&frame, None);
-        assert_eq!(open.matches("\x1bPq").count(), 1);
+        assert_eq!(open.matches("\x1bP9;1;0q").count(), 1);
         let overlay = draw(&popup, Some(&frame));
-        let image = overlay.find("\x1bPq").expect("popup redraws image");
+        let image = overlay.find("\x1bP9;1;0q").expect("popup redraws image");
         let (_, after_image) = overlay[image..]
             .split_once("\x1b\\")
             .expect("sixel terminator");
@@ -1550,7 +1550,7 @@ mod tests {
         );
         assert!(draw(&popup, Some(&popup)).is_empty());
         let closed = draw(&frame, Some(&popup));
-        assert_eq!(closed.matches("\x1bPq").count(), 1);
+        assert_eq!(closed.matches("\x1bP9;1;0q").count(), 1);
     }
 
     use crate::terminal::KeyInputKind;
