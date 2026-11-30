@@ -283,7 +283,7 @@ fn switching_folders_with_open_terminals_warns_before_ending_them() {
     );
     assert_eq!(app.terminal_session.running_count(), 1, "nothing ended yet");
     app.switch_workspace_root(main.clone());
-    assert_eq!(app.ui.notification.as_deref(), Some("switching…"));
+    assert!(app.workspace.root_operation_pending());
     wait_root_operation(&mut app);
     assert_eq!(app.state.workspace_root, main);
     assert_eq!(app.workspace.roots().len(), 1);
@@ -2158,7 +2158,7 @@ fn terminal_preflight_close_and_capture_keep_original_pty_and_geometry() {
     let mut loaded = crate::config::load_bundled_config();
     loaded.config.terminals.profiles.insert("owned-terminal".into(),crate::config::TerminalProfileConfig {program:"/bin/sh".into(),arguments:vec!["-c".into(),"printf x >> starts; printf 'READY\n'; read value; printf 'ACK:%s\n' \"$value\"; read end".into()],cwd:None,environment:Default::default(),columns:80,rows:8,float:false,close_on_exit:false});
     let mut missing = loaded.config.terminals.profiles["owned-terminal"].clone();
-    missing.program = "./missing-shell".into();
+    missing.program = "dusty-test-missing-shell".into();
     loaded
         .config
         .terminals
@@ -2511,7 +2511,7 @@ fn real_pty_reports_exit_io_failure_and_shared_deadline_unknown_distinctly() {
     assert!(
         stale
             .notification()
-            .is_some_and(|message| message.contains("close source lifecycle changed"))
+            .is_some_and(|message| message == "This terminal changed. Select it again to close it.")
     );
 
     loaded.config.terminals.profiles.insert(
@@ -3176,7 +3176,7 @@ fn real_pty_reports_nonzero_exit_and_shared_deadline_unknown_distinctly() {
     assert!(
         stale
             .notification()
-            .is_some_and(|message| message.contains("close source lifecycle changed"))
+            .is_some_and(|message| message == "This terminal changed. Select it again to close it.")
     );
 
     loaded.config.terminals.profiles.insert(

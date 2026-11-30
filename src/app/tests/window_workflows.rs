@@ -4,11 +4,12 @@ use crate::app::tests::driver::TestSession;
 use crate::ui::Style;
 
 #[test]
-fn universal_window_switcher_reports_type_lifecycle_location_and_owner() {
+fn universal_window_switcher_reports_lifecycle_location_and_owner() {
     let mut session = TestSession::new(crate::config::load_bundled_config());
     session.new_buffer();
     session.reconcile_windows();
     session.window_list();
+    let tab = session.active_tab().expect("editor tab");
     let picker = session.projection().picker.as_ref().expect("window picker");
     assert_eq!(picker.title, "Windows");
     let editor = picker
@@ -16,10 +17,7 @@ fn universal_window_switcher_reports_type_lifecycle_location_and_owner() {
         .iter()
         .find(|row| row.source == "builtin.editor")
         .expect("native editor window");
-    assert!(editor.detail.contains("builtin.text"), "{}", editor.detail);
-    assert!(editor.detail.contains("Ready"), "{}", editor.detail);
-    assert!(editor.detail.contains("Tiled"), "{}", editor.detail);
-    assert!(editor.detail.contains("tab "), "{}", editor.detail);
+    assert_eq!(editor.detail, format!("Ready · Tiled · Tab {}", tab.0));
 }
 
 #[test]
@@ -502,6 +500,7 @@ fn documentation_scroll_reaches_the_last_line_in_a_short_actual_workspace() {
             .collect::<Vec<_>>()
             .join("\n"),
     );
+    session.frame();
     for _ in 0..100 {
         session.key("down");
     }
@@ -596,7 +595,7 @@ fn errors_render_as_top_right_bordered_notifications() {
 #[test]
 fn stacked_picker_selected_row_and_late_preview_share_the_painted_capacity_after_resize() {
     let mut session = TestSession::new(crate::config::load_bundled_config());
-    session.resize(100, 30);
+    session.resize(88, 30);
     session.grep_snapshot_fixture();
     for _ in 0..17 {
         session.key("down");
@@ -617,9 +616,9 @@ fn stacked_picker_selected_row_and_late_preview_share_the_painted_capacity_after
     );
     session.key("down");
     for (width, height, stacked) in [
-        (100, 30, true),
+        (88, 30, true),
         (220, 45, false),
-        (100, 30, true),
+        (88, 30, true),
         (60, 18, true),
     ] {
         session.resize(width, height);
@@ -629,6 +628,7 @@ fn stacked_picker_selected_row_and_late_preview_share_the_painted_capacity_after
         assert_eq!(picker.selected, Some(18));
         let geometry = projection.surface_content.picker.unwrap();
         assert_eq!(geometry.stacked_divider.is_some(), stacked);
+        assert_eq!(geometry.divider.is_some(), !stacked);
         let visible = 18 - picker.scroll;
         assert!(visible < usize::from(geometry.list.height));
         let y = geometry.list.y + u16::try_from(visible).unwrap();
@@ -658,7 +658,7 @@ fn stacked_picker_selected_row_and_late_preview_share_the_painted_capacity_after
     session.resize(2, 2);
     assert!(session.projection().surface_content.picker.is_none());
     session.frame();
-    session.resize(100, 30);
+    session.resize(88, 30);
     assert_eq!(
         session.projection().picker.as_ref().unwrap().selected,
         Some(18)
@@ -1006,6 +1006,7 @@ fn terminal_selection_does_not_capture_keys_and_temporary_input_precedes_termina
     session.documentation((0..100).map(|line| format!("line {line}\n")).collect());
     assert_eq!(session.context(), "documentation");
     assert_eq!(session.keyboard_terminal(), None);
+    session.frame();
     session.key("j");
     assert!(
         session

@@ -1043,12 +1043,9 @@ fn exact_dirty_window_close_rejects_stale_focus_then_discards_only_its_target() 
     app.submit_prompt();
     assert_eq!(app.window_session.graph(), &graph);
     assert!(app.state.buffers.contains_key(dirty));
-    assert!(
-        app.ui
-            .notification
-            .as_deref()
-            .is_some_and(|message| message.contains("source or focused target changed"))
-    );
+    assert!(app.ui.notification.as_deref().is_some_and(
+        |message| message == "The window or selected tab changed. Try closing it again."
+    ));
 
     app.close_graph_window(&target).unwrap();
     app.handle_configured_key(KeyEvent::character('n'));

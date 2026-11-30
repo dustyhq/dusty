@@ -767,6 +767,7 @@ pub(in crate::app) fn documentation_keys_scroll_clamp_and_close_the_popup_contex
         }],
     );
     assert_eq!(app.active_input_context(), "documentation");
+    app.render_editor_frame();
     app.handle_configured_key(KeyEvent::character('j'));
     assert_eq!(
         app.ui
@@ -818,6 +819,7 @@ pub(in crate::app) fn documentation_keys_scroll_clamp_and_close_the_popup_contex
                 .join("\n"),
         }],
     );
+    app.render_editor_frame();
     app.handle_event(crate::ui::UiEvent::Mouse {
         key: KeyEvent::mouse(
             crate::editor::input::KeyCode::MouseScrollDown,
@@ -1045,6 +1047,16 @@ pub(in crate::app) fn cancelling_incremental_search_restores_the_original_viewpo
     app.state.views[view].scroll_column = 0;
     for key in "/needle".chars() {
         app.handle_configured_key(KeyEvent::character(key));
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let target = app.state.buffers[buffer].text.line_to_byte(100).unwrap();
+    while app.state.views[view].cursor != target {
+        app.process_search_preview();
+        assert!(
+            std::time::Instant::now() < deadline,
+            "search preview did not reach the match"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(2));
     }
     assert!(app.state.views[view].scroll_line > 10);
     app.handle_configured_key("escape".parse().unwrap());

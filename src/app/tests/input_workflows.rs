@@ -203,6 +203,7 @@ fn documentation_unrelated_key_replays_and_focus_preserves_the_regular_command_p
             .collect::<Vec<_>>()
             .join("\n"),
     );
+    session.frame();
     session.key("j");
     assert_eq!(
         session

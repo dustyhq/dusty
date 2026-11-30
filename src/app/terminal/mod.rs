@@ -1881,6 +1881,16 @@ impl App {
 }
 
 impl App {
+    pub(in crate::app) fn terminal_navigation_stamp(
+        &mut self,
+    ) -> crate::app::windows::NavigationStamp {
+        // Preflight and the main loop reconcile the graph before the PTY starts.
+        // Capture the current focus, not the previous frame's focus.
+        self.reconcile_editor_windows();
+        self.window_session
+            .navigation_stamp(self.state.window_version(), self.state.active_view())
+    }
+
     pub(in crate::app) fn request_terminal_open(
         &mut self,
         profile: &str,
@@ -1890,6 +1900,7 @@ impl App {
             self.show_error("requesting debugger closed");
             return;
         }
+        let navigation = self.terminal_navigation_stamp();
         let file = self.state.active_view().and_then(|view| {
             let view = &self.state.views[view];
             let buffer = &self.state.buffers[view.buffer];
@@ -1903,8 +1914,7 @@ impl App {
             profile,
             &self.workspace,
             file,
-            self.window_session
-                .navigation_stamp(self.state.window_version(), self.state.active_view()),
+            navigation,
             self.input.capture_epoch(),
         ) {
             Ok(intent) => self.run_trusted(if let Some(reply) = reply {

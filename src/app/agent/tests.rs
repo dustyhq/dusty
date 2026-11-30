@@ -312,9 +312,7 @@ fn fullscreen_agents_keep_the_shell_covered_across_placement_changes() {
             session.application().current_native_placement(shell_target),
             Ok(WindowPlacement::Fullscreen)
         );
-        for key in ["escape", "escape"] {
-            session.key(key);
-        }
+        session.key("ctrl-]");
         assert_eq!(
             session.application().active_input_context(),
             "terminal_normal"
@@ -339,8 +337,7 @@ fn fullscreen_agents_keep_the_shell_covered_across_placement_changes() {
                 app.window_session.graph().focused(),
                 Some(fullscreen.window)
             );
-            session.key("escape");
-            session.key("escape");
+            session.key("ctrl-]");
             Some(id)
         } else {
             assert_eq!(agent_window(app), *fullscreen);
@@ -431,9 +428,7 @@ fn session_saves_the_covered_shell_placement_instead_of_the_docked_agent() {
     let shell_target = NativeSurfaceTarget::Terminal(shell.0);
     app.apply_native_window_placement(shell_target, WindowPlacement::Fullscreen)
         .unwrap();
-    for key in ["escape", "escape"] {
-        session.key(key);
-    }
+    session.key("ctrl-]");
     toggle_with_keys(&mut session);
     let app = session.application_mut();
     app.set_agent_placement(AgentPlacement::Docked);
@@ -494,9 +489,7 @@ fn stopping_a_floated_terminal_agent_restores_its_covered_shell() {
     );
     session.terminal_open("shell");
     let shell = session.application().keyboard_terminal().unwrap();
-    for key in ["escape", "escape"] {
-        session.key(key);
-    }
+    session.key("ctrl-]");
     toggle_with_keys(&mut session);
     let app = session.application_mut();
     let agent = app.keyboard_terminal().unwrap();
@@ -578,9 +571,7 @@ fn a_docked_terminal_agent_reopens_at_its_dragged_width() {
     session.mouse(MouseLeftUp, border + 8, before.y + 2);
     let dragged = session.application().terminal_rect(id).unwrap();
     assert_eq!(dragged.width, before.width + 8);
-    for key in ["escape", "escape"] {
-        session.key(key);
-    }
+    session.key("ctrl-]");
     toggle_with_keys(&mut session);
     assert!(session.application().terminal_rect(id).is_none());
     toggle_with_keys(&mut session);
@@ -609,7 +600,6 @@ exec cat
 "#
         .into(),
     ];
-    let mapping_timeout = std::time::Duration::from_millis(loaded.config.input.mapping_timeout_ms);
     loaded.keymaps.entries.push(
         toml::from_str(
             r#"id = "user.terminal.escape"
@@ -645,7 +635,6 @@ command = "terminal.mode.input"
     };
     wait_for_marker(&mut session, "ESC_FIXTURE_READY");
     session.key("escape");
-    session.advance_input(mapping_timeout);
     wait_for_marker(&mut session, "RECEIVED_ESC_BYTE");
     let app = session.application();
     assert_eq!(app.active_input_context(), "terminal");
@@ -655,9 +644,7 @@ command = "terminal.mode.input"
         Ok(WindowPlacement::Floating(_))
     ));
 
-    for key in ["escape", "escape"] {
-        session.key(key);
-    }
+    session.key("ctrl-]");
     assert_eq!(
         session.application().active_input_context(),
         "terminal_normal"
@@ -757,9 +744,7 @@ fn terminal_agent_toggles_each_placement_with_the_same_pty() {
                 AgentPlacement::Fullscreen => assert_eq!(actual, WindowPlacement::Fullscreen),
             }
             assert_eq!(editor_tiles(session.application()), before);
-            for key in ["escape", "escape"] {
-                session.key(key);
-            }
+            session.key("ctrl-]");
             assert_eq!(
                 session.application().active_input_context(),
                 "terminal_normal"
@@ -787,8 +772,7 @@ fn terminal_agent_placement_commands_keep_the_pty_and_normal_mode() {
     session.trust_owned_terminal_fixture();
     toggle_with_keys(&mut session);
     let id = session.application().keyboard_terminal().unwrap();
-    session.key("escape");
-    session.key("escape");
+    session.key("ctrl-]");
     for (label, placement) in [
         ("Float Agent", AgentPlacement::Float),
         ("Fullscreen Agent", AgentPlacement::Fullscreen),
@@ -1593,14 +1577,17 @@ fn tutor_exit_closes_practice_agents_and_preserves_other_sessions() {
     app.open_tutor();
     app.handle_configured_key("enter".parse().unwrap());
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while app.workspace.root_operation_pending() {
+    while app.state.workspace_root == home {
+        app.process_persistence_events();
         app.process_trust_events();
-        assert!(std::time::Instant::now() < deadline);
-        std::thread::yield_now();
+        app.tutor_tick();
+        assert!(
+            std::time::Instant::now() < deadline,
+            "Tutor did not open its practice folder"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(2));
     }
-    app.tutor_tick();
     let practice = app.state.workspace_root.clone();
-    assert_ne!(practice, home);
     let parent = tab(&mut app);
     let parent_number = app.agent.sessions[parent].number;
     let child = child(&mut app, parent_number, Phase::Initializing(1));

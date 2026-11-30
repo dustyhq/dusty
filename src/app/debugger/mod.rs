@@ -2851,12 +2851,12 @@ impl App {
         program: crate::config::TerminalProfileConfig,
         reply: crate::debugger::DapTerminalReply,
     ) {
+        let navigation = self.terminal_navigation_stamp();
         match self.terminal_session.open_program(
             crate::app::terminal::DEBUG_TERMINAL_PROFILE,
             program,
             &self.workspace,
-            self.window_session
-                .navigation_stamp(self.state.window_version(), self.state.active_view()),
+            navigation,
             self.input.capture_epoch(),
             false,
         ) {
