@@ -152,24 +152,13 @@ fn sixel(picture: &Picture) -> io::Result<String> {
         &picture.rgba,
         picture.width as usize,
         picture.height as usize,
-        &icy_sixel::EncodeOptions {
-            quality: 80,
-            ..icy_sixel::EncodeOptions::default()
-        },
+        &icy_sixel::EncodeOptions::default(),
     )
     .map_err(|error| io::Error::other(error.to_string()))?;
     // Avoid advancing a band past the picture, particularly at the bottom of the screen.
     if encoded.ends_with("$-\x1b\\") {
         let end = encoded.len();
         encoded.replace_range(end - 4..end - 2, "");
-    }
-    // icy_sixel 0.3 omits raster attributes, so its final six-pixel band can extend past
-    // the requested rectangle. Declare both the raster size and a 1:1 pixel aspect ratio.
-    if let Some(q) = encoded.find('q') {
-        encoded.insert_str(
-            q + 1,
-            &format!("\"1;1;{};{}", picture.width, picture.height),
-        );
     }
     Ok(encoded)
 }
@@ -420,7 +409,7 @@ mod tests {
     fn sixel_wire_bytes() {
         assert_eq!(
             sixel(&red()).unwrap().as_bytes(),
-            b"\x1bPq\"1;1;1;1#0;2;100;0;0#0@\x1b\\"
+            b"\x1bP9;1;0q\"1;1;1;1#0;2;100;0;0#0@\x1b\\"
         );
     }
 
