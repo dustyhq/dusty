@@ -2322,7 +2322,8 @@ impl App {
             .state
             .buffers
             .iter()
-            .filter(|(_, buffer)| buffer.virtual_owner().is_none())
+            // A picture, clip or sound has no text to reload, so a change on disk is not news.
+            .filter(|(_, buffer)| buffer.virtual_owner().is_none() && !buffer.media)
             .filter_map(|(id, buffer)| Some((id, buffer.path.clone()?)))
             .collect();
         self.disk_stamps
@@ -2386,7 +2387,7 @@ impl App {
                 .state
                 .buffers
                 .get(id)
-                .is_none_or(|buffer| buffer.path.as_ref() != Some(&path))
+                .is_none_or(|buffer| buffer.media || buffer.path.as_ref() != Some(&path))
                 || self.disk_stamps.get(&id) == Some(&stamp)
             {
                 continue;

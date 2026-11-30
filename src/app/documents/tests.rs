@@ -2262,6 +2262,35 @@ fn automatic_reload_keeps_insert_cursor_and_top_line_on_the_same_text() {
     assert_eq!(view.scroll_line, 2);
 }
 
+/// A media tab has no text, so the disk check leaves it alone instead of showing "This view
+/// can't be reloaded from disk." every time the file is seen.
+#[test]
+fn the_disk_check_leaves_media_tabs_alone() {
+    let (_app_dirs, mut app) = app();
+    let path = app.state.workspace_root.join("picture.png");
+    fs::write(&path, "old").unwrap();
+    let (buffer, _) = app
+        .state
+        .open_text(TextBuffer::from_text(""), Some(path.clone()))
+        .unwrap();
+    app.state.buffers[buffer].media = true;
+    app.state.buffers[buffer].read_only = true;
+    app.reconcile_editor_windows();
+    let notices_before = app.notices.history().count();
+    crate::app::tests::settle_disk_check(&mut app);
+    fs::write(&path, "new contents").unwrap();
+    crate::app::tests::settle_disk_check(&mut app);
+
+    assert_eq!(app.notices.history().skip(notices_before).count(), 0);
+    assert!(
+        !app.ui
+            .notification
+            .as_deref()
+            .is_some_and(|notice| notice.contains("reloaded from disk"))
+    );
+    assert_eq!(app.state.buffers[buffer].text.to_string(), "");
+}
+
 #[test]
 fn disk_polling_retries_reloads_refused_by_document_capacity() {
     let (_app_dirs, mut app) = app();
