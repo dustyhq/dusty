@@ -1483,7 +1483,7 @@ fn ordinary_terminal_profile_names_do_not_make_agent_terminals() {
     let name = loaded.config.agents.default.clone();
     loaded.config.agents.profiles.get_mut(&name).unwrap().cli = vec!["cat".into()];
     let mut shell = loaded.config.terminals.profiles["shell"].clone();
-    shell.program = "/bin/cat".into();
+    shell.program = "cat".into();
     shell.arguments.clear();
     shell.float = false;
     loaded.config.terminals.profiles.insert(name.clone(), shell);
@@ -1491,8 +1491,12 @@ fn ordinary_terminal_profile_names_do_not_make_agent_terminals() {
     driver.new_buffer();
     driver.trust_owned_terminal_fixture();
     driver.terminal_open(&name);
+    let shell = driver
+        .application()
+        .terminal_session
+        .selected()
+        .unwrap_or_else(|| panic!("ordinary shell did not open: {:?}", driver.notification()));
     let app = driver.application_mut();
-    let shell = app.terminal_session.selected().unwrap();
     assert!(!app.agent_terminal(shell));
     assert!(!app.terminal_session.side(shell));
     app.process_effect(AppEffect::TerminalUnfocus);
