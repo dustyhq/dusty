@@ -1482,7 +1482,9 @@ exit 1
             binary,
             directory,
             [],
-            [(0.2, b":health\r", None), (0.2, b":q\r", None)],
+            [(0.2, b":health\r", None), (3.0, b":q\r", None)],
+            # A loaded build host can take longer than a moment to draw the report.
+            stage_expectations={1: lambda screen: "Dusty health" in screen},
         )
         assert code == 0
         assert "Dusty health" in terminal_screen(snapshots[1])

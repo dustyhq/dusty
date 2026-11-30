@@ -82,11 +82,14 @@ fn creating_or_renaming_a_file_selects_it() {
     app.handle_configured_key(KeyEvent::character('r'));
     let prompt = app.input.prompt().expect("r opens the rename prompt");
     assert_eq!(prompt.input, "new.txt");
+    // The prompt checks the file before it accepts a new name.
+    wait_vfs(&mut app);
     for _ in 0.."new.txt".len() {
         app.prompt_backspace();
     }
     app.prompt_insert("renamed.txt");
     app.submit_prompt();
+    assert!(app.input.prompt().is_none(), "{:?}", app.input.prompt());
     settle(&mut app, &root.join("renamed.txt"));
     assert!(root.join("seed.txt").is_file());
     assert!(!app.ui.notification_warning);
@@ -1031,7 +1034,7 @@ fn explorer_follow_lazily_expands_to_active_file() {
 }
 
 #[test]
-fn creating_a_file_keeps_existing_explorer_rows_and_selection() {
+fn creating_a_file_keeps_existing_explorer_rows_then_selects_it() {
     let (_app_dirs, mut app) = app();
     let directory = app.state.workspace_root.join("dir");
     fs::create_dir(&directory).unwrap();
@@ -1052,9 +1055,16 @@ fn creating_a_file_keeps_existing_explorer_rows_and_selection() {
     assert!(app.explorer.pending(), "the relist has not been applied");
     assert_eq!(app.explorer.tree().selected_id(), Some(kept_id));
     assert!(app.explorer.tree().is_expanded(directory_id));
-    wait_explorer(&mut app);
-    assert!(app.explorer.tree().id_for_path(&added).is_some());
-    assert_eq!(app.explorer.tree().selected_id(), Some(kept_id));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while app.explorer.pending() || app.explorer.following() {
+        app.process_explorer_result();
+        assert!(Instant::now() < deadline, "explorer timed out");
+        thread::yield_now();
+    }
+    // Once listed, the new file is selected, so the next key acts on it.
+    let added_id = app.explorer.tree().id_for_path(&added).expect("listed");
+    assert_eq!(app.explorer.tree().selected_id(), Some(added_id));
+    assert!(app.explorer.tree().id_for_path(&kept).is_some());
     assert!(app.explorer.tree().is_expanded(directory_id));
 }
 
