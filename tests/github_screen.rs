@@ -1921,10 +1921,10 @@ fn github_files_tabs_queries_and_views_reload_pruned_metadata_without_hiding_sou
         args.iter().any(|arg| arg.contains("viewerViewedState"))
     });
     wait(&mut screen, "fn selected_pr_source()");
-    assert!(
-        view(&mut screen).contains("Loading"),
-        "metadata loading must remain truthful without blocking source"
-    );
+    // Metadata loading stays truthful without blocking source. The label shows once a
+    // read has taken the screen's loading delay, so wait for it rather than look at once.
+    wait(&mut screen, "Loading");
+    assert!(view(&mut screen).contains("fn selected_pr_source()"));
     key(&mut screen, KeyCode::Char('f'));
     key(&mut screen, KeyCode::Down);
     control(&mut screen, KeyCode::Enter);
