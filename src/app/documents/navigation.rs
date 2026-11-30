@@ -16,6 +16,7 @@ use crate::editor::text::PositionEncoding;
 use crate::language::lsp::path_from_file_uri;
 use crate::persistence::PersistedLocation;
 use std::path::Path;
+use std::path::PathBuf;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(in crate::app) enum NavigationOrigin {

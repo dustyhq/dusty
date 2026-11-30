@@ -75,7 +75,7 @@ impl TaskDiagnosticRun {
             && self.workspace == workspace.version()
             && self.configuration == configuration
     }
-    pub(super) fn document(
+    pub(in crate::app) fn document(
         &self,
         path: &Path,
         state: &EditorState,

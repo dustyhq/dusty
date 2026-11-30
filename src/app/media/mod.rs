@@ -209,7 +209,7 @@ impl App {
         self.ui.revision = self.ui.revision.wrapping_add(1);
     }
 
-    pub(super) fn media_action(&mut self, action: Action) -> Result<(), String> {
+    pub(super) fn media_action(&mut self, action: Action) -> Result<(), AppEffect> {
         if let Some(id) = self.focused_media()
             && let Some(view) = self.media.views.get_mut(&id)
         {

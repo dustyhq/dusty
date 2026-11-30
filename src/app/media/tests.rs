@@ -36,7 +36,7 @@ fn png(path: &Path) {
     fs::write(path, png).unwrap();
 }
 
-fn settle(app: &mut App, mut ready: impl FnMut(&App) -> bool) {
+fn settle(app: &mut App, mut ready: impl FnMut(&mut App) -> bool) {
     poll_until(app, |app| {
         app.process_vfs_results();
         app.reconcile_editor_windows();

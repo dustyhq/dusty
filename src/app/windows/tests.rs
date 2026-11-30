@@ -2252,6 +2252,7 @@ fn session_restore_removes_plugin_windows_before_replacing_their_tabs() {
                     anchor: 0,
                     scroll_line: 0,
                     scroll_column: 0,
+                    scroll_wrap_byte: None,
                 },
             },
             focused_path: Some(path.clone()),
@@ -2273,6 +2274,7 @@ fn session_restore_removes_plugin_windows_before_replacing_their_tabs() {
                 crate::editor::text::TextBuffer::from_text("restored"),
             ),
         )]),
+        &std::collections::HashSet::new(),
     )
     .unwrap();
     let catalog = crate::plugins::PluginCatalogVersion::default();

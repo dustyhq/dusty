@@ -3046,7 +3046,7 @@ mod tests {
             saved.ends_with(&format!(" rust {}", third.start)),
             "{saved}"
         );
-        assert!(app.tutor.saved_completed().contains(&third.start));
+        assert!(Tutor::saved_completed(&app.tutor.progress).contains(&third.start));
     }
 
     #[test]

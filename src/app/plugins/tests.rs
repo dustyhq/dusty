@@ -4755,6 +4755,7 @@ fn startup_plugin_publication_waits_for_session_restoration() {
                     anchor: 3,
                     scroll_line: 0,
                     scroll_column: 0,
+                    scroll_wrap_byte: None,
                 },
             },
             focused_path: Some(path.clone()),

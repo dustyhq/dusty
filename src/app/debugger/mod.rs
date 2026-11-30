@@ -1880,7 +1880,7 @@ impl Debugger {
         )
     }
     #[cfg(test)]
-    fn response(&mut self, response: DapResponse) -> DebugResponse {
+    pub(in crate::app) fn response(&mut self, response: DapResponse) -> DebugResponse {
         self.response_with_threads(response, true)
     }
 

@@ -844,6 +844,10 @@ mod tests {
             let bytes = configured_file_bytes(&state.buffers[buffer].text, &config.editor);
             assert_eq!(bytes, disk);
             let version = view(&state, buffer).version();
+            let snapshot = (
+                state.buffers[buffer].text.to_string().into(),
+                state.buffers[buffer].text.format().clone(),
+            );
             let mut draft = state.draft();
             assert!(draft.save_document(
                 buffer,
@@ -851,7 +855,7 @@ mod tests {
                 version.revision,
                 bytes,
                 "/workspace/file".into(),
-                *version.snapshot.unwrap()
+                snapshot
             ));
             state = draft.accept(&state.version()).unwrap();
             assert!(!state.buffers[buffer].dirty);
@@ -889,6 +893,10 @@ mod tests {
             let bytes = configured_file_bytes(&state.buffers[buffer].text, &config.editor);
             assert_eq!(bytes, disk);
             let version = view(&state, buffer).version();
+            let snapshot = (
+                state.buffers[buffer].text.to_string().into(),
+                state.buffers[buffer].text.format().clone(),
+            );
             let mut draft = state.draft();
             assert!(draft.save_document(
                 buffer,
@@ -896,7 +904,7 @@ mod tests {
                 version.revision,
                 bytes,
                 "/workspace/file".into(),
-                *version.snapshot.unwrap(),
+                snapshot,
             ));
             state = draft.accept(&state.version()).unwrap();
             assert!(!state.buffers[buffer].dirty);

@@ -1070,7 +1070,7 @@ fn explorer_watch_batches_reload_through_directory_service_and_preserve_identity
     app.accept_explorer_watch_batch(ExplorerWatchBatch {
         stream_id,
         root_revision: app.workspace.root_revision(),
-        directories: vec![directory],
+        directories: vec![directory.clone()],
     });
     app.start_next_explorer_watch_reload();
     let node = app.explorer.tree().node(directory_id).unwrap();

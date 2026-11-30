@@ -26,7 +26,6 @@ pub(in crate::app) use keymaps::ReverseBinding;
 pub(crate) use resolve::ResolvedConfiguration;
 pub(in crate::app) mod resolve;
 pub(in crate::app) use resolve::configuration_reload_is_newer;
-pub(in crate::app) use resolve::configured_grapheme_width;
 pub(in crate::app) use resolve::configured_text_width;
 pub(in crate::app) use resolve::dashboard_actions;
 pub(in crate::app) use resolve::resolve_configuration;

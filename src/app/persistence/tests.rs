@@ -1228,8 +1228,13 @@ fn a_restored_session_keeps_the_buffer_line_in_window_order() {
 use crate::app::persistence::*;
 pub(in crate::app) fn drain(owner: &mut Persistence) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut health = crate::app::health::Health::new(
+        false,
+        std::env::temp_dir().join("dusty-test-crash"),
+        std::time::Instant::now(),
+    );
     while owner.pending() {
-        owner.poll();
+        owner.poll(&mut health);
         assert!(std::time::Instant::now() < deadline);
         std::thread::sleep(std::time::Duration::from_millis(1));
     }

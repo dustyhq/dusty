@@ -550,7 +550,7 @@ impl MediaView {
         self.pane.details = [info.title, info.artist, info.album]
             .into_iter()
             .flatten()
-            .map(|line| crate::ui::geometry::sanitize_file_name(&line))
+            .map(|line| crate::ui::geometry::sanitize_file_name(&line).into_owned())
             .collect();
         self.pane.waveform = Some(
             info.waveform
@@ -583,7 +583,7 @@ impl MediaView {
             .file_name()
             .unwrap_or(self.path.as_os_str())
             .to_string_lossy();
-        let name = crate::ui::geometry::sanitize_file_name(&name);
+        let name = crate::ui::geometry::sanitize_file_name(&name).into_owned();
         let position = self.position();
         self.pane.progress = if self.duration.is_zero() {
             0
