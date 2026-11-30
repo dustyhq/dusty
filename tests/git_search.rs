@@ -424,9 +424,9 @@ fn unchanged_refresh_keeps_matches_but_file_layer_and_changed_content_do_not_reu
     assert!(status(&mut screen).contains("/working_only/ · 1/1"));
     key(&mut screen, KeyCode::Char('i'));
     let loading = view(&mut screen);
-    assert!(loading.contains("Loading…") && !loading.contains("let working_only"));
-    assert!(!finding(&mut screen));
-    // Loading is not source, even when queried before the child result is polled.
+    assert!(loading.contains("let working_only") && !loading.contains("Loading…"));
+    assert!(!loading.contains("let staged_only"));
+    // The retained preview is still source, but loading feedback is not.
     find(&mut screen, "Loading");
     assert!(status(&mut screen).contains("no matches"));
     wait(&mut screen, |screen| {
@@ -443,12 +443,13 @@ fn unchanged_refresh_keeps_matches_but_file_layer_and_changed_content_do_not_reu
     find(&mut screen, "working_only");
     control(&mut screen, KeyCode::Char('h'));
     key(&mut screen, KeyCode::Down);
-    assert!(!view(&mut screen).contains("let working_only"));
+    assert!(view(&mut screen).contains("let working_only"));
     control(&mut screen, KeyCode::Char('l'));
-    assert!(!finding(&mut screen));
     wait(&mut screen, |screen| {
         view(screen).contains("let beta_working")
     });
+    assert!(!view(&mut screen).contains("let working_only"));
+    assert!(!finding(&mut screen));
     find(&mut screen, "beta_working");
     assert_eq!(state(root), before);
     write(
@@ -573,11 +574,12 @@ fn historical_files_support_find_refresh_and_file_switching_without_searching_co
     control(&mut screen, KeyCode::Char('l'));
     find(&mut screen, "historical_alpha");
     key(&mut screen, KeyCode::Char('J'));
-    assert!(!view(&mut screen).contains("let historical_alpha"));
-    assert!(!finding(&mut screen));
+    assert!(view(&mut screen).contains("let historical_alpha"));
     wait(&mut screen, |screen| {
         view(screen).contains("let historical_beta")
     });
+    assert!(!view(&mut screen).contains("let historical_alpha"));
+    assert!(!finding(&mut screen));
     assert_eq!(state(root), before);
 }
 

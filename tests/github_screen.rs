@@ -266,7 +266,7 @@ fn native_github_controls_forms_reviews_and_workflow_logs() {
     goto(&mut screen, 0, 1);
     // One empty state, in the reader; the list keeps its count and a cursor.
     wait(&mut screen, "No issues match this view");
-    wait_list_count(&mut screen, "open", 0);
+    wait_list_count(&mut screen, 0);
     for (width, height) in [(100, 30), (180, 45)] {
         let frame = screen.frame(width, height);
         // No lone cursor in a blank list: the focused border shows where keys go.
@@ -1129,7 +1129,10 @@ fn rapid_github_navigation_reads_the_latest_target_before_skipped_items() {
             warm.contains(&format!("Unique selected body {selected}.")),
             "{warm}"
         );
-        assert!(warm.contains("Loading details"), "{warm}");
+        assert!(
+            !warm.contains("Loading details"),
+            "skipped rows must stay quiet: {warm}"
+        );
         assert!(!warm.contains("Development") && !warm.contains("Add a comment"));
         for other in [8, 7, 6, 5, 4, 2, 1]
             .into_iter()
@@ -1147,7 +1150,7 @@ fn rapid_github_navigation_reads_the_latest_target_before_skipped_items() {
         "warm rendering may not start extra requests"
     );
     let loading = view(&mut screen);
-    assert!(loading.contains("Unique selected body 1.") && loading.contains("Loading details"));
+    assert!(loading.contains("Unique selected body 1."));
     assert!(
         !loading.contains("showing the list description")
             && !loading.contains("Development")
@@ -1371,7 +1374,7 @@ fn github_warm_list_find_and_cancel_survive_unchanged_detail_completion() {
     goto(&mut screen, 0, 1);
     wait_call(&mut screen, |args| is_call(args, &["issue", "view", "7"]));
     let pending = view(&mut screen);
-    assert!(pending.contains("#7 Warm identity") && pending.contains("Loading details"));
+    assert!(pending.contains("#7 Warm identity"));
     assert!(pending.contains("warm needle first needle second."));
     assert!(!pending.contains("Development"));
     let reads = calls().len();
@@ -1446,7 +1449,7 @@ fn github_pr_warm_description_keeps_tabs_find_and_metadata_separate() {
         pending.contains("#9 Warm PR identity")
             && pending.contains("PR warm needle before metadata.")
     );
-    assert!(pending.contains("Loading details") && pending.contains("Conversation"));
+    assert!(pending.contains("Conversation"));
     assert!(!pending.contains("On merge"));
     let reads = calls().len();
     key(&mut screen, KeyCode::Char('L'));
@@ -1479,9 +1482,10 @@ fn github_pr_warm_description_keeps_tabs_find_and_metadata_separate() {
     release_read("pr-activity");
     // The timeline joins the Conversation below the description.
     let end = Instant::now() + Duration::from_secs(30);
-    while view(&mut screen).contains("Loading the conversation") {
-        assert!(Instant::now() < end, "the timeline never arrived");
+    while !screen.forge_quiet() {
         screen.poll();
+        assert!(Instant::now() < end, "the timeline never arrived");
+        std::thread::sleep(Duration::from_millis(10));
     }
     // Appending discussion cannot invalidate a match in the unchanged description.
     for size in DETAIL_SIZES {
@@ -1547,7 +1551,7 @@ fn github_warm_list_query_state_and_page_changes_never_reuse_unrelated_prose() {
     wait_call(&mut screen, |args| is_call(args, &["issue", "view", "8"]));
     let assigned = view(&mut screen);
     assert!(assigned.contains("#8 Assigned identity") && assigned.contains("Assigned list prose."));
-    assert!(assigned.contains("Loading details") && !assigned.contains("Inbox list prose."));
+    assert!(!assigned.contains("Inbox list prose.") && !assigned.contains("On merge"));
     key(&mut screen, KeyCode::Char('/'));
     key(&mut screen, KeyCode::Tab);
     key(&mut screen, KeyCode::Down); // closed, not the cached open-state list
@@ -1608,9 +1612,7 @@ fn github_warm_list_empty_missing_and_failed_details_are_truthful_and_scoped() {
         goto(&mut screen, 0, 1);
         wait_call(&mut screen, |args| is_call(args, &["issue", "view", "7"]));
         let pending = view(&mut screen);
-        assert!(
-            pending.contains(&format!("#7 Scoped {name}")) && pending.contains("Loading details")
-        );
+        assert!(pending.contains(&format!("#7 Scoped {name}")));
         assert_eq!(
             pending.contains("No description provided."),
             body.is_empty()
@@ -2200,8 +2202,8 @@ fn saved_github_views_round_trip_update_delete_and_restore_cached_identity() {
     let cached = screen.frame(100, 30);
     assert!(lists(&cursor_record(&cached), 8, "Second"));
     assert!(
-        (0..30).any(|y| cached.grid.row_text(y).contains("Refreshing…")),
-        "cached results must not imply refresh completed"
+        !screen.forge_quiet(),
+        "the cached view still needs revalidation"
     );
     assert!((0..30).any(|y| cached.grid.row_text(y).contains("Second saved-view body.")));
 
@@ -3430,23 +3432,17 @@ fn wait_limits(screen: &mut GitScreen, kind: &str, query: &str, state: &str, exp
         std::thread::sleep(Duration::from_millis(10));
     }
 }
-fn wait_list_count(screen: &mut GitScreen, state: &str, count: usize) {
+fn wait_list_count(screen: &mut GitScreen, count: usize) {
     let end = Instant::now() + Duration::from_secs(30);
     loop {
         screen.poll();
         let text = view(screen);
-        // The list footer counts what is loaded; a fresh view shows "Loading…" until then,
-        // and an empty one says so.
+        // A cached count can paint before a same-size reload finishes, and progress is delayed.
         let list = compact_list(screen);
         let shown = list
             .match_indices(&format!("Showing {count}"))
             .any(|(at, found)| !list[at + found.len()..].starts_with(|c: char| c.is_ascii_digit()));
-        let _ = state;
-        if shown
-            && !text.contains("Refreshing…")
-            && !text.contains("Loading more")
-            && !text.contains("loading more")
-        {
+        if shown && screen.forge_quiet() {
             return;
         }
         assert!(Instant::now() < end, "list count {count}:\n{text}");
@@ -3514,7 +3510,7 @@ fn github_load_more_preserves_latest_body_find_identity_and_drafts_on_failure_an
         );
     }
     control(&mut screen, KeyCode::Char('h'));
-    assert!(view(&mut screen).contains("Loading more…"));
+    wait(&mut screen, "Loading more…");
     assert_native_issue_view_controls(&mut screen);
     control(&mut screen, KeyCode::Char('l'));
     release_read("more-issues");
@@ -3524,7 +3520,7 @@ fn github_load_more_preserves_latest_body_find_identity_and_drafts_on_failure_an
     assert_eq!(detail_cursor(&screen.frame(100, 30)), cursor);
 
     control(&mut screen, KeyCode::Char('n'));
-    wait_list_count(&mut screen, "open", 200);
+    wait_list_count(&mut screen, 200);
     issue_detail_matched(&mut screen, (100, 30), "needle second", "2/2");
     assert_eq!(detail_cursor(&screen.frame(100, 30)), cursor);
     control(&mut screen, KeyCode::Char('h'));
@@ -3548,7 +3544,7 @@ fn github_load_more_preserves_latest_body_find_identity_and_drafts_on_failure_an
     paste(&mut screen, "Only item 101 owns this draft");
     key(&mut screen, KeyCode::Escape);
     control(&mut screen, KeyCode::Char('n'));
-    wait_list_count(&mut screen, "open", 206);
+    wait_list_count(&mut screen, 206);
     assert!(!view(&mut screen).contains("Ctrl+n Load more"));
     assert!(!compact_list(&mut screen).contains("^N more"));
     assert!(detail_text(&screen.frame(190, 48)).contains("Batch body 101."));
@@ -3594,28 +3590,28 @@ fn github_load_more_depth_is_scoped_to_queries_states_saved_views_and_pages_and_
         ]).to_string()).unwrap();
     let mut screen = GitScreen::open(root).unwrap();
     goto(&mut screen, 0, 1);
-    wait_list_count(&mut screen, "open", 100);
+    wait_list_count(&mut screen, 100);
     control(&mut screen, KeyCode::Char('n'));
-    wait_list_count(&mut screen, "open", 200);
+    wait_list_count(&mut screen, 200);
     key(&mut screen, KeyCode::Char('r'));
     wait_limits(&mut screen, "issue", "", "open", &[100, 200, 200]);
-    wait_list_count(&mut screen, "open", 200);
+    wait_list_count(&mut screen, 200);
 
     choose_view(&mut screen, "Created by me");
-    wait_list_count(&mut screen, "open", 100);
+    wait_list_count(&mut screen, 100);
     assert_eq!(requested_list_limits("issue", "author:@me", "open"), [100]);
     control(&mut screen, KeyCode::Char('n'));
-    wait_list_count(&mut screen, "open", 155);
+    wait_list_count(&mut screen, 155);
     choose_view(&mut screen, "Saved: Closed assigned");
-    wait_list_count(&mut screen, "closed", 100);
+    wait_list_count(&mut screen, 100);
     assert_eq!(
         requested_list_limits("issue", "author:@me", "closed"),
         [100]
     );
     control(&mut screen, KeyCode::Char('n'));
-    wait_list_count(&mut screen, "closed", 165);
+    wait_list_count(&mut screen, 165);
     choose_view(&mut screen, "Created by me");
-    wait_list_count(&mut screen, "open", 155);
+    wait_list_count(&mut screen, 155);
     key(&mut screen, KeyCode::Char('r'));
     wait_limits(
         &mut screen,
@@ -3624,9 +3620,9 @@ fn github_load_more_depth_is_scoped_to_queries_states_saved_views_and_pages_and_
         "open",
         &[100, 200, 200, 200],
     );
-    wait_list_count(&mut screen, "open", 155);
+    wait_list_count(&mut screen, 155);
     choose_view(&mut screen, "Saved: Closed assigned");
-    wait_list_count(&mut screen, "closed", 165);
+    wait_list_count(&mut screen, 165);
     // Choosing a view shows its cached depth at once and revalidates it in the background.
     wait_limits(
         &mut screen,
@@ -3636,23 +3632,23 @@ fn github_load_more_depth_is_scoped_to_queries_states_saved_views_and_pages_and_
         &[100, 200, 200],
     );
     choose_view(&mut screen, "All open");
-    wait_list_count(&mut screen, "open", 200);
+    wait_list_count(&mut screen, 200);
     wait_limits(&mut screen, "issue", "", "open", &[100, 200, 200, 200]);
     assert_native_issue_view_controls(&mut screen);
 
     goto(&mut screen, 1, 2);
-    wait_list_count(&mut screen, "open", 100);
+    wait_list_count(&mut screen, 100);
     assert_eq!(requested_list_limits("pr", "", "open"), [100]);
     screen.write_refusal = Some("No remote writes are authorized".into());
     control(&mut screen, KeyCode::Char('n'));
-    wait_list_count(&mut screen, "open", 125);
+    wait_list_count(&mut screen, 125);
     assert!(!compact_list(&mut screen).contains("^N more"));
     // On pull requests `r` reviews; `R` refreshes.
     key(&mut screen, KeyCode::Char('R'));
     wait_limits(&mut screen, "pr", "", "open", &[100, 200, 200]);
-    wait_list_count(&mut screen, "open", 125);
+    wait_list_count(&mut screen, 125);
     goto(&mut screen, 2, 1);
-    wait_list_count(&mut screen, "open", 200);
+    wait_list_count(&mut screen, 200);
     assert_eq!(
         requested_list_limits("issue", "", "open"),
         [100, 200, 200, 200]
@@ -3673,18 +3669,18 @@ fn github_load_more_empty_short_and_exact_batches_are_truthful() {
     let mut screen =
         GitScreen::open(Path::new(&std::env::var("DUSTY_GITHUB_ROOT").unwrap())).unwrap();
     goto(&mut screen, 0, 1);
-    wait_list_count(&mut screen, "open", 0);
+    wait_list_count(&mut screen, 0);
     assert!(view(&mut screen).contains("No issues match this view"));
     control(&mut screen, KeyCode::Char('n'));
     assert_eq!(requested_list_limits("issue", "", "open"), [100]);
     assert!(!view(&mut screen).contains("^N more"));
     choose_view(&mut screen, "Created by me");
-    wait_list_count(&mut screen, "open", 99);
+    wait_list_count(&mut screen, 99);
     control(&mut screen, KeyCode::Char('n'));
     assert!(!compact_list(&mut screen).contains("^N more"));
     assert_eq!(requested_list_limits("issue", "author:@me", "open"), [100]);
     choose_view(&mut screen, "Assigned to me");
-    wait_list_count(&mut screen, "open", 100);
+    wait_list_count(&mut screen, 100);
     for (width, height) in DETAIL_SIZES {
         let frame = screen.frame(width, height);
         // The list's last row says more can be loaded.
@@ -3694,7 +3690,7 @@ fn github_load_more_empty_short_and_exact_batches_are_truthful() {
     }
     assert_native_issue_view_controls(&mut screen);
     control(&mut screen, KeyCode::Char('n'));
-    wait_list_count(&mut screen, "open", 100);
+    wait_list_count(&mut screen, 100);
     // The 200-deep load stops after its first GraphQL page: GitHub's pageInfo already says
     // nothing follows an exact batch, where `gh issue list --limit 200` had to ask.
     assert_eq!(
@@ -3732,13 +3728,13 @@ fn github_load_more_ceiling_keeps_refresh_depth_and_invites_refining_the_filter(
     let mut screen =
         GitScreen::open(Path::new(&std::env::var("DUSTY_GITHUB_ROOT").unwrap())).unwrap();
     goto(&mut screen, 0, 1);
-    wait_list_count(&mut screen, "open", 100);
+    wait_list_count(&mut screen, 100);
     for limit in (200..=1000).step_by(100) {
         control(&mut screen, KeyCode::Char('n'));
         for _ in 0..10 {
             control(&mut screen, KeyCode::Char('n'));
         }
-        wait_list_count(&mut screen, "open", limit);
+        wait_list_count(&mut screen, limit);
         assert!(detail_text(&screen.frame(190, 48)).contains("Batch body 1."));
     }
     assert_eq!(
@@ -3760,7 +3756,7 @@ fn github_load_more_ceiling_keeps_refresh_depth_and_invites_refining_the_filter(
     }
     assert_eq!(requested_list_limits("issue", "", "open").len(), 10);
     key(&mut screen, KeyCode::Char('r'));
-    wait_list_count(&mut screen, "open", 1000);
+    wait_list_count(&mut screen, 1000);
     assert_eq!(
         requested_list_limits("issue", "", "open").last(),
         Some(&1000)
@@ -3786,7 +3782,7 @@ fn github_list_edges_and_pages_are_native_and_read_only() {
     let mut screen =
         GitScreen::open(Path::new(&std::env::var("DUSTY_GITHUB_ROOT").unwrap())).unwrap();
     goto(&mut screen, 0, 1);
-    wait_list_count(&mut screen, "open", 0);
+    wait_list_count(&mut screen, 0);
     for code in [
         KeyCode::Home,
         KeyCode::End,
@@ -3797,7 +3793,7 @@ fn github_list_edges_and_pages_are_native_and_read_only() {
         assert!(view(&mut screen).contains("No issues match this view"));
     }
     choose_view(&mut screen, "Created by me");
-    wait_list_count(&mut screen, "open", 99);
+    wait_list_count(&mut screen, 99);
     for (width, height) in DETAIL_SIZES {
         screen.frame(width, height);
         for (code, number) in [

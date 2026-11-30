@@ -39,6 +39,18 @@ fn view(screen: &mut GitScreen) -> String {
         .join("\n")
 }
 
+fn changes_loading(frame: &str) -> bool {
+    frame
+        .lines()
+        .skip(2)
+        .take_while(|row| !row.starts_with('╰'))
+        .any(|row| {
+            row.split('│')
+                .nth(1)
+                .is_some_and(|pane| pane.contains("Loading…"))
+        })
+}
+
 /// Polls and paints until `ready`; the frame and the time from `start`.
 fn until(
     screen: &mut GitScreen,
@@ -188,10 +200,10 @@ fn warm_child() {
                 !frame.contains(&count),
                 "the status has not answered yet:\n{frame}"
             );
-            assert!(
-                frame.contains("Loading…"),
-                "Changes reads as loading:\n{frame}"
-            );
+            // History need not wait for the delayed Changes progress hint.
+            until(&mut screen, start, |frame| {
+                changes_loading(frame) && !frame.contains(&count)
+            });
             // Then the status fills Changes.
             let (_, time) = until(&mut screen, start, |frame| frame.contains(&count));
             println!("GITWARM\tcold Changes paint\t{}", time.as_micros());
@@ -226,8 +238,8 @@ fn warm_child() {
                 "the warm paint waited for git ({time:?}):\n{frame}"
             );
             assert!(
-                frame.contains("updating…"),
-                "a cached status says it is updating:\n{frame}"
+                !changes_loading(&frame),
+                "cached Changes paint without a loading placeholder:\n{frame}"
             );
         }
         "moved" => {
@@ -241,10 +253,9 @@ fn warm_child() {
                 !frame.contains(&count),
                 "another HEAD's changes are never listed:\n{frame}"
             );
-            assert!(
-                frame.contains("Loading…"),
-                "Changes reads as loading:\n{frame}"
-            );
+            until(&mut screen, start, |frame| {
+                changes_loading(frame) && !frame.contains(&count)
+            });
         }
         _ => unreachable!("{mode}"),
     }

@@ -462,6 +462,8 @@ fn every_git_lesson_advances_on_real_input_and_quit_restores_the_workspace() {
         banner(s).contains("Commit · Skip hooks"),
         "the practice hook must block a plain commit"
     );
+    assert!(view(s).contains("Couldn't save the commit"));
+    key(s, KeyCode::Escape); // Close the failed commit's Git output before retrying.
     char(s, 'c');
     paste(s, "Commit past the hook");
     alt(s, 'n');
@@ -585,7 +587,6 @@ fn every_git_lesson_advances_on_real_input_and_quit_restores_the_workspace() {
     ctrl(s, KeyCode::Enter);
     at(s, "Branches · Checkout");
     select(s, '3', "feature");
-    key(s, KeyCode::Enter);
     key(s, KeyCode::Enter);
     at(s, "Branches · Rename");
     select(s, '3', "old-name");
@@ -1072,7 +1073,7 @@ fn the_lessons_spell_the_keys_of_the_preset_in_force() {
         ),
         (
             "Branches · Checkout",
-            "select feature, Space, then Enter again",
+            "select feature, then Space to switch to it.",
         ),
         ("Merge · Merge", "select topic, M, then Enter merges it"),
         ("Rebase · Rebase", "select main, r, then Enter replays"),

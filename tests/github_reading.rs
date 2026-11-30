@@ -329,7 +329,7 @@ fn pending_list_prose_is_quiet_without_enabling_loaded_controls_or_hiding_errors
         }));
         wait_item(&mut screen, 7);
         let pending = view(&mut screen);
-        assert!(pending.contains("Loading details…"));
+        assert!(pending.contains("#7 Truthful detail state"));
         assert!(
             !pending.contains("showing list description")
                 && !pending.contains("Actions & metadata")
@@ -499,12 +499,10 @@ fn refreshing_loaded_issue_keeps_real_body_and_readiness_after_a_failed_refresh(
             .count()
             >= 2
     });
+    // The fixture has the refresh in flight; the loaded body is still authoritative.
     let pending = view(&mut screen);
-    // The reader header says the details are refreshing (the footer may be busy with the
-    // list's own refresh).
     assert!(
-        (pending.contains("⟳ refreshing") || pending.contains("Refreshing details…"))
-            && pending.contains("The loaded body remains authoritative."),
+        pending.contains("The loaded body remains authoritative."),
         "{pending}"
     );
     assert!(pending.contains("Add a comment") && !pending.contains("showing the list description"));

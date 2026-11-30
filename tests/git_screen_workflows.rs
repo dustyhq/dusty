@@ -833,10 +833,12 @@ fn stale_hunk_captures_refuse_external_index_worktree_and_head_changes() {
         assert!(screen.busy(), "the checked plan must reach the worker");
         wait(&mut screen, |screen| !screen.busy());
         let displayed = view(&mut screen);
-        assert!(
-            displayed.contains("stale") || displayed.contains("HEAD changed"),
-            "{change}: {displayed}"
-        );
+        let expected = match change {
+            "index" => "The staged changes changed",
+            "worktree" => "The file changed on disk",
+            _ => "The checked-out commit changed",
+        };
+        assert!(displayed.contains(expected), "{change}: {displayed}");
         assert_eq!(git(root, &["show", ":file.txt"]), "before", "{change}");
         if change == "index" {
             assert_eq!(git(root, &["show", ":z-other.txt"]), "external staged");
@@ -1005,6 +1007,8 @@ fn sidebar_tabs_use_real_worktrees_remote_refs_tags_and_reflog_events() {
         selected(&mut screen).contains(&id[..7]),
         "refresh must preserve the selected reflog event, not HEAD@{{0}}"
     );
+    // The reflog can paint before the selected commit and its files arrive.
+    wait(&mut screen, |screen| wide(screen).contains("Commit files"));
     let head_before_confirmation = git(root, &["rev-parse", "HEAD"]);
     key(&mut screen, KeyCode::Char('o'));
     assert!(view(&mut screen).contains("Check out commit with detached HEAD?"));

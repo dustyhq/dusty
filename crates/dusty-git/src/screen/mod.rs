@@ -1096,15 +1096,7 @@ impl GitScreen {
         self.commit_requested = None;
         self.ref_preview = None;
         self.start_status_refresh()?;
-        let refs = self
-            .branches
-            .start(GitBranchRequest::List(GitBranchListRequest {
-                repository: self.root.clone(),
-                deadline: Duration::from_secs(10),
-            }))
-            .map_err(|e| e.to_string());
-        self.refs_loading = refs.is_ok();
-        refs?;
+        self.reload_refs()?;
         if self.all_files || self.files_requested {
             self.list_files()?;
         }
@@ -1126,6 +1118,18 @@ impl GitScreen {
         self.run(Request::Tags, ["tag", "--list"].map(Into::into).into())?;
         self.run(Request::Remotes, ["remote", "-v"].map(Into::into).into())?;
         self.reload_stashes()
+    }
+
+    fn reload_refs(&mut self) -> Result<(), String> {
+        let result = self
+            .branches
+            .start(GitBranchRequest::List(GitBranchListRequest {
+                repository: self.root.clone(),
+                deadline: Duration::from_secs(10),
+            }))
+            .map_err(|e| e.to_string());
+        self.refs_loading = result.is_ok();
+        result.map(|_| ())
     }
 
     fn start_status_refresh(&mut self) -> Result<(), String> {
@@ -1153,6 +1157,15 @@ impl GitScreen {
         }
         self.staged_patch.clear();
         self.start_status_refresh()?;
+        // An index-only write can change a gitlink without changing any branch.
+        // Refresh the pointer inventory in that case, not the whole History pane.
+        if self.refs.as_ref().is_some_and(|refs| {
+            refs.submodules
+                .as_ref()
+                .is_ok_and(|modules| !modules.is_empty())
+        }) {
+            self.reload_refs()?;
+        }
         self.reload_change_counts()
     }
 
@@ -1257,7 +1270,9 @@ impl GitScreen {
                 .collect()
         });
         self.refreshing = false;
-        self.refreshing_after_write = false;
+        if !self.refs_loading {
+            self.refreshing_after_write = false;
+        }
     }
     /// Poll existing bounded workers; returns whether the screen needs repainting.
     pub fn poll(&mut self) -> bool {
@@ -1328,7 +1343,9 @@ impl GitScreen {
             Err(e) => {
                 self.notice = e.to_string();
                 self.refreshing = false;
-                self.refreshing_after_write = false;
+                if !self.refs_loading {
+                    self.refreshing_after_write = false;
+                }
                 changed = true;
             }
             _ => {}
@@ -1347,7 +1364,9 @@ impl GitScreen {
                 Err(_) => {
                     self.notice = "Cannot list the changes".into();
                     self.refreshing = false;
-                    self.refreshing_after_write = false;
+                    if !self.refs_loading {
+                        self.refreshing_after_write = false;
+                    }
                     changed = true;
                 }
             }
