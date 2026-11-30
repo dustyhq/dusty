@@ -983,6 +983,7 @@ impl VfsWorker {
                 id,
                 path,
                 canonical_roots,
+                allow_external: false,
             },
             None => VfsRequest::Read { id, path },
         };

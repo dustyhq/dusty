@@ -273,6 +273,7 @@ impl TextBuffer {
             format: FileFormat::default(),
             source: TextVersion::new(),
             read_recovery_base: None,
+            disk: None,
             recent_edits: Vec::new(),
             recent_texts: Vec::new(),
         }
