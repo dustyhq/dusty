@@ -136,17 +136,30 @@ impl App {
             SetupAction::Next => self.finish_setup(),
             SetupAction::Back => setup.page = setup.page.saturating_sub(1),
             SetupAction::Skip => {
-                let path = self.configuration.user_settings_path();
-                let _ = self.queue_settings_save(None, None, SaveSurface::SkipSetup, move || {
-                    let path = path.ok_or(
-                        "Dusty started without a user configuration, so nothing can be saved",
-                    )?;
-                    if !path.exists() {
-                        write_user_settings(&path, [], SETTINGS_STARTER)?;
-                    }
-                    Ok(())
-                });
+                let Some(path) = self.configuration.user_settings_path() else {
+                    // A bundled-only session has no first-run marker to write.
+                    self.finish_skipped_setup(false);
+                    return;
+                };
+                let queued =
+                    self.queue_settings_save(None, None, SaveSurface::SkipSetup, move || {
+                        if !path.exists() {
+                            write_user_settings(&path, [], SETTINGS_STARTER)?;
+                        }
+                        Ok(())
+                    });
+                if queued.is_err() {
+                    self.finish_skipped_setup(true);
+                }
             }
+        }
+    }
+
+    pub(super) fn finish_skipped_setup(&mut self, remember_failed: bool) {
+        self.ui.settings = None;
+        self.input.capture_changed();
+        if remember_failed {
+            self.show_error("Couldn't remember that setup was skipped. Run :setup to try again.");
         }
     }
 
@@ -466,7 +479,6 @@ mod tests {
         // Exercise the public :setup alias as well as the owner action.
         for key in [":", "s", "e", "t", "u", "p", "enter"] {
             session.key(key);
-            wait_save(&mut session);
         }
         assert_eq!(session.application_mut().active_input_context(), "setup");
         session.key("j");

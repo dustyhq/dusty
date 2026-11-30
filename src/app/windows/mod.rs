@@ -1143,8 +1143,12 @@ impl App {
             terminal_set_revision: self.terminal_session.revision(),
             terminal_width: self.window_session.width(),
             terminal_height: self.window_session.height(),
+            // Don't focus the fallback dashboard before the first startup frame.
+            // Hiding it during the read would invalidate the startup navigation stamp.
             dashboard_visible: self.window_session.dashboard_visible()
-                || self.state.active_view().is_none() && self.ui.startup_file.is_none(),
+                || self.state.active_view().is_none()
+                    && !self.documents.startup_primary_pending()
+                    && self.ui.startup_file.is_none(),
             picker_rect,
             picker_surface: self
                 .ui

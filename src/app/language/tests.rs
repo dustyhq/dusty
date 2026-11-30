@@ -7422,7 +7422,7 @@ fn deferred_code_action_commands_belong_to_their_own_resource_proposals() {
     use crate::language::lsp::*;
     let (_app_dirs, mut app) = app();
     let mut fixtures = Vec::new();
-    for name in ["first", "second"] {
+    for (request_id, name) in [(1, "first"), (2, "second")] {
         let path = app.state.workspace_root.join(format!("{name}.rs"));
         let target = path.with_file_name(format!("{name}-renamed.rs"));
         fs::write(&path, "old").unwrap();
@@ -7434,7 +7434,7 @@ fn deferred_code_action_commands_belong_to_their_own_resource_proposals() {
         app.language.select(name);
         app.present_lsp_result(
             name,
-            1,
+            request_id,
             "textDocument/codeAction",
             &file_uri(&path),
             LspFeatureResult::CodeActions(vec![LspCodeAction {
@@ -7458,6 +7458,11 @@ fn deferred_code_action_commands_belong_to_their_own_resource_proposals() {
         );
         app.accept_picker();
         wait_vfs(&mut app);
+        assert!(
+            app.workspace_edits.proposal().is_some(),
+            "{name} proposal was not offered: {:?}",
+            app.ui.notification
+        );
         app.accept_workspace_proposal();
         crate::app::tests::wait_workspace_approval(&mut app);
         assert!(app.ui.picker.is_none());

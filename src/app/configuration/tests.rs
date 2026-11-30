@@ -2371,7 +2371,8 @@ pub(in crate::app) fn the_settings_page_saves_and_reloads_user_configuration() {
     app.process_theme_results();
     assert_eq!(app.configuration.binding_revision(), revision);
     assert!(app.search.owns_picker_epoch(&picker));
-    assert_eq!(app.search.picker().unwrap().query(), "keep my query");
+    assert_eq!(app.search.query(), "keep my query");
+    assert_eq!(app.ui.picker.as_ref().unwrap().query, "keep my query");
     assert!(app.ui.notification_error);
 }
 

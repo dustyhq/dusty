@@ -506,13 +506,7 @@ impl App {
         error: Option<String>,
     ) {
         if matches!(save.surface, SaveSurface::SkipSetup) {
-            self.ui.settings = None;
-            self.input.capture_changed();
-            if error.is_some() {
-                self.show_error(
-                    "Couldn't remember that setup was skipped. Run :setup to try again.",
-                );
-            }
+            self.finish_skipped_setup(error.is_some());
         } else if let Some(error) = error {
             if let Some(page) = &mut self.ui.settings
                 && page.edit.is_none()

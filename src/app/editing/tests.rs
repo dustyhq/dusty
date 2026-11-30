@@ -77,6 +77,20 @@ fn startup_holds_the_first_frame_until_the_named_file_opens() {
     app.sync_startup_file(Duration::ZERO);
     app.reconcile_editor_windows();
     assert!(app.ui.startup_file.is_none());
+    let buffer = app.state.active_buffer_id().unwrap_or_else(|| {
+        panic!(
+            "startup buffer was not activated: {:?}",
+            app.ui.notification
+        )
+    });
+    assert_eq!(
+        app.state.buffers[buffer].path.as_deref(),
+        Some(path.as_path())
+    );
+    assert_eq!(
+        app.state.buffers[buffer].text.to_string(),
+        "file contents loaded\n"
+    );
     let frame = render(
         &app.state,
         &app.ui,
@@ -88,15 +102,6 @@ fn startup_holds_the_first_frame_until_the_named_file_opens() {
     assert!(
         (0..frame.grid.height())
             .any(|row| frame.grid.row_text(row).contains("file contents loaded"))
-    );
-    let buffer = app.state.active_buffer_id().expect("startup buffer");
-    assert_eq!(
-        app.state.buffers[buffer].path.as_deref(),
-        Some(path.as_path())
-    );
-    assert_eq!(
-        app.state.buffers[buffer].text.to_string(),
-        "file contents loaded\n"
     );
     assert!(!app.documents.has_startup_work());
     assert_eq!(app.documents.startup_pending(), 0);
